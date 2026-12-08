@@ -14,7 +14,7 @@ local aircraftWater=require('envTraffic/physics/aircraftWater')
 local stableRest=require('envTraffic/physics/stableRest')
   local landingGear=require('envTraffic/physics/aircraftLandingGear')
   local worldCapture=require('envTraffic/diagnostics/worldCollisionCapture')
-  local keys=require('envTraffic/manual/airplaneKeyboard')
+  local keys=require('envTraffic/manual/aircraftInput')
   local aircraftAssets=require('envTraffic/catalog/aircraftAssets')
   local engineRegions=require('envTraffic/physics/aircraftEngineRegions')
   local collisionFactory=require('envTraffic/manual/airplaneCollision')
@@ -30,7 +30,7 @@ local stableRest=require('envTraffic/physics/stableRest')
   local baseLine,flightLine=nil,nil
   local errorText=nil
   local accumulator,ticks,dropped=0,0,0
-  local held=keys.new()
+  local held=keys.new('plane')
   local camera={enabled=false,prevFree=false,prevName=nil,error=nil}
   local planeActionMapActive=false
   local debug=false
@@ -42,8 +42,13 @@ local stableRest=require('envTraffic/physics/stableRest')
     if planeActionMapActive==active then return true end
     local ok,err=pcall(function()
       local map=scenetree and scenetree.findObject and scenetree.findObject('EnvTrafficPlaneActionMap')
-      if not map then error('EnvTrafficPlaneActionMap missing; reload input bindings') end
-      if active then map:push() else map:pop() end
+      local controllerMap=scenetree.findObject('EnvTrafficPlaneControllerActionMap')
+      if not map or not controllerMap then error('Airplane input maps missing; reload input bindings') end
+      if active then
+        map:push();controllerMap:push()
+      else
+        controllerMap:pop();map:pop()
+      end
     end)
     if ok then planeActionMapActive=active end
     return ok,err
@@ -55,7 +60,7 @@ end
   local function restoreCamera(nativeOwnsCamera)
   setPlaneActionMap(false)
   if not camera.enabled then return end
-  keys.clear(held,state)
+  keys.clear(held,state,'plane')
   cameraAttachment.restore(camera,nativeOwnsCamera)
 end
   function M.setCameraEnabled(enabled)
@@ -80,7 +85,7 @@ end
     if rendered then visuals.destroy(rendered) end
     rendered=nil;state=nil;geometry=nil;renderPose=nil;asset=nil;soundAnchors=nil
     collision.reset()
-    accumulator=0;ticks=0;dropped=0;held=keys.new()
+    accumulator=0;ticks=0;dropped=0;held=keys.new('plane')
     return true
   end
   function M.catalog() return aircraftAssets.catalog('plane') end
@@ -238,7 +243,7 @@ function M.dropAtCamera(position,forward)
     if not state or not geometry then return false,'Spawn the aircraft first' end
     local p,f,why=require('envTraffic/manual/carCamera').getPlacement(state.forward,position,forward)
     if not p then return false,why end
-    keys.clear(held,state)
+    keys.clear(held,state,'plane')
     state.pos=P.v(p.x,p.y,p.z)
     state.prevPos=P.v(p.x,p.y,p.z)
     state.forward=P.unit(P.v(f.x,f.y,0))
@@ -274,7 +279,7 @@ function M.dropAtCamera(position,forward)
     local resetOK,resetWhy=require('envTraffic/diagnostics/aircraftComponents').resetDebris(M)
     if not resetOK then return false,resetWhy end
     local old=state
-    keys.clear(held,old)
+    keys.clear(held,old,'plane')
     local fresh=P.newState(home.pos,home.forward,old.baseHandling,old.handling)
     fresh.gear=old.gear
     if fresh.gear then landingGear.reset(fresh.gear) end
@@ -311,13 +316,13 @@ function M.dropAtCamera(position,forward)
     errorText=nil
     return true
   end
-  function M.releaseControls() keys.clear(held,state) end
+  function M.releaseControls() keys.clear(held,state,'plane') end
   function M.setKey(name,down)
     if not state then return false end
     local amount=down==true and 1 or (tonumber(down) or 0)
-    if amount>0 and not camera.enabled then return false end
+    if amount~=0 and not camera.enabled then return false end
     if not keys.set(held,name,amount) then return false end
-    return keys.apply(held,state)
+    return keys.apply(held,state,'plane')
   end
   function M.setInput(name,value) return P.setInput(state,name,value) end
   function M.setGearDown(down)
@@ -326,6 +331,10 @@ function M.dropAtCamera(position,forward)
     landingGear.setAutomatic(state.gear,false)
     landingGear.request(state.gear,down==true)
     return true
+  end
+  function M.toggleGear()
+    if not M.isCameraAttached() or not state.gear or not state.gear.retractable then return false end
+    return M.setGearDown(state.gear.desiredUp)
   end
   function M.setGearAutomatic(on)
     if not state or not state.gear then return false,'Spawn an airplane first' end

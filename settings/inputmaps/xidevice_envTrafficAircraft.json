@@ -1,0 +1,82 @@
+{
+  "devicetype": "xidevice",
+  "version": 1,
+  "bindings": [
+    {
+      "action": "envTraffic_saHeliPitchAxis",
+      "control": "thumbly",
+      "deadzoneResting": 0.12
+    },
+    {
+      "action": "envTraffic_saHeliRollAxis",
+      "control": "thumblx",
+      "deadzoneResting": 0.12
+    },
+    {
+      "action": "envTraffic_saHeliPowerUpAxis",
+      "control": "triggerr",
+      "deadzoneResting": 0.03
+    },
+    {
+      "action": "envTraffic_saHeliPowerDownAxis",
+      "control": "triggerl",
+      "deadzoneResting": 0.03
+    },
+    {
+      "action": "envTraffic_saHeliYawLeftAxis",
+      "control": "btn_l"
+    },
+    {
+      "action": "envTraffic_saHeliYawRightAxis",
+      "control": "btn_r"
+    },
+    {
+      "action": "envTraffic_saHeliPrimaryFire",
+      "control": "btn_a"
+    },
+    {
+      "action": "envTraffic_saHeliSecondaryFire",
+      "control": "btn_x"
+    },
+    {
+      "action": "envTraffic_saPlanePitchAxis",
+      "control": "thumbly",
+      "deadzoneResting": 0.12
+    },
+    {
+      "action": "envTraffic_saPlaneRollAxis",
+      "control": "thumblx",
+      "deadzoneResting": 0.12
+    },
+    {
+      "action": "envTraffic_saPlanePowerUpAxis",
+      "control": "triggerr",
+      "deadzoneResting": 0.03
+    },
+    {
+      "action": "envTraffic_saPlanePowerDownAxis",
+      "control": "triggerl",
+      "deadzoneResting": 0.03
+    },
+    {
+      "action": "envTraffic_saPlaneYawLeftAxis",
+      "control": "btn_l"
+    },
+    {
+      "action": "envTraffic_saPlaneYawRightAxis",
+      "control": "btn_r"
+    },
+    {
+      "action": "envTraffic_saPlanePrimaryFire",
+      "control": "btn_a"
+    },
+    {
+      "action": "envTraffic_saPlaneSecondaryFire",
+      "control": "btn_x"
+    },
+    {
+      "action": "envTraffic_saPlaneToggleGear",
+      "control": "btn_lt"
+    }
+  ]
+}

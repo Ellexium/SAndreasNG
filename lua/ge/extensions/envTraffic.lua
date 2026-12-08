@@ -671,7 +671,7 @@ function M.getSnapshot(fields)
       or {active=false,headlightsOn=false,foglightsOn=false,indicator='off'}
   end
   return {
-    version="V1306",
+    version="V1310",
     trafficSimulationSpeed=trafficSimulationSpeed,
     nativePlayerCollision=(full or fields.nativePlayerCollision) and {atlas=playerAtlasCollision.getStatus(),workers=saFleet.getAtlasCollisionStatus()} or nil,
     triangleDebug=(full or fields.triangleDebug) and M.liveTriangleDebug.status() or nil,
@@ -982,7 +982,7 @@ function M.onExtensionLoaded()
   end
   nativeAudio.reconcile(geLua) -- attach any surviving cars during extension reload
   syncManualAudio()
-  logI("EnvTraffic V1306 loaded")
+  logI("EnvTraffic V1310 loaded")
 end
 
 local function processCarrierSwitch(dt)
@@ -2838,6 +2838,7 @@ end
   local pursuitId,autoView,activationRange=nil,false,100
   local view,previousView,previousCam
   local elapsed,cameraUnavailable=0,false
+  local sightSamples,sightKind,sightId=0,nil,nil
   local autoRespawn,respawnDelay=true,15
   local respawnAge,retryIn=nil,0
   local function clearRespawn() respawnAge=nil;retryIn=0 end
@@ -2847,6 +2848,7 @@ end
   end
   local models={hunter=true,polmav=true,maverick=true}
   local function releaseView(restore)
+    sightSamples,sightKind,sightId=0,nil,nil
     if not view then return end
     if remoteView==view then
       remoteView=nil
@@ -2889,6 +2891,36 @@ end
     end
     return ok,reason
   end
+  local function clearSight(e,kind,id)
+    local heli=e.instance.getCameraTarget(true)
+    if not heli then return nil end
+    local ox=heli.pos.x+heli.up.x*heli.centerHeight
+    local oy=heli.pos.y+heli.up.y*heli.centerHeight
+    local oz=heli.pos.z+heli.up.z*heli.centerHeight
+    local x,y,z
+    if kind=='native' then
+      local v=be:getObjectByID(id)
+      if not v then return nil end
+      local center=v:getSpawnWorldOOBB():getCenter()
+      x,y,z=center.x,center.y,center.z
+    else
+      local target
+      if kind=='traffic' then
+        target=saFleet.getCameraTarget(id,true)
+      else
+        local actor=geLua.get(id)
+        target=actor and actor.instance.getCameraTarget(true)
+      end
+      if not target then return nil end
+      x=target.pos.x+target.up.x*target.centerHeight
+      y=target.pos.y+target.up.y*target.centerHeight
+      z=target.pos.z+target.up.z*target.centerHeight
+    end
+    local dx,dy,dz=x-ox,y-oy,z-oz
+    local distance=math.sqrt(dx*dx+dy*dy+dz*dz)
+    -- Use the same airframe anchor for release and reacquisition, independent of orbit zoom.
+    return distance==0 or not terraEnvironment.castStaticRay(ox,oy,oz,dx/distance,dy/distance,dz/distance,distance)
+  end
   function M._pursuitCameraTick(dt)
     if not autoView or not pursuitId then return end
     if missionVehicle.active() or M.pmCollision.active then releaseView(false);return end
@@ -2910,7 +2942,24 @@ end
     if not p or not target then releaseView(true);return end
     local d2=(p.x-target.x)^2+(p.y-target.y)^2+(p.z-target.z)^2
     if d2>(activationRange+20)^2 then releaseView(true);cameraUnavailable=false;return end
-    if view or cameraUnavailable or d2>activationRange^2 or commands.isFreeCamera() then return end
+    if not view and (cameraUnavailable or d2>activationRange^2 or commands.isFreeCamera()) then
+      sightSamples,sightKind,sightId=0,nil,nil
+      return
+    end
+    if not terraEnvironment.hasStaticRays() then releaseView(true);return end
+    if kind~=sightKind or id~=sightId then
+      sightSamples,sightKind,sightId=0,kind,id
+    end
+    local clear=clearSight(e,kind,id)
+    if clear==nil then releaseView(true);return end
+    if view then
+      sightSamples=clear and 0 or sightSamples+1
+      if sightSamples>=15 then releaseView(true) end
+      return
+    end
+    sightSamples=clear and sightSamples+1 or 0
+    if sightSamples<15 then return end
+    sightSamples=0
     -- Optional external camera extension; do not hijack the native camera when absent.
     local loaded,ctor=pcall(require,'core/cameraModes/ellexiumOrbit')
     if not loaded or type(ctor)~='function' then cameraUnavailable=true;return end
@@ -2947,6 +2996,7 @@ end
   function M.setPursuitCamera(enabled)
     if type(enabled)~='boolean' then return false,'Invalid camera option' end
     autoView=enabled;cameraUnavailable=false;elapsed=.1
+    sightSamples,sightKind,sightId=0,nil,nil
     if not enabled then releaseView(true) end
     return true
   end
@@ -3199,6 +3249,10 @@ end
 function M.saPlaneSetKey(name,value)
   local e=geLua.selected()
   return e and (e.kind=='plane' or e.kind=='hovercraft' or e.kind=='boat') and e.instance.setKey(name,value) or false
+end
+function M.saPlaneToggleGear()
+  local e=geLua.selected()
+  return e and e.kind=='plane' and e.instance.toggleGear() or false
 end
 function M.saPlaneSetInput(name,value)
   local e=geLua.selected()
@@ -3641,6 +3695,21 @@ end
 function M.saSecondaryFireRelease()
   secondaryFireHeld=false
   return true
+end
+function M.saAircraftWeaponButton(weapon,pressed)
+  if not pressed then
+    if weapon=='primary' then return M.saPrimaryFireRelease() end
+    return M.saSecondaryFireRelease()
+  end
+  local e=controlledWeaponVehicle()
+  if not e or (e.kind~='plane' and e.kind~='helicopter') or e.instance.managedControl then return false end
+  local rig=e.instance
+  if weapon=='primary' then
+    if rig.hasMissileWeapon() or rig.hasMachineGunWeapon() then return M.saPrimaryFire() end
+  elseif rig.hasMissileWeapon() and rig.hasMachineGunWeapon() then
+    return M.saSecondaryFire()
+  end
+  return false
 end
 function M.saTankShellStatus() return tankShell.status() end
 function M.saGunAudioGetSettings() return gunAudioSettings.get() end

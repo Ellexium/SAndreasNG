@@ -70,7 +70,7 @@ function M.begin(entry,carrierId)
   session=session+1
   active=true;elapsed=0;simElapsed=0;rows=0;dropped=0;lastError=nil
   local status=entry.instance.getManagerStatus()
-  data={format='EnvTrafficCarrierPoseCaptureV3',build='V1306',session=session,
+  data={format='EnvTrafficCarrierPoseCaptureV3',build='V1310',session=session,
     startedUTC=os.date('!%Y-%m-%dT%H:%M:%SZ'),geluaId=entry.id,
     geluaKind=entry.kind,model=status.model,carrierId=carrierId,
     units={position='metres',angle='degrees',time='seconds',velocity='m/s',quaternion='x,y,z,w'},

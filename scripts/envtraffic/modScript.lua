@@ -10,4 +10,4 @@ if extensions.envTrafficUI and type(extensions.unload)=="function" then
   extensions.unload("envTrafficUI")
 end
 extensions.load("envTrafficUI")
-log("I", TAG, "EnvTraffic V1306 UI bootstrap complete")
+log("I", TAG, "EnvTraffic V1310 UI bootstrap complete")

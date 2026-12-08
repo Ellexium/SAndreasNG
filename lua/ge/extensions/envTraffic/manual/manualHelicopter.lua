@@ -20,7 +20,7 @@ local customSfxSettings=require('envTraffic/audio/customSfxSettings')
   local worldCapture=require('envTraffic/diagnostics/worldCollisionCapture')
 local pilot=require('envTraffic/ai/heliPilot')
 local terraEnvironment=require('envTraffic/bridge/terraEnvironment')
-local keyboard=require('envTraffic/manual/heliKeyboard')
+local keyboard=require('envTraffic/manual/aircraftInput')
 local visuals=require('envTraffic/presentation/heliVisual')
 local collisionFactory=require('envTraffic/manual/heliCollision')
 local collision=instanceId>0 and collisionFactory.new(instanceId) or collisionFactory
@@ -64,7 +64,7 @@ local driverFocusBody={id='player',isPlayerProxy=true,category='manualHelicopter
   rearExtent=collisionShell.rearExtent,state=driverFocusState}
 local renderPose=nil
 local ai=pilot.new()
-local heldKeys=keyboard.new()
+local heldKeys=keyboard.new('heli')
 local function clamp(x,a,b) return math.max(a,math.min(b,x)) end
 local function surfaceHeight(x,y,z)
   return terraEnvironment.getSurfaceHeightBelow(x,y,z)
@@ -76,7 +76,7 @@ end
 local function restoreCamera(nativeOwnsCamera)
   setHeliActionMap(false)
   if not camera.enabled then return end
-  if not M.managedControl then keyboard.clear(heldKeys,state) end
+  if not M.managedControl then keyboard.clear(heldKeys,state,'heli') end
   cameraAttachment.restore(camera,nativeOwnsCamera)
 end
 function M.setCameraEnabled(value)
@@ -103,7 +103,7 @@ function M.destroy()
   rendered=nil;state=nil;asset=nil;searchlightSlot=nil;policeGunSlot=nil
   collision.reset()
   accumulator=0;ticks=0;dropped=0;contacts={}
-  renderPose=nil;ai=pilot.new();heldKeys=keyboard.new();resolvedFlightLine=nil
+  renderPose=nil;ai=pilot.new();heldKeys=keyboard.new('heli');resolvedFlightLine=nil
   return true
 end
 -- GTA IDE maps a visual model ID to its handling.dat ID. They need not match.
@@ -323,7 +323,7 @@ function M.dropAtCamera(position,forward)
   if not state or not asset then return false,'Spawn the helicopter first' end
   local p,f,why=require('envTraffic/manual/carCamera').getPlacement(state.forward,position,forward)
   if not p then return false,why end
-  keyboard.clear(heldKeys,state)
+  keyboard.clear(heldKeys,state,'heli')
   pilot.cancel(ai,state)
   local descriptor=asset.descriptor or {}
   local dims=(descriptor.geometry or {}).chassisBounds or (descriptor.geometry or {}).bounds or {}
@@ -358,7 +358,7 @@ function M.resetPhysics(home)
     local resetOK,resetWhy=require('envTraffic/diagnostics/aircraftComponents').resetDebris(M)
     if not resetOK then return false,resetWhy end
     local old=state
-    keyboard.clear(heldKeys,old)
+    keyboard.clear(heldKeys,old,'heli')
     pilot.cancel(ai,old)
     local descriptor=asset.descriptor or {}
     local dims=(descriptor.geometry or {}).chassisBounds or (descriptor.geometry or {}).bounds or {}
@@ -408,24 +408,20 @@ function M.setInput(name,value)
   if ai.active and tonumber(value) and math.abs(tonumber(value))>0.01 then pilot.cancel(ai,state) end
   return P.setInput(state,name,value)
 end
--- Key state is owned by the helicopter rig, not the input action. Opposing
--- keys cancel; releasing one does not accidentally clear the other.
--- Gate new helicopter WSQE/K/; bindings to the attached helicopter camera.
-function M.setKey(name,down)
+function M.setKey(name,value)
   if M.managedControl then return true end
   if not state then return false end
-  local pressed=down==true or (tonumber(down) or 0)>0.5
-  if pressed and not camera.enabled then return false end
-  if not keyboard.set(heldKeys,name,pressed) then return false end
-  if pressed and ai.active then pilot.cancel(ai,state) end
-  keyboard.apply(heldKeys,state)
-  return true
+  local amount=value==true and 1 or (tonumber(value) or 0)
+  if amount~=0 and not camera.enabled then return false end
+  if not keyboard.set(heldKeys,name,amount) then return false end
+  if heldKeys[name]~=0 and ai.active then pilot.cancel(ai,state) end
+  return keyboard.apply(heldKeys,state,'heli')
 end
 function M.flyAhead()
   if M.managedControl then return false,'Stop managed AI first' end
   if not state then return false,'Spawn helicopter first' end
   -- A deterministic user-triggered test target, not ambient traffic routing.
-  keyboard.clear(heldKeys,state)
+  keyboard.clear(heldKeys,state,'heli')
   return pilot.setTarget(ai,P.add(state.pos,P.add(P.mul(state.forward,120),P.v(0,0,28))))
 end
 function M.drawManagedNavigation()
@@ -447,7 +443,7 @@ end
 function M.trackManagedTarget(mode,x,y,z,vx,vy,vz,airTarget,trackedPosition)
   if not state then return false end
   if state.tailBoomGroundShutdown then return true end
-  if not ai.active then keyboard.clear(heldKeys,state) end
+  if not ai.active then keyboard.clear(heldKeys,state,'heli') end
   pilot.track(ai,mode,x,y,z,vx,vy,vz,airTarget,trackedPosition)
   return true
 end
@@ -496,7 +492,7 @@ end
 function M.setManagedControl(value)
   if M.managedControl==value then return end
   M.managedControl=value
-  keyboard.clear(heldKeys,state)
+  keyboard.clear(heldKeys,state,'heli')
   if value then
     pilot.cancel(ai)
   else
@@ -506,11 +502,11 @@ end
 function M.cancelAutopilot()
   if M.managedControl then return false end
   pilot.cancel(ai,state)
-  keyboard.apply(heldKeys,state)
+  keyboard.apply(heldKeys,state,'heli')
   return true
 end
 function M.releaseControls()
-  if not M.managedControl then keyboard.clear(heldKeys,state) end
+  if not M.managedControl then keyboard.clear(heldKeys,state,'heli') end
 end
 function M.setCollective(value)
   if M.managedControl then return true end

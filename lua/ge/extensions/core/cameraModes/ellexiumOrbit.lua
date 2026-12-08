@@ -2542,11 +2542,6 @@ function C:update(data)
     self._manualAutocenterReleaseTimer = 0
   end
 
-  -- Manual look-back input still wins.
-  if data.lookBack then
-    self.camRot.x = 180
-  end
-
   self.camRot.y = math.min(math.max(self.camRot.y, -85), 85)
 
   if self.camRot.x > 180 then
@@ -2982,6 +2977,17 @@ function C:update(data)
 
 
 
+  -- Keep the normal orbit history independent of the temporary rear view.
+  self.lastCamPos:set(camPos)
+  if data.lookBack then
+    local horizontalDist = dist * math.cos(rotY)
+    camPos:set(
+      targetPos.x + forwardX * horizontalDist + camSideOffset.x,
+      targetPos.y + forwardY * horizontalDist + camSideOffset.y,
+      targetPos.z - dist * math.sin(rotY) + camSideOffset.z + self.speedLiftOffset
+    )
+  end
+
   -- Trailer envelope aim bias.
   -- This does not move targetPos or camPos. It only changes the point used for
   -- resultRot, so the camera can visually favor the wide side of a jackknifed
@@ -3272,7 +3278,6 @@ function C:update(data)
   U.memory.updateSaveTimer(self, data)
 
   self.lastTargetPos:set(targetPos)
-  self.lastCamPos:set(camPos)
   self.camLastRot:set(rotX, rotY, 0)
   self.camLastDist = physicalSmoothedDist
   self.cameraResetted = math.max(self.cameraResetted - 1, 0)

@@ -11,81 +11,73 @@
     "cat": "vehicle_specific",
     "order": 1009,
     "ctx": "tlua",
-    "onDown": "envTraffic.saHeliSetKey('pitchForward',1)",
-    "onUp": "envTraffic.saHeliSetKey('pitchForward',0)",
-    "title": "Pitch Forward",
-    "desc": "Physical GTA helicopter cyclic input",
-    "actionMap": "EnvTrafficHeli"
+    "title": "Pitch Forward (Heli)",
+    "desc": "Proportional directional flight input; also supports keys and buttons.",
+    "actionMap": "EnvTrafficHeli",
+    "onChange": "envTraffic.saHeliSetKey('pitchForward',VALUE)"
   },
   "envTraffic_saHeliPitchBack": {
     "cat": "vehicle_specific",
     "order": 1010,
     "ctx": "tlua",
-    "onDown": "envTraffic.saHeliSetKey('pitchBack',1)",
-    "onUp": "envTraffic.saHeliSetKey('pitchBack',0)",
-    "title": "Pitch Back",
-    "desc": "Physical GTA helicopter cyclic input",
-    "actionMap": "EnvTrafficHeli"
+    "title": "Pitch Back (Heli)",
+    "desc": "Proportional directional flight input; also supports keys and buttons.",
+    "actionMap": "EnvTrafficHeli",
+    "onChange": "envTraffic.saHeliSetKey('pitchBack',VALUE)"
   },
   "envTraffic_saHeliRollLeft": {
     "cat": "vehicle_specific",
     "order": 1011,
     "ctx": "tlua",
-    "onDown": "envTraffic.saHeliSetKey('rollLeft',1)",
-    "onUp": "envTraffic.saHeliSetKey('rollLeft',0)",
-    "title": "Roll Left",
-    "desc": "Physical GTA helicopter cyclic input",
-    "actionMap": "EnvTrafficHeli"
+    "title": "Roll Left (Heli)",
+    "desc": "Proportional directional flight input; also supports keys and buttons.",
+    "actionMap": "EnvTrafficHeli",
+    "onChange": "envTraffic.saHeliSetKey('rollLeft',VALUE)"
   },
   "envTraffic_saHeliRollRight": {
     "cat": "vehicle_specific",
     "order": 1012,
     "ctx": "tlua",
-    "onDown": "envTraffic.saHeliSetKey('rollRight',1)",
-    "onUp": "envTraffic.saHeliSetKey('rollRight',0)",
-    "title": "Roll Right",
-    "desc": "Physical GTA helicopter cyclic input",
-    "actionMap": "EnvTrafficHeli"
+    "title": "Roll Right (Heli)",
+    "desc": "Proportional directional flight input; also supports keys and buttons.",
+    "actionMap": "EnvTrafficHeli",
+    "onChange": "envTraffic.saHeliSetKey('rollRight',VALUE)"
   },
   "envTraffic_saHeliLiftUp": {
     "cat": "vehicle_specific",
     "order": 1036,
     "ctx": "tlua",
-    "onDown": "envTraffic.saHeliSetKey('liftUp',1)",
-    "onUp": "envTraffic.saHeliSetKey('liftUp',0)",
-    "title": "Lift Up",
-    "desc": "Press-and-hold climb pedal; release to neutral",
-    "actionMap": "EnvTrafficHeli"
+    "title": "Lift Up (Heli)",
+    "desc": "Proportional directional flight input; also supports keys and buttons.",
+    "actionMap": "EnvTrafficHeli",
+    "onChange": "envTraffic.saHeliSetKey('liftUp',VALUE)"
   },
   "envTraffic_saHeliLiftDown": {
     "cat": "vehicle_specific",
     "order": 1037,
     "ctx": "tlua",
-    "onDown": "envTraffic.saHeliSetKey('liftDown',1)",
-    "onUp": "envTraffic.saHeliSetKey('liftDown',0)",
-    "title": "Lift Down",
-    "desc": "Press-and-hold descent pedal; release to neutral",
-    "actionMap": "EnvTrafficHeli"
+    "title": "Lift Down (Heli)",
+    "desc": "Proportional directional flight input; also supports keys and buttons.",
+    "actionMap": "EnvTrafficHeli",
+    "onChange": "envTraffic.saHeliSetKey('liftDown',VALUE)"
   },
   "envTraffic_saHeliYawLeft": {
     "cat": "vehicle_specific",
     "order": 1038,
     "ctx": "tlua",
-    "onDown": "envTraffic.saHeliSetKey('yawLeft',1)",
-    "onUp": "envTraffic.saHeliSetKey('yawLeft',0)",
-    "title": "Yaw Left",
-    "desc": "Yaw left while held",
-    "actionMap": "EnvTrafficHeli"
+    "title": "Yaw Left (Heli)",
+    "desc": "Proportional directional flight input; also supports keys and buttons.",
+    "actionMap": "EnvTrafficHeli",
+    "onChange": "envTraffic.saHeliSetKey('yawLeft',VALUE)"
   },
   "envTraffic_saHeliYawRight": {
     "cat": "vehicle_specific",
     "order": 1039,
     "ctx": "tlua",
-    "onDown": "envTraffic.saHeliSetKey('yawRight',1)",
-    "onUp": "envTraffic.saHeliSetKey('yawRight',0)",
-    "title": "Yaw Right",
-    "desc": "Yaw right while held",
-    "actionMap": "EnvTrafficHeli"
+    "title": "Yaw Right (Heli)",
+    "desc": "Proportional directional flight input; also supports keys and buttons.",
+    "actionMap": "EnvTrafficHeli",
+    "onChange": "envTraffic.saHeliSetKey('yawRight',VALUE)"
   },
   "envTraffic_cycleVehicleNext": {
     "cat": "vehicle",
@@ -109,7 +101,7 @@
     "cat": "vehicle_specific",
     "order": 1700,
     "ctx": "tlua",
-    "title": "Throttle",
+    "title": "Throttle (Plane)",
     "desc": "Analog-capable aircraft control; bindable in Options > Controls",
     "actionMap": "EnvTrafficPlane",
     "onChange": "envTraffic.saPlaneSetKey('throttleUp',VALUE)"
@@ -118,7 +110,7 @@
     "cat": "vehicle_specific",
     "order": 1701,
     "ctx": "tlua",
-    "title": "Brake / Reverse",
+    "title": "Brake / Reverse (Plane)",
     "desc": "Analog-capable aircraft control; bindable in Options > Controls",
     "actionMap": "EnvTrafficPlane",
     "onChange": "envTraffic.saPlaneSetKey('throttleDown',VALUE)"
@@ -127,7 +119,7 @@
     "cat": "vehicle_specific",
     "order": 1702,
     "ctx": "tlua",
-    "title": "Rudder Left",
+    "title": "Rudder Left (Plane)",
     "desc": "Analog-capable aircraft control; bindable in Options > Controls",
     "actionMap": "EnvTrafficPlane",
     "onChange": "envTraffic.saPlaneSetKey('yawLeft',VALUE)"
@@ -136,7 +128,7 @@
     "cat": "vehicle_specific",
     "order": 1703,
     "ctx": "tlua",
-    "title": "Rudder Right",
+    "title": "Rudder Right (Plane)",
     "desc": "Analog-capable aircraft control; bindable in Options > Controls",
     "actionMap": "EnvTrafficPlane",
     "onChange": "envTraffic.saPlaneSetKey('yawRight',VALUE)"
@@ -147,7 +139,7 @@
     "ctx": "tlua",
     "actionMap": "EnvTrafficPlane",
     "onChange": "envTraffic.saPlaneSetKey('pitchForward',VALUE)",
-    "title": "Pitch Forward",
+    "title": "Pitch Forward (Plane)",
     "desc": "Analog-capable aircraft control; bindable in Options > Controls"
   },
   "envTraffic_saPlanePitchBack": {
@@ -156,7 +148,7 @@
     "ctx": "tlua",
     "actionMap": "EnvTrafficPlane",
     "onChange": "envTraffic.saPlaneSetKey('pitchBack',VALUE)",
-    "title": "Pitch Back",
+    "title": "Pitch Back (Plane)",
     "desc": "Analog-capable aircraft control; bindable in Options > Controls"
   },
   "envTraffic_saPlaneRollLeft": {
@@ -165,7 +157,7 @@
     "ctx": "tlua",
     "actionMap": "EnvTrafficPlane",
     "onChange": "envTraffic.saPlaneSetKey('rollLeft',VALUE)",
-    "title": "Roll Left",
+    "title": "Roll Left (Plane)",
     "desc": "Analog-capable aircraft control; bindable in Options > Controls"
   },
   "envTraffic_saPlaneRollRight": {
@@ -174,7 +166,7 @@
     "ctx": "tlua",
     "actionMap": "EnvTrafficPlane",
     "onChange": "envTraffic.saPlaneSetKey('rollRight',VALUE)",
-    "title": "Roll Right",
+    "title": "Roll Right (Plane)",
     "desc": "Analog-capable aircraft control; bindable in Options > Controls"
   },
   "envTraffic_saTankCameraAimHold": {
@@ -267,5 +259,186 @@
     "onDown": "envTraffic.groundInsertRecovery()",
     "title": "EnvTraffic: Recover and Save Recovery Point",
     "desc": "Recover the selected GELua vehicle in place and save its independent recovery point"
+  },
+  "envTraffic_saHeliPitchAxis": {
+    "cat": "vehicle_specific",
+    "order": 1040,
+    "ctx": "tlua",
+    "actionMap": "EnvTrafficHeli",
+    "title": "Pitch Axis (Heli)",
+    "desc": "Centered proportional flight axis.",
+    "onChange": "envTraffic.saHeliSetKey('pitchAxis',VALUE)",
+    "isCentered": true
+  },
+  "envTraffic_saHeliRollAxis": {
+    "cat": "vehicle_specific",
+    "order": 1041,
+    "ctx": "tlua",
+    "actionMap": "EnvTrafficHeli",
+    "title": "Roll Axis (Heli)",
+    "desc": "Centered proportional flight axis.",
+    "onChange": "envTraffic.saHeliSetKey('rollAxis',VALUE)",
+    "isCentered": true
+  },
+  "envTraffic_saHeliYawAxis": {
+    "cat": "vehicle_specific",
+    "order": 1042,
+    "ctx": "tlua",
+    "actionMap": "EnvTrafficHeli",
+    "title": "Yaw Axis (Heli)",
+    "desc": "Centered proportional flight axis.",
+    "onChange": "envTraffic.saHeliSetKey('yawAxis',VALUE)",
+    "isCentered": true
+  },
+  "envTraffic_saHeliPowerUpAxis": {
+    "cat": "vehicle_specific",
+    "order": 1043,
+    "ctx": "tlua",
+    "actionMap": "EnvTrafficHeli",
+    "title": "Lift Up Axis (Heli)",
+    "desc": "Proportional directional input, independent of the existing directional action.",
+    "onChange": "envTraffic.saHeliSetKey('powerUpAxis',VALUE)"
+  },
+  "envTraffic_saHeliPowerDownAxis": {
+    "cat": "vehicle_specific",
+    "order": 1044,
+    "ctx": "tlua",
+    "actionMap": "EnvTrafficHeli",
+    "title": "Lift Down Axis (Heli)",
+    "desc": "Proportional directional input, independent of the existing directional action.",
+    "onChange": "envTraffic.saHeliSetKey('powerDownAxis',VALUE)"
+  },
+  "envTraffic_saHeliYawLeftAxis": {
+    "cat": "vehicle_specific",
+    "order": 1045,
+    "ctx": "tlua",
+    "actionMap": "EnvTrafficHeli",
+    "title": "Yaw Left Axis (Heli)",
+    "desc": "Proportional directional input, independent of the existing directional action.",
+    "onChange": "envTraffic.saHeliSetKey('yawLeftAxis',VALUE)"
+  },
+  "envTraffic_saHeliYawRightAxis": {
+    "cat": "vehicle_specific",
+    "order": 1046,
+    "ctx": "tlua",
+    "actionMap": "EnvTrafficHeli",
+    "title": "Yaw Right Axis (Heli)",
+    "desc": "Proportional directional input, independent of the existing directional action.",
+    "onChange": "envTraffic.saHeliSetKey('yawRightAxis',VALUE)"
+  },
+  "envTraffic_saHeliPrimaryFire": {
+    "cat": "vehicle",
+    "order": 1047,
+    "ctx": "tlua",
+    "actionMap": "EnvTrafficHeli",
+    "title": "Primary Weapon (Heli)",
+    "desc": "Aircraft-specific weapon button.",
+    "onDown": "envTraffic.saAircraftWeaponButton('primary',true)",
+    "onUp": "envTraffic.saAircraftWeaponButton('primary',false)"
+  },
+  "envTraffic_saHeliSecondaryFire": {
+    "cat": "vehicle",
+    "order": 1048,
+    "ctx": "tlua",
+    "actionMap": "EnvTrafficHeli",
+    "title": "Secondary Weapon (Heli)",
+    "desc": "Aircraft-specific weapon button.",
+    "onDown": "envTraffic.saAircraftWeaponButton('secondary',true)",
+    "onUp": "envTraffic.saAircraftWeaponButton('secondary',false)"
+  },
+  "envTraffic_saPlanePitchAxis": {
+    "cat": "vehicle_specific",
+    "order": 1710,
+    "ctx": "tlua",
+    "actionMap": "EnvTrafficPlaneController",
+    "title": "Pitch Axis (Plane)",
+    "desc": "Centered proportional flight axis.",
+    "onChange": "envTraffic.saPlaneSetKey('pitchAxis',VALUE)",
+    "isCentered": true
+  },
+  "envTraffic_saPlaneRollAxis": {
+    "cat": "vehicle_specific",
+    "order": 1711,
+    "ctx": "tlua",
+    "actionMap": "EnvTrafficPlaneController",
+    "title": "Roll Axis (Plane)",
+    "desc": "Centered proportional flight axis.",
+    "onChange": "envTraffic.saPlaneSetKey('rollAxis',VALUE)",
+    "isCentered": true
+  },
+  "envTraffic_saPlaneYawAxis": {
+    "cat": "vehicle_specific",
+    "order": 1712,
+    "ctx": "tlua",
+    "actionMap": "EnvTrafficPlaneController",
+    "title": "Rudder Axis (Plane)",
+    "desc": "Centered proportional flight axis.",
+    "onChange": "envTraffic.saPlaneSetKey('yawAxis',VALUE)",
+    "isCentered": true
+  },
+  "envTraffic_saPlanePowerUpAxis": {
+    "cat": "vehicle_specific",
+    "order": 1713,
+    "ctx": "tlua",
+    "actionMap": "EnvTrafficPlaneController",
+    "title": "Throttle Axis (Plane)",
+    "desc": "Proportional directional input, independent of the existing directional action.",
+    "onChange": "envTraffic.saPlaneSetKey('powerUpAxis',VALUE)"
+  },
+  "envTraffic_saPlanePowerDownAxis": {
+    "cat": "vehicle_specific",
+    "order": 1714,
+    "ctx": "tlua",
+    "actionMap": "EnvTrafficPlaneController",
+    "title": "Brake / Reverse Axis (Plane)",
+    "desc": "Proportional directional input, independent of the existing directional action.",
+    "onChange": "envTraffic.saPlaneSetKey('powerDownAxis',VALUE)"
+  },
+  "envTraffic_saPlaneYawLeftAxis": {
+    "cat": "vehicle_specific",
+    "order": 1715,
+    "ctx": "tlua",
+    "actionMap": "EnvTrafficPlaneController",
+    "title": "Rudder Left Axis (Plane)",
+    "desc": "Proportional directional input, independent of the existing directional action.",
+    "onChange": "envTraffic.saPlaneSetKey('yawLeftAxis',VALUE)"
+  },
+  "envTraffic_saPlaneYawRightAxis": {
+    "cat": "vehicle_specific",
+    "order": 1716,
+    "ctx": "tlua",
+    "actionMap": "EnvTrafficPlaneController",
+    "title": "Rudder Right Axis (Plane)",
+    "desc": "Proportional directional input, independent of the existing directional action.",
+    "onChange": "envTraffic.saPlaneSetKey('yawRightAxis',VALUE)"
+  },
+  "envTraffic_saPlanePrimaryFire": {
+    "cat": "vehicle",
+    "order": 1717,
+    "ctx": "tlua",
+    "actionMap": "EnvTrafficPlaneController",
+    "title": "Primary Weapon (Plane)",
+    "desc": "Aircraft-specific weapon button.",
+    "onDown": "envTraffic.saAircraftWeaponButton('primary',true)",
+    "onUp": "envTraffic.saAircraftWeaponButton('primary',false)"
+  },
+  "envTraffic_saPlaneSecondaryFire": {
+    "cat": "vehicle",
+    "order": 1718,
+    "ctx": "tlua",
+    "actionMap": "EnvTrafficPlaneController",
+    "title": "Secondary Weapon (Plane)",
+    "desc": "Aircraft-specific weapon button.",
+    "onDown": "envTraffic.saAircraftWeaponButton('secondary',true)",
+    "onUp": "envTraffic.saAircraftWeaponButton('secondary',false)"
+  },
+  "envTraffic_saPlaneToggleGear": {
+    "cat": "vehicle",
+    "order": 1719,
+    "ctx": "tlua",
+    "actionMap": "EnvTrafficPlaneController",
+    "title": "Toggle Landing Gear (Plane)",
+    "desc": "Switch retractable landing gear to manual control and toggle its requested position.",
+    "onDown": "envTraffic.saPlaneToggleGear()"
   }
 }
