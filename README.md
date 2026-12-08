@@ -8,7 +8,7 @@ While the project initially focused on ambient traffic, it has since expanded to
 
 ## Showcase video
 
-[Watch the SAndreasNG showcase on YouTube](https://youtu.be/X5IJuTmig9w)
+[Watch the SAndreasNG showcase on YouTube](https://youtu.be/i-OcR2I5Ljg)
 
 ## Screenshots
 
