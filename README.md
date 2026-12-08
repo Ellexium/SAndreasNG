@@ -149,4 +149,4 @@ Please keep in mind that not every reported issue or requested feature will nece
 
 ## Downloads
 
-- ![Downloads](https://img.shields.io/github/downloads/Ellexium/SAndreasNG/total?label=Downloads&color=blue)
+![Downloads](https://img.shields.io/github/downloads/Ellexium/SAndreasNG/total?style=flat-square&logo=github)
