@@ -146,3 +146,7 @@ Please keep in mind that not every reported issue or requested feature will nece
 - **Rockstar North / Rockstar Games:** Original Grand Theft Auto: San Andreas vehicle models, textures, audio and associated game assets.
 - **F, Bruno_93, Baton4ik24, zxc2.0, Schnitzel.Nazi, Alec and zyrowh:** Their work on adapting and improving the original San Andreas vehicle models for Improved Vehicle Features (ImVehFt), which provided a foundation for many of the lighting systems used for cars in SAndreasNG.
 - **Ellexium:** Project direction, vehicle conversion infrastructure, physics reconstruction, gameplay systems, engine integration
+
+## Downloads
+
+- ![Downloads](https://img.shields.io/github/downloads/Ellexium/SAndreasNG/total?label=Downloads&color=blue)
