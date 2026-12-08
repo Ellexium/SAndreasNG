@@ -1,0 +1,70 @@
+{
+  "devicetype": "keyboard",
+  "version": 1,
+  "bindings": [
+    {
+      "action": "envTraffic_toggleLab",
+      "control": "ctrl shift comma"
+    },
+    {
+      "action": "envTraffic_saTankCameraAimHold",
+      "control": "lcontrol"
+    },
+    {
+      "action": "envTraffic_saHeliPitchForward",
+      "control": "w"
+    },
+    {
+      "action": "envTraffic_saHeliPitchBack",
+      "control": "s"
+    },
+    {
+      "action": "envTraffic_saHeliRollLeft",
+      "control": "left"
+    },
+    {
+      "action": "envTraffic_saHeliRollRight",
+      "control": "right"
+    },
+    {
+      "action": "envTraffic_saHeliLiftUp",
+      "control": "space"
+    },
+    {
+      "action": "envTraffic_saHeliLiftDown",
+      "control": "lshift"
+    },
+    {
+      "action": "envTraffic_saHeliYawLeft",
+      "control": "a"
+    },
+    {
+      "action": "envTraffic_saHeliYawRight",
+      "control": "d"
+    },
+    {
+      "action": "envTraffic_saSecondaryFire",
+      "control": "z"
+    },
+    {
+      "action": "envTraffic_walkEnterGeLua",
+      "control": "f"
+    },
+    {
+      "action": "envTraffic_gizmoMove",
+      "control": "1"
+    },
+    {
+      "action": "envTraffic_gizmoRotate",
+      "control": "2"
+    },
+    {
+      "action": "envTraffic_gizmoScale",
+      "control": "3"
+    },
+    {
+      "action": "envTraffic_insertRecovery",
+      "control": "insert"
+    }
+  ]
+}

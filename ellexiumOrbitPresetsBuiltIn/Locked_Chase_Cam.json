@@ -1,0 +1,23 @@
+{
+  "author": "Ellexium",
+  "createdAt": "2026-06-03T18:56:09",
+  "description": "",
+  "kind": "ellexiumOrbitPreset",
+  "name": "Locked Chase Cam",
+  "settings": {
+    "ellexiumOrbitAutocenterStrength": 1,
+    "ellexiumOrbitAutocenterYawFollowMultiplierSmoothing": 20,
+    "ellexiumOrbitLowSpeedAutocenterEnabled": false,
+    "ellexiumOrbitManualResetForwardSmoothing": 20,
+    "ellexiumOrbitMotionFollowEnabled": false,
+    "ellexiumOrbitMotionFollowMinYawFollowMultiplier": 1,
+    "ellexiumOrbitRotationSmoothing": false,
+    "ellexiumOrbitSideOffset": 0,
+    "ellexiumOrbitSpeedShakeStrength": 0,
+    "ellexiumOrbitTargetAuthorityEnabled": false,
+    "ellexiumOrbitTargetSideOffsetFactor": 0,
+    "ellexiumOrbitVehicleYawFollow": 19.5
+  },
+  "updatedAt": "2026-06-03T18:56:09",
+  "version": 1
+}

@@ -1,0 +1,8 @@
+{
+  "Name": "EnvTraffic VLUA Carrier",
+  "Brand": "EnvTraffic Lab",
+  "Author": "EnvTraffic",
+  "Type": "Prop",
+  "Description": "Invisible six-node BeamNGVehicle used as a pooled Vehicle Lua worker host for multiple EnvTraffic traffic jobs.",
+  "default_pc": "base"
+}

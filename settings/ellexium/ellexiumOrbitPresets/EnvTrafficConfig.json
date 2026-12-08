@@ -1,0 +1,20 @@
+{
+  "author":"Ellexium",
+  "createdAt":"2026-11-05T17:29:42",
+  "description":"",
+  "kind":"ellexiumOrbitPreset",
+  "name":"EnvTrafficConfig",
+  "settings":{
+    "ellexiumOrbitCrashKickEnabled":false,
+    "ellexiumOrbitDraftShakeReductionEnabled":false,
+    "ellexiumOrbitFocusForwardOffset":0.55,
+    "ellexiumOrbitFocusHeightOffset":-0.2,
+    "ellexiumOrbitFov":64,
+    "ellexiumOrbitSideOffset":0,
+    "ellexiumOrbitSpeedLiftMaxAdd":0,
+    "ellexiumOrbitTargetSideOffsetFactor":0.55,
+    "ellexiumOrbitTrafficWakeEnabled":false
+  },
+  "updatedAt":"2026-11-05T17:29:42",
+  "version":1
+}

@@ -1,0 +1,19 @@
+{
+  "author":"Ellexium",
+  "createdAt":"2026-08-01T02:02:58",
+  "description":"",
+  "kind":"ellexiumOrbitPreset",
+  "name":"vanilla+",
+  "settings":{
+    "ellexiumOrbitCrashKickEnabled":false,
+    "ellexiumOrbitDraftShakeReductionEnabled":false,
+    "ellexiumOrbitFocusForwardOffset":0.55,
+    "ellexiumOrbitFocusHeightOffset":-0.2,
+    "ellexiumOrbitSideOffset":0,
+    "ellexiumOrbitSpeedLiftMaxAdd":0,
+    "ellexiumOrbitTargetSideOffsetFactor":0.55,
+    "ellexiumOrbitTrafficWakeEnabled":false
+  },
+  "updatedAt":"2026-08-01T02:02:58",
+  "version":1
+}

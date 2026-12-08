@@ -1,0 +1,26 @@
+{
+  "devicetype": "keyboard",
+  "version": 1,
+  "bindings": [
+    {
+      "action": "envTraffic_cycleVehicleNext",
+      "control": "tab"
+    },
+    {
+      "action": "envTraffic_cycleVehiclePrevious",
+      "control": "shift tab"
+    },
+    {
+      "action": "envTraffic_cycleVehiclePrevious",
+      "control": "ctrl tab"
+    },
+    {
+      "action": "envTraffic_toggleControlledDisabled",
+      "control": "v"
+    },
+    {
+      "action": "envTraffic_toggleTrafficDebugShortcut",
+      "control": "ctrl comma"
+    }
+  ]
+}

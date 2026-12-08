@@ -1,0 +1,61 @@
+{
+  "base_envtGenericPlateFace_carplate": {
+    "name": "base_envtGenericPlateFace_carplate",
+    "mapTo": "base_envtGenericPlateFace_carplate",
+    "class": "Material",
+    "Stages": [
+      {
+        "metallicFactor": 0.0,
+        "baseColorMap": "/EnvTraffic_Vehicles/SHARED/textures/carplate.color.png",
+        "baseColorFactor": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "normalMap": "/EnvTraffic_Vehicles/SHARED/textures/carplate_nm_042.normal.png",
+        "roughnessMap": "/EnvTraffic_Vehicles/SHARED/textures/carplate_r_460.data.png"
+      },
+      {},
+      {},
+      {}
+    ],
+    "dynamicCubemap": true,
+    "doubleSided": false,
+    "materialTag0": "beamng",
+    "materialTag1": "vehicle",
+    "version": 1.5,
+    "subSurface": true,
+    "subSurfaceIntensity": 0.011764705882352941
+  },
+  "envtGenericPlateBack_carpback": {
+    "name": "envtGenericPlateBack_carpback",
+    "mapTo": "envtGenericPlateBack_carpback",
+    "class": "Material",
+    "Stages": [
+      {
+        "metallicFactor": 0.66,
+        "baseColorMap": "/art/envtraffic/envtraffic_plate_back.color.png",
+        "baseColorFactor": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "roughnessMap": "/art/envtraffic/envtraffic_plate_back.data.png",
+        "clearCoatFactor": 0.0
+      },
+      {},
+      {},
+      {}
+    ],
+    "dynamicCubemap": true,
+    "doubleSided": true,
+    "materialTag0": "beamng",
+    "materialTag1": "vehicle",
+    "version": 1.5,
+    "translucent": false,
+    "subSurface": true,
+    "subSurfaceIntensity": 0.011764705882352941
+  }
+}

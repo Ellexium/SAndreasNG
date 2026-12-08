@@ -1,0 +1,17 @@
+{
+  "author":"Ellexium",
+  "createdAt":"2026-11-11T03:18:58",
+  "description":"",
+  "kind":"ellexiumOrbitPreset",
+  "name":"EnvTraffic",
+  "settings":{
+    "ellexiumOrbitFocusForwardOffset":0.55,
+    "ellexiumOrbitFocusHeightOffset":-0.2,
+    "ellexiumOrbitFov":64,
+    "ellexiumOrbitSideOffset":0,
+    "ellexiumOrbitSpeedLiftMaxAdd":0,
+    "ellexiumOrbitTargetSideOffsetFactor":0.55
+  },
+  "updatedAt":"2026-11-11T03:18:58",
+  "version":1
+}

@@ -1,0 +1,8 @@
+{
+  "kind": "ellexiumOrbitPreset",
+  "version": 1,
+  "name": "Ellexium's Default",
+  "description": "Resets the current camera tuning to the defaults defined in settings.lua.",
+  "author": "Ellexium",
+  "settings": {}
+}

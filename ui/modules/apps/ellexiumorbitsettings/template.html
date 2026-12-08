@@ -1,0 +1,432 @@
+<div
+  class="elx-orbit-settings-root"
+  ng-class="{
+    'elx-orbit-settings-root-collapsed': uiCollapsed,
+    'elx-category-names-collapsed': categoryNamesCollapsed
+  }"
+  ng-style="{ '--elx-collapsed-titlebar-width': (collapsedTitleBarWidth || 248) + 'px' }">
+  <style>
+    @import url('/ui/modules/apps/ellexiumOrbitSettings/css/ellexiumOrbitSettings.css?v=11w25130');
+  </style>
+
+  <div class="bngAppGrabHandle draggable app-drag-handle elx-top-bar">
+    <div class="elx-title-cluster">
+      <div>
+        <div class="elx-title-main">Enhanced Orbit Camera</div>
+        <div class="elx-title-sub">{{ statusText || 'Settings panel' }}</div>
+      </div>
+    </div>
+
+    <div class="elx-title-actions">
+      <button
+        class="elx-button elx-collapse-button"
+        ng-click="toggleCollapsed()"
+        title="{{ uiCollapsed ? 'Expand' : 'Collapse' }}">
+        {{ uiCollapsed ? '▶' : '▼' }}
+      </button>
+    </div>
+  </div>
+
+  <div class="elx-shell-body">
+    <div class="elx-filter-row">
+      <div class="elx-filter-main-row">
+        <div class="elx-search-row">
+          <input
+            class="elx-search-input"
+            ng-model="searchText"
+            ng-change="onSearchChanged()"
+            placeholder="Search..."
+          />
+        </div>
+
+        <div class="elx-filter-actions-row">
+          <button class="elx-button" ng-click="refreshAll()">Refresh</button>
+
+        <div class="elx-history-actions">
+          <div class="elx-history-button-wrap">
+            <button
+              class="elx-button elx-history-button"
+              ng-click="undoLastSettingChange()"
+              ng-disabled="!canUndo()"
+              title="Undo last setting change"
+            >
+              Undo
+            </button>
+
+            <div class="elx-history-tooltip" ng-show="canUndo()">
+              {{ getUndoPreview() }}
+            </div>
+          </div>
+
+          <div class="elx-history-button-wrap">
+            <button
+              class="elx-button elx-history-button"
+              ng-click="redoLastSettingChange()"
+              ng-disabled="!canRedo()"
+              title="Redo last undone setting change"
+            >
+              Redo
+            </button>
+
+            <div class="elx-history-tooltip" ng-show="canRedo()">
+              {{ getRedoPreview() }}
+            </div>
+          </div>
+        </div>
+
+        <div class="elx-preset-actions">
+          <button
+            class="elx-button elx-preset-load-button"
+            ng-click="togglePresetList($event)"
+            title="Load a camera preset"
+          >
+            Load Preset
+          </button>
+
+          <button
+            class="elx-button"
+            ng-click="openSavePresetPanel($event)"
+            title="Save the current camera tuning as a custom preset"
+          >
+            Save Preset
+          </button>
+        </div>
+      </div>
+      </div>
+
+      <div class="elx-checkbox-row">
+        <label class="elx-toggle-label">
+          <input type="checkbox" ng-model="collapseDescriptions" />
+          Collapse Descriptions
+        </label>
+      </div>
+    </div>
+
+    <div
+      class="elx-floating-panel-backdrop"
+      ng-show="isFloatingPanelOpen()"
+      ng-click="closeFloatingPanels()"
+    ></div>
+
+    <div
+      class="elx-preset-dropup elx-centered-floating-panel"
+      ng-show="presetListOpen || presetSaveOpen"
+      ng-click="$event.stopPropagation()"
+    >
+      <div class="elx-preset-header">
+        <span>{{ presetSaveOpen ? 'Save Preset' : 'Load Preset' }}</span>
+        <button class="elx-button elx-button-compact" ng-click="closeFloatingPanels()">×</button>
+      </div>
+
+      <div class="elx-preset-save-panel" ng-show="presetSaveOpen">
+        <label class="elx-field-label">Preset name</label>
+        <input
+          class="elx-input"
+          ng-class="{ 'elx-input-invalid-flash': presetNameInvalidFlash }"
+          ng-model="presetName"
+          ng-change="onPresetNameChanged()"
+          placeholder="Enter Preset Name here"
+          title="Preset names cannot use: < > : &quot; / \ | ? *"
+        />
+
+        <label class="elx-field-label">Author name</label>
+        <input
+          class="elx-input"
+          ng-class="{ 'elx-input-invalid-flash': presetAuthorInvalidFlash }"
+          ng-model="presetAuthor"
+          ng-change="onPresetAuthorChanged()"
+          placeholder="Enter Author Name here"
+          title="Author names cannot use: < > : &quot; / \ | ? *"
+        />
+
+        <div class="elx-preset-save-actions">
+          <button class="elx-button elx-button-primary" ng-click="savePreset()">Save</button>
+          <button class="elx-button" ng-click="cancelSavePreset()">Cancel</button>
+        </div>
+      </div>
+
+      <div class="elx-preset-list-panel" ng-show="presetListOpen">
+        <div class="elx-preset-section-title">Built in</div>
+        <div class="elx-preset-empty" ng-show="presetBuiltin.length === 0">
+          No built-in presets found.
+        </div>
+
+        <button
+          class="elx-preset-row"
+          ng-class="{
+            'elx-preset-row-warning': preset.status === 'warning',
+            'elx-preset-row-invalid': preset.status === 'invalid' || preset.valid === false
+          }"
+          ng-repeat="preset in presetBuiltin track by preset.source + ':' + preset.fileName"
+          ng-click="loadPreset(preset, $event)"
+          title="{{ getPresetTooltip(preset) }}"
+        >
+          <span class="elx-preset-row-main">
+            <span class="elx-preset-name">{{ preset.displayName || preset.name }}</span>
+            <span class="elx-preset-sub">{{ preset.settingCount }} setting override(s)</span>
+          </span>
+          <span class="elx-preset-chip" ng-show="preset.status === 'warning'">!</span>
+          <span class="elx-preset-chip elx-preset-chip-error" ng-show="preset.status === 'invalid' || preset.valid === false">error</span>
+        </button>
+
+        <div class="elx-preset-section-title">Custom</div>
+        <div class="elx-preset-empty" ng-show="presetCustom.length === 0">
+          No custom presets yet.
+        </div>
+
+        <button
+          class="elx-preset-row"
+          ng-class="{
+            'elx-preset-row-warning': preset.status === 'warning',
+            'elx-preset-row-invalid': preset.status === 'invalid' || preset.valid === false
+          }"
+          ng-repeat="preset in presetCustom track by preset.source + ':' + preset.fileName"
+          ng-click="loadPreset(preset, $event)"
+          title="{{ getPresetTooltip(preset) }}"
+        >
+          <span class="elx-preset-row-main">
+            <span class="elx-preset-name">{{ preset.displayName || preset.name }}</span>
+            <span class="elx-preset-sub">{{ preset.fileName }} · {{ preset.settingCount }} setting override(s)</span>
+          </span>
+
+          <span class="elx-preset-chip" ng-show="preset.status === 'warning'">!</span>
+          <span class="elx-preset-chip elx-preset-chip-error" ng-show="preset.status === 'invalid' || preset.valid === false">error</span>
+
+          <span
+            class="elx-preset-remove"
+            ng-click="deletePreset(preset, $event)"
+            title="Delete custom preset"
+          >
+            ×
+          </span>
+        </button>
+      </div>
+
+      <div class="elx-preset-status" ng-show="presetStatus">
+        {{ presetStatus }}
+      </div>
+    </div>
+
+    <div class="elx-main-grid">
+      <section class="elx-panel">
+        <div class="elx-panel-header">
+          <div class="elx-panel-title">Categories</div>
+        </div>
+
+        <div class="elx-scroll elx-category-scroll">
+          <button
+            class="elx-category-button"
+            ng-class="{
+              'elx-category-button-active': selectedCategory === category.name,
+              'elx-category-button-default-overridden': categoryHasDefaultOverride(category.name),
+              'elx-category-card-entering': category._elxListAnimState === 'entering',
+              'elx-category-card-leaving': category._elxListAnimState === 'leaving'
+            }"
+            ng-repeat="category in animatedCategories track by category.name"
+            ng-click="selectCategory(category.name)"
+          >
+            <span class="elx-category-label">
+              <span
+                class="elx-category-icon"
+                ng-style="getCategoryIconStyle(category.name)"
+                aria-hidden="true"
+              ></span>
+              <span class="elx-category-name">{{ category.label || category.name }}</span>
+            </span>
+            <span class="elx-category-count">{{ category.count }}</span>
+          </button>
+        </div>
+      </section>
+
+      <section class="elx-panel">
+        <div class="elx-panel-header">
+          <div class="elx-panel-title">{{ getCategoryDisplayName(selectedCategory || 'All') }}</div>
+        </div>
+
+        <div class="elx-scroll elx-settings-scroll">
+          <div class="elx-empty" ng-show="animatedVisibleSettings.length === 0">
+            No settings match this view.
+          </div>
+
+          <button
+            class="elx-setting-button"
+            ng-class="{
+              'elx-setting-button-active': selectedSetting && selectedSetting.key === setting.key,
+              'elx-setting-button-default-overridden': isValueDefaultOverride(setting),
+              'elx-setting-card-entering': setting._elxListAnimState === 'entering',
+              'elx-setting-card-leaving': setting._elxListAnimState === 'leaving'
+            }"
+            ng-repeat="setting in animatedVisibleSettings track by setting.key"
+            ng-click="selectSetting(setting.key)"
+          >
+            <div class="elx-setting-top">
+              <div style="min-width: 0;">
+                <div class="elx-setting-title">
+                  {{ setting.title || prettyTitle(setting.key) }}
+                </div>
+
+                
+              </div>
+
+              <div class="elx-setting-card-right">
+                <div class="elx-setting-current-value" title="Current value">
+                  {{ formatSettingValue(getCurrentValue(setting.key), setting) }}
+                </div>
+
+                <div class="elx-badges">
+                  <span
+                    class="elx-badge elx-badge-changed"
+                    ng-show="isChanged(setting.key)"
+                  >
+                    Changed
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div
+              class="elx-setting-desc"
+              ng-class="{ 'elx-setting-desc-collapsed': collapseDescriptions }"
+              ng-show="setting.description"
+            >
+              {{ setting.description }}
+            </div>
+          </button>
+        </div>
+      </section>
+
+      <section class="elx-panel">
+        <div class="elx-panel-header">
+          <div class="elx-panel-title">
+            {{ selectedSetting ? (selectedSetting.title || prettyTitle(selectedSetting.key)) : 'No Setting Selected' }}
+          </div>
+        </div>
+
+        <div class="elx-detail-scroll">
+          <div class="elx-empty elx-no-setting-selected" ng-show="!selectedSetting">
+            Select a setting on the left to modify it.
+          </div>
+
+          <div
+            class="elx-detail-body"
+            ng-class="{ 'elx-detail-body-animating': detailCardsAnimating }"
+            ng-show="selectedSetting"
+          >
+            <div class="elx-detail-card">
+              <label class="elx-field-label">Description</label>
+
+                <div class="elx-description">{{ selectedSetting.description || 'No description yet.' }}</div>
+            </div>
+
+            <div class="elx-detail-card">
+              <label class="elx-field-label">Control</label>
+
+              <div ng-switch="getSettingType(selectedSetting)">
+                <div ng-switch-when="switch" class="elx-switch-control">
+                  <div>
+                    <div
+                      style="font-weight:900;"
+                      elx-switch-label="workingSwitchValue"
+                    >
+                      {{ workingSwitchValue ? 'Enabled' : 'Disabled' }}
+                    </div>
+
+                    <div class="elx-title-sub">
+                      Default: {{ formatSettingValue(selectedSetting.default, selectedSetting) }}
+                    </div>
+                  </div>
+
+                  <input
+                    type="checkbox"
+                    elx-switch-input="workingSwitchValue"
+                  />
+                </div>
+
+                <div ng-switch-when="number">
+                  <div class="elx-user-control-row">
+                    <div>
+                      <input
+                        class="elx-slider"
+                        type="range"
+                        ng-attr-min="{{ getRangeMin(selectedSetting) }}"
+                        ng-attr-max="{{ getRangeMax(selectedSetting) }}"
+                        ng-attr-step="{{ getRangeStep(selectedSetting) }}"
+                        elx-number-input="workingNumberValue"
+                      />
+                    </div>
+
+                    <input
+                      class="elx-input"
+                      style="width:70px;"
+                      type="number"
+                      ng-attr-min="{{ getRangeMin(selectedSetting) }}"
+                      ng-attr-max="{{ getRangeMax(selectedSetting) }}"
+                      ng-attr-step="{{ getRangeStep(selectedSetting) }}"
+                      elx-number-input="workingNumberValue"
+                    />
+                  </div>
+
+                  <div class="elx-detail-grid-3" style="margin-top:10px;">
+                    <div>
+                      <label class="elx-field-label">Min</label>
+
+                      <button
+                        class="elx-readonly-pill elx-clickable-pill"
+                        ng-click="setSelectedWorkingValue(getRangeMin(selectedSetting), selectedSetting.key)"
+                      >
+                        {{ getRangeMin(selectedSetting) }}
+                      </button>
+                    </div>
+
+                    <div>
+                      <label class="elx-field-label">Default</label>
+
+                      <button
+                        class="elx-readonly-pill elx-clickable-pill"
+                        ng-click="setSelectedWorkingValue(selectedSetting.default, selectedSetting.key)"
+                      >
+                        {{ selectedSetting.default }}
+                      </button>
+                    </div>
+
+                    <div>
+                      <label class="elx-field-label">Max</label>
+
+                      <button
+                        class="elx-readonly-pill elx-clickable-pill"
+                        ng-click="setSelectedWorkingValue(getRangeMax(selectedSetting), selectedSetting.key)"
+                      >
+                        {{ getRangeMax(selectedSetting) }}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div ng-switch-default>
+                  <input
+                    class="elx-input"
+                    elx-text-input="workingTextValue"
+                  />
+                </div>
+              </div>
+            </div>
+
+            
+
+            
+
+
+            
+          </div>
+        </div>
+
+        <div class="elx-footer-actions">
+
+        </div>
+      </section>
+    </div>
+
+    
+    
+  </div>
+</div>

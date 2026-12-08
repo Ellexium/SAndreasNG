@@ -1,0 +1,5 @@
+{
+  "Configuration": "VLUA Traffic Worker Carrier",
+  "Description": "Invisible fixed-node worker carrier for pooled EnvTraffic Vehicle Lua simulation.",
+  "Value": 0
+}

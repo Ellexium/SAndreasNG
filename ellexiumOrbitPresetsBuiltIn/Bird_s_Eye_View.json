@@ -1,0 +1,12 @@
+{
+  "author": "Ellexium",
+  "createdAt": "2026-06-02T20:46:00",
+  "description": "",
+  "kind": "ellexiumOrbitPreset",
+  "name": "Bird's Eye View",
+  "settings": {
+    "ellexiumOrbitSpeedLiftMaxAdd": 61
+  },
+  "updatedAt": "2026-06-02T20:46:00",
+  "version": 1
+}

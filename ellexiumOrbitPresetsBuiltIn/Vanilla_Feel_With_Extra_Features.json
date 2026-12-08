@@ -1,0 +1,26 @@
+{
+  "author": "Ellexium",
+  "createdAt": "2026-06-03T17:17:42",
+  "description": "",
+  "kind": "ellexiumOrbitPreset",
+  "name": "Vanilla Feel With Extra Features",
+  "settings": {
+    "ellexiumOrbitDistance": 5,
+    "ellexiumOrbitDynamicFovDollyZoomFeel": 0.5,
+    "ellexiumOrbitFocusForwardOffset": -0.017,
+    "ellexiumOrbitFocusHeightOffset": -0.5,
+    "ellexiumOrbitFov": 74,
+    "ellexiumOrbitMouseSensitivity": 0.43,
+    "ellexiumOrbitPitch": -17,
+    "ellexiumOrbitPositionSmoothingSpeed": 20,
+    "ellexiumOrbitRollNudgeEnabled": false,
+    "ellexiumOrbitRotationSmoothingSpeed": 7.7,
+    "ellexiumOrbitSideOffset": 0,
+    "ellexiumOrbitSpeedFocusHeightAdd": 0.35,
+    "ellexiumOrbitSpeedLiftMaxAdd": 0,
+    "ellexiumOrbitSpeedShakeStrength": 0,
+    "ellexiumOrbitTargetSideOffsetFactor": 0
+  },
+  "updatedAt": "2026-06-03T17:17:42",
+  "version": 1
+}

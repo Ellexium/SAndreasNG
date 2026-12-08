@@ -1,0 +1,271 @@
+{
+  "envTraffic_toggleLab": {
+    "cat": "menuExtra",
+    "order": 990,
+    "ctx": "tlua",
+    "onDown": "envTrafficUI.toggle()",
+    "title": "EnvTraffic Lab",
+    "desc": "Show or hide the EnvTraffic runtime monitor"
+  },
+  "envTraffic_saHeliPitchForward": {
+    "cat": "vehicle_specific",
+    "order": 1009,
+    "ctx": "tlua",
+    "onDown": "envTraffic.saHeliSetKey('pitchForward',1)",
+    "onUp": "envTraffic.saHeliSetKey('pitchForward',0)",
+    "title": "Pitch Forward",
+    "desc": "Physical GTA helicopter cyclic input",
+    "actionMap": "EnvTrafficHeli"
+  },
+  "envTraffic_saHeliPitchBack": {
+    "cat": "vehicle_specific",
+    "order": 1010,
+    "ctx": "tlua",
+    "onDown": "envTraffic.saHeliSetKey('pitchBack',1)",
+    "onUp": "envTraffic.saHeliSetKey('pitchBack',0)",
+    "title": "Pitch Back",
+    "desc": "Physical GTA helicopter cyclic input",
+    "actionMap": "EnvTrafficHeli"
+  },
+  "envTraffic_saHeliRollLeft": {
+    "cat": "vehicle_specific",
+    "order": 1011,
+    "ctx": "tlua",
+    "onDown": "envTraffic.saHeliSetKey('rollLeft',1)",
+    "onUp": "envTraffic.saHeliSetKey('rollLeft',0)",
+    "title": "Roll Left",
+    "desc": "Physical GTA helicopter cyclic input",
+    "actionMap": "EnvTrafficHeli"
+  },
+  "envTraffic_saHeliRollRight": {
+    "cat": "vehicle_specific",
+    "order": 1012,
+    "ctx": "tlua",
+    "onDown": "envTraffic.saHeliSetKey('rollRight',1)",
+    "onUp": "envTraffic.saHeliSetKey('rollRight',0)",
+    "title": "Roll Right",
+    "desc": "Physical GTA helicopter cyclic input",
+    "actionMap": "EnvTrafficHeli"
+  },
+  "envTraffic_saHeliLiftUp": {
+    "cat": "vehicle_specific",
+    "order": 1036,
+    "ctx": "tlua",
+    "onDown": "envTraffic.saHeliSetKey('liftUp',1)",
+    "onUp": "envTraffic.saHeliSetKey('liftUp',0)",
+    "title": "Lift Up",
+    "desc": "Press-and-hold climb pedal; release to neutral",
+    "actionMap": "EnvTrafficHeli"
+  },
+  "envTraffic_saHeliLiftDown": {
+    "cat": "vehicle_specific",
+    "order": 1037,
+    "ctx": "tlua",
+    "onDown": "envTraffic.saHeliSetKey('liftDown',1)",
+    "onUp": "envTraffic.saHeliSetKey('liftDown',0)",
+    "title": "Lift Down",
+    "desc": "Press-and-hold descent pedal; release to neutral",
+    "actionMap": "EnvTrafficHeli"
+  },
+  "envTraffic_saHeliYawLeft": {
+    "cat": "vehicle_specific",
+    "order": 1038,
+    "ctx": "tlua",
+    "onDown": "envTraffic.saHeliSetKey('yawLeft',1)",
+    "onUp": "envTraffic.saHeliSetKey('yawLeft',0)",
+    "title": "Yaw Left",
+    "desc": "Yaw left while held",
+    "actionMap": "EnvTrafficHeli"
+  },
+  "envTraffic_saHeliYawRight": {
+    "cat": "vehicle_specific",
+    "order": 1039,
+    "ctx": "tlua",
+    "onDown": "envTraffic.saHeliSetKey('yawRight',1)",
+    "onUp": "envTraffic.saHeliSetKey('yawRight',0)",
+    "title": "Yaw Right",
+    "desc": "Yaw right while held",
+    "actionMap": "EnvTrafficHeli"
+  },
+  "envTraffic_cycleVehicleNext": {
+    "cat": "vehicle",
+    "order": 400,
+    "ctx": "tlua",
+    "actionMap": "EnvTrafficVehicleCycle",
+    "onDown": "envTraffic.cycleVehicle(1)",
+    "title": "EnvTraffic: Next Playable Vehicle",
+    "desc": "Cycle native BeamNG and manually spawned GELua vehicles; exclude VLua traffic"
+  },
+  "envTraffic_cycleVehiclePrevious": {
+    "cat": "vehicle",
+    "order": 401,
+    "ctx": "tlua",
+    "actionMap": "EnvTrafficVehicleCycle",
+    "onDown": "envTraffic.cycleVehicle(-1)",
+    "title": "EnvTraffic: Previous Playable Vehicle",
+    "desc": "Reverse-cycle native BeamNG and manually spawned GELua vehicles"
+  },
+  "envTraffic_saPlaneThrottleUp": {
+    "cat": "vehicle_specific",
+    "order": 1700,
+    "ctx": "tlua",
+    "title": "Throttle",
+    "desc": "Analog-capable aircraft control; bindable in Options > Controls",
+    "actionMap": "EnvTrafficPlane",
+    "onChange": "envTraffic.saPlaneSetKey('throttleUp',VALUE)"
+  },
+  "envTraffic_saPlaneThrottleDown": {
+    "cat": "vehicle_specific",
+    "order": 1701,
+    "ctx": "tlua",
+    "title": "Brake / Reverse",
+    "desc": "Analog-capable aircraft control; bindable in Options > Controls",
+    "actionMap": "EnvTrafficPlane",
+    "onChange": "envTraffic.saPlaneSetKey('throttleDown',VALUE)"
+  },
+  "envTraffic_saPlaneYawLeft": {
+    "cat": "vehicle_specific",
+    "order": 1702,
+    "ctx": "tlua",
+    "title": "Rudder Left",
+    "desc": "Analog-capable aircraft control; bindable in Options > Controls",
+    "actionMap": "EnvTrafficPlane",
+    "onChange": "envTraffic.saPlaneSetKey('yawLeft',VALUE)"
+  },
+  "envTraffic_saPlaneYawRight": {
+    "cat": "vehicle_specific",
+    "order": 1703,
+    "ctx": "tlua",
+    "title": "Rudder Right",
+    "desc": "Analog-capable aircraft control; bindable in Options > Controls",
+    "actionMap": "EnvTrafficPlane",
+    "onChange": "envTraffic.saPlaneSetKey('yawRight',VALUE)"
+  },
+  "envTraffic_saPlanePitchForward": {
+    "cat": "vehicle_specific",
+    "order": 1704,
+    "ctx": "tlua",
+    "actionMap": "EnvTrafficPlane",
+    "onChange": "envTraffic.saPlaneSetKey('pitchForward',VALUE)",
+    "title": "Pitch Forward",
+    "desc": "Analog-capable aircraft control; bindable in Options > Controls"
+  },
+  "envTraffic_saPlanePitchBack": {
+    "cat": "vehicle_specific",
+    "order": 1705,
+    "ctx": "tlua",
+    "actionMap": "EnvTrafficPlane",
+    "onChange": "envTraffic.saPlaneSetKey('pitchBack',VALUE)",
+    "title": "Pitch Back",
+    "desc": "Analog-capable aircraft control; bindable in Options > Controls"
+  },
+  "envTraffic_saPlaneRollLeft": {
+    "cat": "vehicle_specific",
+    "order": 1706,
+    "ctx": "tlua",
+    "actionMap": "EnvTrafficPlane",
+    "onChange": "envTraffic.saPlaneSetKey('rollLeft',VALUE)",
+    "title": "Roll Left",
+    "desc": "Analog-capable aircraft control; bindable in Options > Controls"
+  },
+  "envTraffic_saPlaneRollRight": {
+    "cat": "vehicle_specific",
+    "order": 1707,
+    "ctx": "tlua",
+    "actionMap": "EnvTrafficPlane",
+    "onChange": "envTraffic.saPlaneSetKey('rollRight',VALUE)",
+    "title": "Roll Right",
+    "desc": "Analog-capable aircraft control; bindable in Options > Controls"
+  },
+  "envTraffic_saTankCameraAimHold": {
+    "cat": "vehicle",
+    "order": 1090,
+    "ctx": "tlua",
+    "onDown": "envTraffic.saTankCameraAimHold(1)",
+    "onUp": "envTraffic.saTankCameraAimHold(0)",
+    "title": "Aim with Camera (Hold)",
+    "desc": "Hold Left Ctrl while moving the camera to aim the tank turret. Release to hold its orientation."
+  },
+  "envTraffic_saPrimaryFire": {
+    "cat": "vehicle",
+    "order": 1091,
+    "ctx": "tlua",
+    "onDown": "envTraffic.saPrimaryFire()",
+    "onUp": "envTraffic.saPrimaryFireRelease()",
+    "title": "Primary Weapon",
+    "desc": "Fire the selected GELua aircraft missile or selected tank cannon with Left Mouse Button."
+  },
+  "envTraffic_saSecondaryFire": {
+    "cat": "vehicle",
+    "order": 1092,
+    "ctx": "tlua",
+    "onDown": "envTraffic.saSecondaryFire()",
+    "onUp": "envTraffic.saSecondaryFireRelease()",
+    "title": "Secondary Weapon",
+    "desc": "Hold Z to fire aircraft machine guns when missiles are the primary weapon."
+  },
+  "envTraffic_toggleControlledDisabled": {
+    "cat": "vehicle",
+    "order": 402,
+    "ctx": "tlua",
+    "actionMap": "EnvTrafficVehicleCycle",
+    "onDown": "envTraffic.toggleControlledVehicleDisabled()",
+    "title": "EnvTraffic: Toggle controlled vehicle disabled",
+    "desc": "Toggle engine and driving for the currently attached GELua or manually controlled VLua vehicle"
+  },
+  "envTraffic_toggleTrafficDebugShortcut": {
+    "cat": "vehicle",
+    "order": 403,
+    "ctx": "tlua",
+    "actionMap": "EnvTrafficVehicleCycle",
+    "onDown": "envTraffic.saCycleDebugShortcut()",
+    "title": "EnvTraffic: Cycle debug modes",
+    "desc": "Cycle EnvTraffic debug modes (Ctrl+,)"
+  },
+  "envTraffic_walkEnterGeLua": {
+    "cat": "gameplay",
+    "order": 404,
+    "ctx": "tlua",
+    "actionMap": "Normal",
+    "onDown": "envTraffic.walkingEnterKey()",
+    "onUp": "envTraffic.walkingEnterKeyUp()",
+    "title": "EnvTraffic: Enter nearby GELua vehicle",
+    "desc": "Walk up to a GELua vehicle and press F. Native BeamNG entry remains active."
+  },
+  "envTraffic_gizmoMove": {
+    "cat": "menuExtra",
+    "order": 1050,
+    "ctx": "tlua",
+    "actionMap": "EnvTrafficCosmeticsGizmo",
+    "onDown": "require('envTraffic/ui/cosmeticsAdjustmentTab').gizmoShortcut('Move')",
+    "title": "Cosmetics Gizmo: Move",
+    "desc": "Use move handles while Cosmetics Adjustment is open"
+  },
+  "envTraffic_gizmoRotate": {
+    "cat": "menuExtra",
+    "order": 1051,
+    "ctx": "tlua",
+    "actionMap": "EnvTrafficCosmeticsGizmo",
+    "onDown": "require('envTraffic/ui/cosmeticsAdjustmentTab').gizmoShortcut('Rotate')",
+    "title": "Cosmetics Gizmo: Rotate",
+    "desc": "Use rotate handles while Cosmetics Adjustment is open"
+  },
+  "envTraffic_gizmoScale": {
+    "cat": "menuExtra",
+    "order": 1052,
+    "ctx": "tlua",
+    "actionMap": "EnvTrafficCosmeticsGizmo",
+    "onDown": "require('envTraffic/ui/cosmeticsAdjustmentTab').gizmoShortcut('Scale')",
+    "title": "Cosmetics Gizmo: Scale",
+    "desc": "Use scale handles while Cosmetics Adjustment is open"
+  },
+  "envTraffic_insertRecovery": {
+    "cat": "gameplay",
+    "order": 405,
+    "ctx": "tlua",
+    "actionMap": "EnvTrafficRecovery",
+    "onDown": "envTraffic.groundInsertRecovery()",
+    "title": "EnvTraffic: Recover and Save Recovery Point",
+    "desc": "Recover the selected GELua vehicle in place and save its independent recovery point"
+  }
+}

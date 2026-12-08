@@ -1,0 +1,51 @@
+ZIP Archive Structure
+=====================
+Archive: envtraffic_custom_audio_v1.zip
+ZIP entries: 42
+Files: 30
+Folders (including implied folders): 12
+Total uncompressed file size: 844,150 bytes
+
+envtraffic_custom_audio_v1.zip/
+└── art/
+    └── sounds/
+        └── envtraffic/
+            ├── doors/
+            │   ├── heavy_door_close.wav
+            │   ├── heavy_door_close_2.wav
+            │   ├── light_door_close.wav
+            │   ├── light_door_close_2.wav
+            │   ├── medium_door_close.wav
+            │   └── suspension_spring.wav
+            ├── helicopters/
+            │   ├── heavy_helicopter/
+            │   │   └── heavy_helicoptor_engine.wav
+            │   ├── hunter/
+            │   │   ├── HUNTER_main_engine_heavy_heli_engine_b006_s001.wav
+            │   │   ├── HUNTER_more_treble_heavy_heli_engine_b006_s002.wav
+            │   │   └── rear_rotor_heavy_or_hunter.wav
+            │   ├── maverick/
+            │   │   ├── maverick_engine_b079_s002.wav
+            │   │   ├── maverick_engine_more_treble_b079_s001.wav
+            │   │   └── maverick_rear_rotor.wav
+            │   └── sparrow/
+            │       ├── rear_rotoer_second_layer_possibly_sparrow_engine_b098_s003.wav
+            │       ├── rear_rotor_sparrow_engine_b098_s004.wav
+            │       ├── sparrow_engine_b098_s001.wav
+            │       └── sparrow_engine_b098_s002.wav
+            ├── horns/
+            │   ├── bus_largesedan_or_small_truck_vehicle_horn_b068_s005.wav
+            │   ├── largetruck_vehicle_horn_b068_s010.wav
+            │   ├── sedan2_vehicle_horn_b068_s003.wav
+            │   ├── sedan4_vehicle_horn_b068_s006.wav
+            │   ├── sedan_3_vehicle_horn_b068_s004.wav
+            │   ├── sedan_vehicle_horn_b068_s002.wav
+            │   ├── sedan_vehicle_horn_b068_s008.wav
+            │   ├── sedan_vehicle_horn_b068_s009.wav
+            │   └── small_vehicle_horn_b068_s007.wav
+            ├── sirens/
+            │   ├── siren_primary_wail_b068_s011.wav
+            │   └── siren_secondary_whoop_b068_s012.wav
+            └── tire_squeal/
+                ├── tire_squeal_b132_s025.wav
+                └── tire_squeal_b132_s026.wav

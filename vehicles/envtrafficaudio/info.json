@@ -1,0 +1,8 @@
+{
+  "Name": "EnvTraffic Native Audio Carrier",
+  "Brand": "EnvTraffic Lab",
+  "Author": "EnvTraffic",
+  "Type": "Prop",
+  "Description": "Invisible, collisionless native I6 engine/exhaust sound host for manual and nearby ambient procedural vehicles. Not player usable.",
+  "default_pc": "base"
+}

@@ -1,0 +1,24 @@
+{
+  "author": "Ellexium",
+  "createdAt": "2026-06-03T01:24:10",
+  "description": "",
+  "kind": "ellexiumOrbitPreset",
+  "name": "Intense Chase",
+  "settings": {
+    "ellexiumOrbitDistance": 5,
+    "ellexiumOrbitDynamicFovDollyZoomFeel": 0.5,
+    "ellexiumOrbitDynamicFovMaxAdd": 35,
+    "ellexiumOrbitFocusForwardOffset": -0.017,
+    "ellexiumOrbitFocusHeightOffset": -0.5,
+    "ellexiumOrbitFov": 74,
+    "ellexiumOrbitMouseSensitivity": 0.35,
+    "ellexiumOrbitPitch": -16.7,
+    "ellexiumOrbitPositionSmoothing": true,
+    "ellexiumOrbitPositionSmoothingSpeed": 19.2,
+    "ellexiumOrbitSideOffset": 0,
+    "ellexiumOrbitSpeedLiftMaxAdd": 0.1,
+    "ellexiumOrbitTargetSideOffsetFactor": 0
+  },
+  "updatedAt": "2026-06-03T01:24:10",
+  "version": 1
+}

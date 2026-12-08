@@ -1,0 +1,260 @@
+{
+  "envtrafficaudio": {
+    "information": {
+      "authors": "EnvTraffic",
+      "name": "EnvTraffic Audio Carrier (Selectable Engine Sound)",
+      "value": 0
+    },
+    "slotType": "main",
+    "controller": [
+      [
+        "fileName"
+      ],
+      [
+        "vehicleController",
+        {}
+      ],
+      [
+        "envTrafficAudioCarrier",
+        {}
+      ]
+    ],
+    "refNodes": [
+      [
+        "ref:",
+        "back:",
+        "left:",
+        "up:",
+        "leftCorner:",
+        "rightCorner:"
+      ],
+      [
+        "ref",
+        "back",
+        "left",
+        "up",
+        "frontL",
+        "frontR"
+      ]
+    ],
+    "nodes": [
+      [
+        "id",
+        "posX",
+        "posY",
+        "posZ"
+      ],
+      {
+        "nodeWeight": 0.1,
+        "collision": false,
+        "selfCollision": false,
+        "staticCollision": false,
+        "fixed": true,
+        "engineGroup": [
+          "engine_block",
+          "fuel"
+        ]
+      },
+      [
+        "ref",
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        "back",
+        0.0,
+        0.26,
+        0.0
+      ],
+      [
+        "left",
+        0.26,
+        0.0,
+        0.0
+      ],
+      [
+        "up",
+        0.0,
+        0.0,
+        0.26
+      ],
+      [
+        "frontL",
+        0.14,
+        -0.26,
+        0.0
+      ],
+      [
+        "frontR",
+        -0.14,
+        -0.26,
+        0.0
+      ]
+    ],
+    "beams": [
+      [
+        "id1:",
+        "id2:"
+      ],
+      {
+        "beamSpring": 1000,
+        "beamDamp": 10,
+        "beamDeform": "FLT_MAX",
+        "beamStrength": "FLT_MAX"
+      },
+      [
+        "ref",
+        "back"
+      ],
+      [
+        "ref",
+        "left"
+      ],
+      [
+        "ref",
+        "up"
+      ],
+      [
+        "ref",
+        "frontL"
+      ],
+      [
+        "ref",
+        "frontR"
+      ]
+    ],
+    "powertrain": [
+      [
+        "type",
+        "name",
+        "inputName",
+        "inputIndex"
+      ],
+      [
+        "combustionEngine",
+        "mainEngine",
+        "dummy",
+        0
+      ]
+    ],
+    "energyStorage": [
+      [
+        "type",
+        "name"
+      ],
+      [
+        "fuelTank",
+        "mainTank"
+      ]
+    ],
+    "mainTank": {
+      "energyType": "gasoline",
+      "fuelCapacity": 3,
+      "startingFuelCapacity": 3,
+      "fuel": {
+        "[engineGroup]:": [
+          "fuel"
+        ]
+      }
+    },
+    "mainEngine": {
+      "torque": [
+        [
+          "rpm",
+          "torque"
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          500,
+          97
+        ],
+        [
+          1000,
+          170
+        ],
+        [
+          2000,
+          208
+        ],
+        [
+          3000,
+          219
+        ],
+        [
+          4000,
+          224
+        ],
+        [
+          5000,
+          212
+        ],
+        [
+          6000,
+          180
+        ],
+        [
+          7000,
+          140
+        ],
+        [
+          8000,
+          90
+        ]
+      ],
+      "idleRPM": 850,
+      "maxRPM": 6200,
+      "inertia": 0.12,
+      "friction": 15,
+      "dynamicFriction": 0.022,
+      "burnEfficiency": [
+        [
+          0,
+          0.1
+        ],
+        [
+          0.05,
+          0.24
+        ],
+        [
+          0.4,
+          0.39
+        ],
+        [
+          0.7,
+          0.45
+        ],
+        [
+          1,
+          0.3
+        ]
+      ],
+      "thermalsEnabled": false,
+      "torqueReactionNodes:": [
+        "ref",
+        "left",
+        "back"
+      ],
+      "energyStorage": "mainTank",
+      "requiredEnergyType": "gasoline",
+      "soundConfig": "soundConfig",
+      "soundConfigExhaust": "soundConfigExhaust",
+      "engineBrakeTorque": 46
+    },
+    "slots": [
+      [
+        "type",
+        "default",
+        "description"
+      ],
+      [
+        "envtrafficaudio_engine",
+        "envtrafficaudio_engine_i6_taxi",
+        "Engine sound preset"
+      ]
+    ]
+  }
+}

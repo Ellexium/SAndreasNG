@@ -1,0 +1,10 @@
+{
+  "devicetype": "mouse",
+  "version": 1,
+  "bindings": [
+    {
+      "action": "envTraffic_saPrimaryFire",
+      "control": "button0"
+    }
+  ]
+}

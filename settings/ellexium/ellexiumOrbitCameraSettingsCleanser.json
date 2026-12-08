@@ -1,0 +1,7 @@
+{
+  "kind":"ellexiumOrbitSettingsCleanser",
+  "lastCleanseVersion":4,
+  "ranAt":"2026-05-27T15:20:09",
+  "reason":"turn-ellexiumOrbitTurnOffsetEnabled-off",
+  "settingsFile":"settings/ellexium/ellexiumOrbitCameraSettings.json"
+}

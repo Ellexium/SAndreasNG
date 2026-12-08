@@ -1,0 +1,54 @@
+{
+  "name": "sandreasng_text_only",
+  "version": 3,
+  "type": "licenseplate",
+  "vars": {
+    "plate": {
+      "type": "string",
+      "default": "{d}{d}{d}{d}{d}{d}",
+      "charsets": {
+        "d": "0123456789"
+      },
+      "minLength": 0,
+      "maxLength": 12
+    }
+  },
+  "format": {
+    "30-15": {
+      "size": [
+        512,
+        256
+      ],
+      "background": "vehicles/common/licenseplates/sandreasng_text_only/background.png",
+      "emboss": 0,
+      "finish": {
+        "roughness": 1.0,
+        "metallic": 0,
+        "fgRoughness": 1.0,
+        "fgMetallic": 0
+      },
+      "root": {
+        "name": "root",
+        "style": {
+          "justifyContent": "center",
+          "alignItems": "center"
+        },
+        "children": [
+          {
+            "name": "plate",
+            "type": "text",
+            "text": "{plate}",
+            "font": "plate",
+            "color": "#111111",
+            "fontSize": 100,
+            "fit": "shrink",
+            "style": {
+              "width": "94%",
+              "height": 145
+            }
+          }
+        ]
+      }
+    }
+  }
+}

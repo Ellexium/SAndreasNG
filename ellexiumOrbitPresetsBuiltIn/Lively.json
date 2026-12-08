@@ -1,0 +1,20 @@
+{
+  "author": "Ellexium",
+  "createdAt": "2026-06-02T20:39:51",
+  "description": "",
+  "kind": "ellexiumOrbitPreset",
+  "name": "Lively",
+  "settings": {
+    "ellexiumOrbitAutocenterStrength": 0.37,
+    "ellexiumOrbitPitch": -8,
+    "ellexiumOrbitRollNudgeStrength": 2.7,
+    "ellexiumOrbitSideOffset": 0,
+    "ellexiumOrbitSpeedShakeCurvePower": 2,
+    "ellexiumOrbitSpeedShakeSmoothing": 6.8,
+    "ellexiumOrbitSpeedShakeStrength": 0.02,
+    "ellexiumOrbitTargetSideOffsetFactor": 0,
+    "ellexiumOrbitVehicleYawFollow": 11
+  },
+  "updatedAt": "2026-06-04T10:49:56",
+  "version": 1
+}

@@ -1,0 +1,641 @@
+{
+  "envtrafficaudio_engine_i3_economy": {
+    "information": {
+      "authors": "EnvTraffic",
+      "name": "Small economy I3"
+    },
+    "slotType": "envtrafficaudio_engine",
+    "soundConfig": {
+      "sampleName": "I3_3_engine",
+      "mainGain": -8,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.65,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 3
+    },
+    "soundConfigExhaust": {
+      "sampleName": "I3_3_exhaust",
+      "mainGain": 0,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.55,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 3
+    }
+  },
+  "envtrafficaudio_engine_i4_economy": {
+    "information": {
+      "authors": "EnvTraffic",
+      "name": "Economy four-cylinder"
+    },
+    "slotType": "envtrafficaudio_engine",
+    "soundConfig": {
+      "sampleName": "I4_2_engine",
+      "mainGain": -8,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.65,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 4
+    },
+    "soundConfigExhaust": {
+      "sampleName": "I4_2_exhaust",
+      "mainGain": 0,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.55,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 4
+    }
+  },
+  "envtrafficaudio_engine_i4_mid": {
+    "information": {
+      "authors": "EnvTraffic",
+      "name": "Roadgoing four-cylinder"
+    },
+    "slotType": "envtrafficaudio_engine",
+    "soundConfig": {
+      "sampleName": "I4_3_engine",
+      "mainGain": -8,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.65,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 4
+    },
+    "soundConfigExhaust": {
+      "sampleName": "I4_3_exhaust",
+      "mainGain": 0,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.55,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 4
+    }
+  },
+  "envtrafficaudio_engine_i4_sport": {
+    "information": {
+      "authors": "EnvTraffic",
+      "name": "Sport/turbo four-cylinder"
+    },
+    "slotType": "envtrafficaudio_engine",
+    "soundConfig": {
+      "sampleName": "I4_4_engine",
+      "mainGain": -8,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.65,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 4
+    },
+    "soundConfigExhaust": {
+      "sampleName": "I4_4_exhaust",
+      "mainGain": 0,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.55,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 4
+    }
+  },
+  "envtrafficaudio_engine_i4_race": {
+    "information": {
+      "authors": "EnvTraffic",
+      "name": "Motorsport inline-four"
+    },
+    "slotType": "envtrafficaudio_engine",
+    "soundConfig": {
+      "sampleName": "i4p_01600cc_motorsport_02_engine",
+      "mainGain": -8,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.65,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 4
+    },
+    "soundConfigExhaust": {
+      "sampleName": "i4p_01600cc_motorsport_02_exhaust",
+      "mainGain": 0,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.55,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 4
+    }
+  },
+  "envtrafficaudio_engine_i4_endurance": {
+    "information": {
+      "authors": "EnvTraffic",
+      "name": "Endurance racing inline-four"
+    },
+    "slotType": "envtrafficaudio_engine",
+    "soundConfig": {
+      "sampleName": "i4p_02000cc_endurance_02_engine",
+      "mainGain": -8,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.65,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 4
+    },
+    "soundConfigExhaust": {
+      "sampleName": "i4p_02000cc_endurance_02_exhaust",
+      "mainGain": 0,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.55,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 4
+    }
+  },
+  "envtrafficaudio_engine_i4_diesel": {
+    "information": {
+      "authors": "EnvTraffic",
+      "name": "Compact diesel inline-four"
+    },
+    "slotType": "envtrafficaudio_engine",
+    "soundConfig": {
+      "sampleName": "I4D_engine",
+      "mainGain": -8,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.65,
+      "maxLoadMix": 0.7,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 4
+    },
+    "soundConfigExhaust": {
+      "sampleName": "I4D_Exhaust",
+      "mainGain": 0,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.55,
+      "maxLoadMix": 0.7,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 4
+    }
+  },
+  "envtrafficaudio_engine_i5": {
+    "information": {
+      "authors": "EnvTraffic",
+      "name": "Distinctive inline-five"
+    },
+    "slotType": "envtrafficaudio_engine",
+    "soundConfig": {
+      "sampleName": "I5_engine",
+      "mainGain": -8,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.65,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 5
+    },
+    "soundConfigExhaust": {
+      "sampleName": "I5_exhaust",
+      "mainGain": 0,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.55,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 5
+    }
+  },
+  "envtrafficaudio_engine_i6_taxi": {
+    "information": {
+      "authors": "EnvTraffic",
+      "name": "Classic/modern inline-six (proven Taxi profile)"
+    },
+    "slotType": "envtrafficaudio_engine",
+    "soundConfig": {
+      "sampleName": "I6_2_engine",
+      "intakeMuffling": 1,
+      "mainGain": -9,
+      "onLoadGain": 1,
+      "offLoadGain": 0.6,
+      "maxLoadMix": 0.67,
+      "minLoadMix": 0.05,
+      "lowShelfGain": -3,
+      "lowShelfFreq": 180,
+      "highShelfGain": 4,
+      "highShelfFreq": 6000,
+      "eqLowGain": 0,
+      "eqLowFreq": 450,
+      "eqLowWidth": 0.2,
+      "eqHighGain": -8,
+      "eqHighFreq": 1500,
+      "eqHighWidth": 0.2,
+      "fundamentalFrequencyCylinderCount": 6,
+      "eqFundamentalGain": -5
+    },
+    "soundConfigExhaust": {
+      "sampleName": "I6_2_exhaust",
+      "mainGain": -3,
+      "onLoadGain": 1,
+      "offLoadGain": 0.5,
+      "maxLoadMix": 0.67,
+      "minLoadMix": 0.05,
+      "lowShelfGain": -5,
+      "lowShelfFreq": 300,
+      "highShelfGain": -10,
+      "highShelfFreq": 4000,
+      "eqLowGain": -6,
+      "eqLowFreq": 1200,
+      "eqLowWidth": 0.2,
+      "eqHighGain": -3,
+      "eqHighFreq": 3000,
+      "eqHighWidth": 0.2,
+      "fundamentalFrequencyCylinderCount": 6,
+      "eqFundamentalGain": -4
+    }
+  },
+  "envtrafficaudio_engine_v6_sedan": {
+    "information": {
+      "authors": "EnvTraffic",
+      "name": "Smooth V6 road engine"
+    },
+    "slotType": "envtrafficaudio_engine",
+    "soundConfig": {
+      "sampleName": "V6_2_engine",
+      "mainGain": -8,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.65,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 6
+    },
+    "soundConfigExhaust": {
+      "sampleName": "V6_2_exhaust",
+      "mainGain": 0,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.55,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 6
+    }
+  },
+  "envtrafficaudio_engine_boxer4": {
+    "information": {
+      "authors": "EnvTraffic",
+      "name": "Air-cooled/light boxer four"
+    },
+    "slotType": "envtrafficaudio_engine",
+    "soundConfig": {
+      "sampleName": "B4_2_engine",
+      "mainGain": -8,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.65,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 4
+    },
+    "soundConfigExhaust": {
+      "sampleName": "B4_2_exhaust",
+      "mainGain": 0,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.55,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 4
+    }
+  },
+  "envtrafficaudio_engine_boxer6": {
+    "information": {
+      "authors": "EnvTraffic",
+      "name": "Flat-six sports engine"
+    },
+    "slotType": "envtrafficaudio_engine",
+    "soundConfig": {
+      "sampleName": "B6_engine",
+      "mainGain": -8,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.65,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 6
+    },
+    "soundConfigExhaust": {
+      "sampleName": "B6_exhaust",
+      "mainGain": 0,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.55,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 6
+    }
+  },
+  "envtrafficaudio_engine_v8_classic": {
+    "information": {
+      "authors": "EnvTraffic",
+      "name": "Classic American cross-plane V8"
+    },
+    "slotType": "envtrafficaudio_engine",
+    "soundConfig": {
+      "sampleName": "V8_cross_engine",
+      "mainGain": -8,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.65,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 8
+    },
+    "soundConfigExhaust": {
+      "sampleName": "V8_cross_exhaust",
+      "mainGain": 0,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.55,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 8
+    }
+  },
+  "envtrafficaudio_engine_v8_modern": {
+    "information": {
+      "authors": "EnvTraffic",
+      "name": "Modern cross-plane V8"
+    },
+    "slotType": "envtrafficaudio_engine",
+    "soundConfig": {
+      "sampleName": "V8_cross_02_engine",
+      "mainGain": -8,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.65,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 8
+    },
+    "soundConfigExhaust": {
+      "sampleName": "V8_cross_02_exhaust",
+      "mainGain": 0,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.55,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 8
+    }
+  },
+  "envtrafficaudio_engine_v8_sport": {
+    "information": {
+      "authors": "EnvTraffic",
+      "name": "High-revving flat-plane V8"
+    },
+    "slotType": "envtrafficaudio_engine",
+    "soundConfig": {
+      "sampleName": "V8_flat_2_engine",
+      "mainGain": -8,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.65,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 8
+    },
+    "soundConfigExhaust": {
+      "sampleName": "V8_flat_2_exhaust",
+      "mainGain": 0,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.55,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 8
+    }
+  },
+  "envtrafficaudio_engine_v8_flat": {
+    "information": {
+      "authors": "EnvTraffic",
+      "name": "Alternative flat-plane V8"
+    },
+    "slotType": "envtrafficaudio_engine",
+    "soundConfig": {
+      "sampleName": "V8_flat_engine",
+      "mainGain": -8,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.65,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 8
+    },
+    "soundConfigExhaust": {
+      "sampleName": "V8_flat_exhaust",
+      "mainGain": 0,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.55,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 8
+    }
+  },
+  "envtrafficaudio_engine_v10_super": {
+    "information": {
+      "authors": "EnvTraffic",
+      "name": "Exotic V10"
+    },
+    "slotType": "envtrafficaudio_engine",
+    "soundConfig": {
+      "sampleName": "V10_2_engine",
+      "mainGain": -8,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.65,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 10
+    },
+    "soundConfigExhaust": {
+      "sampleName": "V10_2_exhaust",
+      "mainGain": 0,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.55,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 10
+    }
+  },
+  "envtrafficaudio_engine_v12_luxury": {
+    "information": {
+      "authors": "EnvTraffic",
+      "name": "Luxury/exotic V12"
+    },
+    "slotType": "envtrafficaudio_engine",
+    "soundConfig": {
+      "sampleName": "V12_engine",
+      "mainGain": -8,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.65,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 12
+    },
+    "soundConfigExhaust": {
+      "sampleName": "V12_exhaust",
+      "mainGain": 0,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.55,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 12
+    }
+  },
+  "envtrafficaudio_engine_v16_experimental": {
+    "information": {
+      "authors": "EnvTraffic",
+      "name": "Very large V16"
+    },
+    "slotType": "envtrafficaudio_engine",
+    "soundConfig": {
+      "sampleName": "V16_engine",
+      "mainGain": -8,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.65,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 16
+    },
+    "soundConfigExhaust": {
+      "sampleName": "V16_exhaust",
+      "mainGain": 0,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.55,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 16
+    }
+  },
+  "envtrafficaudio_engine_i6_diesel": {
+    "information": {
+      "authors": "EnvTraffic",
+      "name": "Medium-duty diesel I6"
+    },
+    "slotType": "envtrafficaudio_engine",
+    "soundConfig": {
+      "sampleName": "I6D_2_engine",
+      "mainGain": -8,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.65,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 6
+    },
+    "soundConfigExhaust": {
+      "sampleName": "I6D_2_exhaust",
+      "mainGain": 0,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.55,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 6
+    }
+  },
+  "envtrafficaudio_engine_i6_diesel_heavy": {
+    "information": {
+      "authors": "EnvTraffic",
+      "name": "Heavy-duty diesel I6"
+    },
+    "slotType": "envtrafficaudio_engine",
+    "soundConfig": {
+      "sampleName": "I6D_3_engine",
+      "mainGain": -8,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.65,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 6
+    },
+    "soundConfigExhaust": {
+      "sampleName": "I6D_3_exhaust",
+      "mainGain": 0,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.55,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 6
+    }
+  },
+  "envtrafficaudio_engine_i6_diesel_semi": {
+    "information": {
+      "authors": "EnvTraffic",
+      "name": "High-displacement semi diesel"
+    },
+    "slotType": "envtrafficaudio_engine",
+    "soundConfig": {
+      "sampleName": "I6D_semi_engine",
+      "mainGain": -8,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.65,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 6
+    },
+    "soundConfigExhaust": {
+      "sampleName": "I6D_semi_exhaust",
+      "mainGain": 0,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.55,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 6
+    }
+  },
+  "envtrafficaudio_engine_i6_diesel_14900": {
+    "information": {
+      "authors": "EnvTraffic",
+      "name": "Vintage 14.9L diesel"
+    },
+    "slotType": "envtrafficaudio_engine",
+    "soundConfig": {
+      "sampleName": "I6D_14900cc_01_1969_engine",
+      "mainGain": -8,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.65,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 6
+    },
+    "soundConfigExhaust": {
+      "sampleName": "I6D_14900cc_01_1969_exhaust",
+      "mainGain": 0,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.55,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 6
+    }
+  },
+  "envtrafficaudio_engine_v8_diesel": {
+    "information": {
+      "authors": "EnvTraffic",
+      "name": "V8 diesel truck"
+    },
+    "slotType": "envtrafficaudio_engine",
+    "soundConfig": {
+      "sampleName": "V8D_engine",
+      "mainGain": -8,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.65,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 8
+    },
+    "soundConfigExhaust": {
+      "sampleName": "V8D_exhaust",
+      "mainGain": 0,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.55,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 8
+    }
+  },
+  "envtrafficaudio_engine_electric_utility": {
+    "information": {
+      "authors": "EnvTraffic",
+      "name": "Electric utility motor (manual test)"
+    },
+    "slotType": "envtrafficaudio_engine",
+    "soundConfig": {
+      "sampleName": "ElectricMotor_02",
+      "mainGain": -8,
+      "onLoadGain": 1.0,
+      "offLoadGain": 0.6,
+      "maxLoadMix": 0.72,
+      "minLoadMix": 0.0,
+      "fundamentalFrequencyCylinderCount": 4
+    }
+  }
+}

@@ -1,0 +1,41 @@
+{
+  "envtrafficcarrier": {
+    "information": {
+      "authors": "EnvTraffic",
+      "name": "EnvTraffic VLUA Carrier"
+    },
+    "slotType": "main",
+
+    "controller": [
+      ["fileName"],
+      ["dummy", {}],
+      ["envTrafficCarrier", {}]
+    ],
+
+    "refNodes": [
+      ["ref:", "back:", "left:", "up:", "leftCorner:", "rightCorner:"],
+      ["ref", "back", "left", "up", "frontL", "frontR"]
+    ],
+
+    "nodes": [
+      ["id", "posX", "posY", "posZ"],
+      {"nodeWeight": 0.1, "collision": false, "selfCollision": false, "staticCollision": false, "fixed": true},
+      ["ref",     0.00,  0.00, 0.00],
+      ["back",    0.00,  0.25, 0.00],
+      ["left",    0.25,  0.00, 0.00],
+      ["up",      0.00,  0.00, 0.25],
+      ["frontL",  0.12, -0.25, 0.00],
+      ["frontR", -0.12, -0.25, 0.00]
+    ],
+
+    "beams": [
+      ["id1:", "id2:"],
+      {"beamSpring": 1000, "beamDamp": 10, "beamDeform": "FLT_MAX", "beamStrength": "FLT_MAX"},
+      ["ref", "back"],
+      ["ref", "left"],
+      ["ref", "up"],
+      ["ref", "frontL"],
+      ["ref", "frontR"]
+    ]
+  }
+}

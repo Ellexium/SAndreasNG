@@ -1,0 +1,38 @@
+{
+  "devicetype": "keyboard",
+  "version": 1,
+  "bindings": [
+    {
+      "action": "envTraffic_saPlaneThrottleUp",
+      "control": "space"
+    },
+    {
+      "action": "envTraffic_saPlaneThrottleDown",
+      "control": "lshift"
+    },
+    {
+      "action": "envTraffic_saPlaneYawLeft",
+      "control": "a"
+    },
+    {
+      "action": "envTraffic_saPlaneYawRight",
+      "control": "d"
+    },
+    {
+      "action": "envTraffic_saPlanePitchForward",
+      "control": "w"
+    },
+    {
+      "action": "envTraffic_saPlanePitchBack",
+      "control": "s"
+    },
+    {
+      "action": "envTraffic_saPlaneRollLeft",
+      "control": "left"
+    },
+    {
+      "action": "envTraffic_saPlaneRollRight",
+      "control": "right"
+    }
+  ]
+}

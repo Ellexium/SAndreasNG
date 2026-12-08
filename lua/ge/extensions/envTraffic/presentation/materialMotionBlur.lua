@@ -1,0 +1,110 @@
+-- Material-aware blur controller, adapted from Hands on the Wheel (HOTW).
+-- HOTW copyright (c) 2026 1Matzh. Adapted with permission.
+local M={}
+local effect,shader,owned,originalBin,appliedStrength
+local interval=0.25
+local elapsed=interval
+local velocityOnlyBin='EnvTrafficVelocityOnly'
+
+local function stockEffect()
+  return scenetree.findObject('PostFxMotionBlur')
+end
+
+local function release()
+  effect:disable()
+  local stock=stockEffect()
+  if stock==owned and stock:getField('renderBin',0)==velocityOnlyBin then
+    stock:disable()
+    stock:setField('renderBin',0,originalBin)
+    if settings.getValue('PostFXMotionBlurEnabled') then stock:enable() end
+  end
+  owned,originalBin=nil,nil
+end
+
+local function create()
+  shader=assert(createObject('ShaderData'))
+  shader.DXComputShaderName='shaders/common/postFx/envTraffic/materialMotionBlur.cs.hlsl'
+  shader.pixVersion=5.0
+  shader:registerObject('EnvTrafficMotionBlurShader')
+
+  effect=assert(createObject('PostEffect'))
+  effect.isEnabled=false
+  effect.allowReflectPass=false
+  effect:setField('renderTime',0,'PFXBeforeBin')
+  effect:setField('renderBin',0,'OverlayRender')
+  effect:setField('shader',0,'EnvTrafficMotionBlurShader')
+  effect:setField('stateBlock',0,'PFX_DefaultStateBlock')
+  effect:setField('texture',0,'$backBuffer')
+  effect:setField('texture',1,'#VelocityBuffer')
+  effect:setField('texture',2,'#prepass[RT0]')
+  effect:setField('texture',3,'#prepass[Depth]')
+  effect:setField('target',0,'$backBuffer')
+  effect:registerObject('EnvTrafficMotionBlur')
+end
+
+local function refresh()
+  local hotw=scenetree.findObject('HotwMaterialMotionBlur')
+  if hotw and hotw:isEnabled() then
+    if owned then release() end
+    return
+  end
+  local stock=stockEffect()
+  local adapter=Engine.Render.getAdapterType()
+  local available=stock and be:getPlayerVehicle(0)
+    and (adapter=='Direct3D12' or adapter=='Vulkan')
+    and settings.getValue('GraphicLightingQuality')~='Lowest'
+    and settings.getValue('PostFXMotionBlurEnabled')
+  local strength=available and (tonumber(settings.getValue('PostFXMotionBlurStrength')) or 1)
+  if not available or strength<=0 then
+    if owned then release() end
+    return
+  end
+  if owned and owned~=stock then release() end
+  local bin=stock:getField('renderBin',0)
+  -- Do not capture a foreign velocity-only bin as the native schedule.
+  if bin=='HotwVelocityOnly' or (not owned and bin==velocityOnlyBin) then
+    if owned then release() end
+    return
+  end
+  if not effect then create() end
+  if strength~=appliedStrength then
+    effect:setShaderConst('$blurStrength',strength)
+    appliedStrength=strength
+  end
+  if not owned then
+    owned,originalBin=stock,bin
+  end
+  if bin~=velocityOnlyBin then
+    stock:disable()
+    stock:setField('renderBin',0,velocityOnlyBin)
+  end
+  if not stock:isEnabled() then stock:enable() end
+  if not effect:isEnabled() then effect:enable() end
+end
+
+function M.update(dt,requested)
+  if not requested then
+    if owned then release() end
+    elapsed=interval
+    return
+  end
+  elapsed=elapsed+dt
+  if elapsed<interval then return end
+  elapsed=0
+  refresh()
+end
+
+-- HOTW calls this synchronously before saving the native render bin.
+function M.onMaterialMotionBlurAcquire(provider)
+  if provider=='hotw' and owned then release() end
+end
+
+function M.clear()
+  if owned then release() end
+  if effect then effect:delete();effect=nil end
+  if shader then shader:delete();shader=nil end
+  appliedStrength=nil
+  elapsed=interval
+end
+
+return M

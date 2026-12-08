@@ -1,0 +1,364 @@
+{
+  "envtrafficcontrol": {
+    "information": {
+      "authors": "EnvTraffic",
+      "name": "SAndreasNG Vehicle Control"
+    },
+    "slotType": "main",
+    "general": {
+      "enableTracking": true
+    },
+    "controller": [
+      [
+        "fileName"
+      ],
+      [
+        "envTrafficControlCarrier",
+        {}
+      ]
+    ],
+    "refNodes": [
+      [
+        "ref:",
+        "back:",
+        "left:",
+        "up:",
+        "leftCorner:",
+        "rightCorner:"
+      ],
+      [
+        "ref",
+        "back",
+        "left",
+        "up",
+        "frontL",
+        "frontR"
+      ]
+    ],
+    "nodes": [
+      [
+        "id",
+        "posX",
+        "posY",
+        "posZ"
+      ],
+      {
+        "nodeWeight": 0.1,
+        "collision": false,
+        "selfCollision": false,
+        "staticCollision": false,
+        "fixed": true
+      },
+      [
+        "ref",
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        "back",
+        0.0,
+        0.25,
+        0.0
+      ],
+      [
+        "left",
+        0.25,
+        0.0,
+        0.0
+      ],
+      [
+        "up",
+        0.0,
+        0.0,
+        0.25
+      ],
+      [
+        "frontL",
+        0.12,
+        -0.25,
+        0.0
+      ],
+      [
+        "frontR",
+        -0.12,
+        -0.25,
+        0.0
+      ],
+      [
+        "walkExitLeft",
+        1.4,
+        0.0,
+        0.0
+      ],
+      {
+        "collision": true,
+        "staticCollision": true,
+        "selfCollision": false,
+        "fixed": true
+      },
+      [
+        "placementFL",
+        0.8,
+        -1.4,
+        -0.45
+      ],
+      [
+        "placementFR",
+        -0.8,
+        -1.4,
+        0.55
+      ],
+      [
+        "placementRL",
+        0.8,
+        1.4,
+        0.55
+      ],
+      [
+        "placementRR",
+        -0.8,
+        1.4,
+        -0.45
+      ],
+      {
+        "collision": false,
+        "staticCollision": false,
+        "selfCollision": false,
+        "fixed": true
+      },
+      [
+        "axisFLO",
+        0.78,
+        -1.35,
+        -0.3
+      ],
+      [
+        "axisFLI",
+        0.66,
+        -1.35,
+        -0.3
+      ],
+      [
+        "axisFRO",
+        -0.78,
+        -1.35,
+        -0.3
+      ],
+      [
+        "axisFRI",
+        -0.66,
+        -1.35,
+        -0.3
+      ],
+      [
+        "axisRLO",
+        0.78,
+        1.35,
+        -0.3
+      ],
+      [
+        "axisRLI",
+        0.66,
+        1.35,
+        -0.3
+      ],
+      [
+        "axisRRO",
+        -0.78,
+        1.35,
+        -0.3
+      ],
+      [
+        "axisRRI",
+        -0.66,
+        1.35,
+        -0.3
+      ]
+    ],
+    "beams": [
+      [
+        "id1:",
+        "id2:"
+      ],
+      {
+        "beamSpring": 1000,
+        "beamDamp": 10,
+        "beamDeform": "FLT_MAX",
+        "beamStrength": "FLT_MAX"
+      },
+      [
+        "ref",
+        "back"
+      ],
+      [
+        "ref",
+        "left"
+      ],
+      [
+        "ref",
+        "up"
+      ],
+      [
+        "ref",
+        "frontL"
+      ],
+      [
+        "ref",
+        "frontR"
+      ],
+      [
+        "ref",
+        "walkExitLeft"
+      ],
+      [
+        "ref",
+        "placementFL"
+      ],
+      [
+        "ref",
+        "placementFR"
+      ],
+      [
+        "ref",
+        "placementRL"
+      ],
+      [
+        "ref",
+        "placementRR"
+      ],
+      [
+        "ref",
+        "axisFLO"
+      ],
+      [
+        "ref",
+        "axisFLI"
+      ],
+      [
+        "axisFLO",
+        "axisFLI"
+      ],
+      [
+        "ref",
+        "axisFRO"
+      ],
+      [
+        "ref",
+        "axisFRI"
+      ],
+      [
+        "axisFRO",
+        "axisFRI"
+      ],
+      [
+        "ref",
+        "axisRLO"
+      ],
+      [
+        "ref",
+        "axisRLI"
+      ],
+      [
+        "axisRLO",
+        "axisRLI"
+      ],
+      [
+        "ref",
+        "axisRRO"
+      ],
+      [
+        "ref",
+        "axisRRI"
+      ],
+      [
+        "axisRRO",
+        "axisRRI"
+      ]
+    ],
+    "electrics": {
+      "ignitionLevelOverrideType": "none"
+    },
+    "pressureWheels": [
+      [
+        "name",
+        "hubGroup",
+        "group",
+        "node1:",
+        "node2:",
+        "nodeS",
+        "nodeArm:",
+        "wheelDir"
+      ],
+      {
+        "hasTire": false,
+        "numRays": 4,
+        "hubRadius": 0.04,
+        "hubWidth": 0.06,
+        "wheelOffset": 0.0,
+        "hubNodeWeight": 0.1,
+        "nodeWeight": 0.1,
+        "fixed": true,
+        "collision": false,
+        "selfCollision": false,
+        "staticCollision": false,
+        "triangleCollision": false,
+        "hubTriangleCollision": false,
+        "hubSide1TriangleCollision": false,
+        "hubSide2TriangleCollision": false,
+        "hubBeamSpring": 1000,
+        "hubBeamDamp": 10,
+        "hubBeamDeform": "FLT_MAX",
+        "hubBeamStrength": "FLT_MAX",
+        "propulsed": 0,
+        "brakeTorque": 0,
+        "parkingTorque": 0,
+        "speedo": false,
+        "enableBrakeThermals": false,
+        "enableHubcaps": false,
+        "disableMeshBreaking": true,
+        "disableHubMeshBreaking": true
+      },
+      [
+        "FL",
+        "proxyHubFL",
+        "proxyWheelFL",
+        "axisFLO",
+        "axisFLI",
+        9999,
+        "ref",
+        -1
+      ],
+      [
+        "FR",
+        "proxyHubFR",
+        "proxyWheelFR",
+        "axisFRO",
+        "axisFRI",
+        9999,
+        "ref",
+        1
+      ],
+      [
+        "RL",
+        "proxyHubRL",
+        "proxyWheelRL",
+        "axisRLO",
+        "axisRLI",
+        9999,
+        "ref",
+        -1
+      ],
+      [
+        "RR",
+        "proxyHubRR",
+        "proxyWheelRR",
+        "axisRRO",
+        "axisRRI",
+        9999,
+        "ref",
+        1
+      ]
+    ]
+  }
+}
