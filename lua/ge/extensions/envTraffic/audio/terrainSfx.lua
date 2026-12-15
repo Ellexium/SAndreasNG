@@ -101,14 +101,6 @@ local function observed(id,mode,surfaceId,x,y,z,speed)
     if v then v.seen=clock-1 end
     return false
   end
-  local camera=lod.distanceReference()
-  if camera then
-    local dx,dy,dz=x-camera.x,y-camera.y,z-camera.z
-    if dx*dx+dy*dy+dz*dz>cfg.maxDistance*cfg.maxDistance then
-      if v then v.seen=clock-1 end
-      return false
-    end
-  end
   if v and v.source~=src then stopVoice(id);v=nil end
   if not v then v=acquireVoice(id,src,mode,x,y,z) end
   if v then

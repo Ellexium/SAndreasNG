@@ -4,7 +4,7 @@
 -- native input normalization. Fixed 30 Hz and SI state, like heliPhysics.
 local M={}
 local towAssist=require("envTraffic/physics/towAssist")
-local powerSettings=require('envTraffic/audio/customSfxSettings')
+local powerSettings=require('envTraffic/config/vehicleRuntimeSettings')
 local ground=require('envTraffic/physics/geRuntime')
 local resistance=require('envTraffic/physics/heliNativeAero')
 local ballistic=require('envTraffic/physics/aircraftBallisticWreck')
@@ -261,7 +261,7 @@ end
 local function updatePowerRamp(s,dt)
   local off=s.disabled or s.waterDisabled
   if off then s.powerRampElapsed=0;s.powerFactor=0;return end
-  local duration=powerSettings.get().planePowerRampSeconds
+  local duration=powerSettings.getPower().planePowerRampSeconds
   s.powerRampElapsed=(s.powerRampElapsed or 0)+dt
   s.powerFactor=duration==0 and 1 or math.min(1,s.powerRampElapsed/duration)
 end

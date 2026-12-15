@@ -43,6 +43,14 @@ local hud=require('controller/envTrafficControlCarrier/hud')
 local nativeMirror=require('controller/envTrafficControlCarrier/nativeInputMirror')
 local nativeState=require('controller/envTrafficControlCarrier/nativeState')
 local actionSequence=0
+local history=require('controller/envTrafficControlCarrier/recoveryHistory')
+function M.activateRecovery(id,token,rows,seed,priorCarrier,priorEpoch)
+  if token~=epoch or targetKind~='gelua' or id~=targetId then return false end
+  if not history.activate(id,token,rows,seed,priorCarrier,priorEpoch) then return false end
+  obj:queueGameEngineLua(string.format('if envTraffic then envTraffic._vluaControlCarrierRecoveryAck(%d,%d,%d) end',obj:getID(),id,token))
+  return true
+end
+M.forgetRecovery=history.forget
 local homeSequence=0
 local homeBaseline=false
 local lastFrozen
@@ -51,11 +59,9 @@ local homeStamp={0,0,0,0,0,0,0,0,0}
 -- Existing save observation only publishes changes made by native Save Home.
 function M.setHome(id,token,px,py,pz,fx,fy,fz,ux,uy,uz)
   if targetKind~='gelua' or targetId~=id or epoch~=token then return false end
-  local home=recovery.homePoint
-  if not home then home={};recovery.homePoint=home end
-  home.pos=vec3(px,py,pz)
-  home.dirFront=vec3(fx,fy,fz)
-  home.dirUp=vec3(ux,uy,uz)
+  -- Native saveHome can alias a recorded point. Replace, never mutate it.
+  local home={pos=vec3(px,py,pz),dirFront=vec3(fx,fy,fz),dirUp=vec3(ux,uy,uz)}
+  recovery.homePoint=home
   local a=homeStamp
   local p,f,u=home.pos,home.dirFront,home.dirUp
   a[1],a[2],a[3]=p.x,p.y,p.z
@@ -87,6 +93,7 @@ local function observeNativeHome()
   end
 end
 function M.init()
+  history.select(nil)
   lastFrozen=nil
   targetId=0;targetKind='gelua';targetClass='car';epoch=0;sequence=0;driverSequence=0;actionSequence=0
   homeSequence=0;homeBaseline=false
@@ -102,6 +109,7 @@ end
 function M.reset()
   -- A native R/reset on the carrier represents a reset of the GELua target.
   -- Do not discard targetId/epoch: GELua still owns the selected body.
+  history.reset()
   nativeMirror.release()
   nativeState.reset()
   homeBaseline=false
@@ -112,6 +120,8 @@ end
 function M.setTarget(id,token,kind,class,headlightState,px,py,pz,fx,fy,fz,ux,uy,uz)
   if token<epoch then return false end
   local hadHud=targetId~=0 and targetKind=='gelua'
+  history.select(kind=='gelua' and id~=0 and id or nil)
+  if kind~='gelua' and id~=0 then recovery.recoveryHooksOnly=false end
   nativeMirror.release()
   targetId=id;targetKind=kind;targetClass=(class=='car' or class=='boat') and class or 'aircraft';epoch=token;driverSequence=0;actionSequence=0
   homeSequence=0;homeBaseline=false
@@ -170,7 +180,14 @@ function M.updateGFX(dt)
         obj:getID(),targetId,epoch,tostring(frozen)))
     end
   end
-  if targetId~=0 and targetKind=='gelua' then observeNativeHome() end
+  if targetId~=0 and targetKind=='gelua' then
+    if history.guard() then
+      local a=homeStamp
+      M.setHome(targetId,epoch,a[1],a[2],a[3],a[4],a[5],a[6],a[7],a[8],a[9])
+    end
+    history.tick(dt)
+    if history.active() then observeNativeHome() end
+  end
   -- Read native control state independently of logical HUD data.
   -- HUD must never write the fields nativeState observes.
   if targetId~=0 and targetClass~='aircraft' then

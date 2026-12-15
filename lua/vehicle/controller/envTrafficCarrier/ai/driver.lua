@@ -55,7 +55,7 @@ function M.prepareRoute(agent,car,previousPath,previousProgress)
   local profile=car.drivingProfile
   local drive=path._drivePath
   if not drive or path._drivingProfile~=profile then
-    drive=routeGeometry.build(path,profile,agent.routeIsRoad)
+    drive=routeGeometry.build(path,profile)
     if not drive then return end
     -- Precompute the assigned road envelope from the graph, not the smoothed
     -- lane target. Only recovery consumes these local segments.

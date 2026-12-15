@@ -3,6 +3,8 @@ local particleTime=require('envTraffic/presentation/particleTime')
 local config=require('envTraffic/config/tireSmokeSettings')
 local wheelSlip=require('envTraffic/presentation/skidmarks')
 local terra=require('envTraffic/bridge/terraEnvironment')
+local lod=require('envTraffic/presentation/lod')
+local views={}
 local max,min=math.max,math.min
 local particleName='EnvTrafficTireSmokeParticleV406'
 local emitterPrefix='EnvTrafficTireSmokeRateV406_'
@@ -330,7 +332,7 @@ local function change(node,level)
     node.active=true
   end
 end
-local function tickGroup(owner,group,cfg,camera,preview,maxDistSq)
+local function tickGroup(owner,group,cfg,preview,maxDistSq)
   local wheels=group.wheels
   local nodes=group.nodes
   local lastContact=group.lastContact
@@ -343,6 +345,7 @@ local function tickGroup(owner,group,cfg,camera,preview,maxDistSq)
     end
   end
   if not hasSlip then stopGroup(group);return 0 end
+  if views.count==nil then lod.collectCameras(views) end
   assert(#nodes==6,'GELua tire smoke emitter pool was not prepared for owner '..owner)
   local active=0
   for i=1,6 do
@@ -354,13 +357,8 @@ local function tickGroup(owner,group,cfg,camera,preview,maxDistSq)
       intensity=0.85
       px,py,pz=lastContact.x,lastContact.y,lastContact.z+0.07
     end
-    local distanceOk=true
-    if camera then
-      local dx,dy,dz=px-camera.x,py-camera.y,pz-camera.z
-      distanceOk=dx*dx+dy*dy+dz*dz<=maxDistSq
-    end
     local strength=intensity*(preview and max(1,cfg.density) or cfg.density)
-    if distanceOk and strength>0.01 then
+    if strength>0.01 and lod.withinCameraDistance(views,px,py,pz,maxDistSq) then
       level=min(#periods,max(1,math.ceil(strength*5)))
       local cache=w.waterCache
       if not cache then cache={};w.waterCache=cache end
@@ -402,11 +400,7 @@ function M.tick(dt)
   if t<=0 or (not cfg.enabled and not preview) or (cfg.density<=0 and not preview) then
     stop();return
   end
-  local camera
-  if type(getCameraPosition)=='function' then
-    local ok,pos=pcall(getCameraPosition)
-    if ok then camera=pos end
-  end
+  views.count=nil
   local maxDistSq=cfg.drawDistanceM*cfg.drawDistanceM
   if not initialized then
     -- onClientPostStartMission is not guaranteed when the extension is loaded
@@ -416,7 +410,7 @@ function M.tick(dt)
   end
   local total=0
   for id,group in pairs(groups) do
-    total=total+tickGroup(id,group,cfg,camera,preview,maxDistSq)
+    total=total+tickGroup(id,group,cfg,preview,maxDistSq)
   end
   telemetry.active=total
   telemetry.peak=max(telemetry.peak,total)

@@ -1,0 +1,100 @@
+{
+  "bank_id": 136,
+  "bank_name": "VAN_D",
+  "genrl_bank_index_zero_based": 129,
+  "genrl_bank_number_one_based": 130,
+  "source_folder": "Bank_130",
+  "source_numbering_offset": 6,
+  "vehicles": [
+    {
+      "model_id": 413,
+      "model": "pony",
+      "audio_type": "AE_CAR",
+      "player_bank": "VAN_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 414,
+      "model": "mule",
+      "audio_type": "AE_CAR",
+      "player_bank": "VAN_P",
+      "engine_pitch_setting": 1.3348398,
+      "engine_volume_offset_db": 5.0
+    },
+    {
+      "model_id": 416,
+      "model": "ambulan",
+      "audio_type": "AE_CAR",
+      "player_bank": "VAN_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 428,
+      "model": "securica",
+      "audio_type": "AE_CAR",
+      "player_bank": "VAN_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 459,
+      "model": "topfun",
+      "audio_type": "AE_CAR",
+      "player_bank": "VAN_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 482,
+      "model": "burrito",
+      "audio_type": "AE_CAR",
+      "player_bank": "VAN_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 508,
+      "model": "journey",
+      "audio_type": "AE_CAR",
+      "player_bank": "VAN_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 525,
+      "model": "towtruck",
+      "audio_type": "AE_CAR",
+      "player_bank": "VAN_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 552,
+      "model": "utility",
+      "audio_type": "AE_CAR",
+      "player_bank": "VAN_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 582,
+      "model": "newsvan",
+      "audio_type": "AE_CAR",
+      "player_bank": "VAN_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 609,
+      "model": "boxburg",
+      "audio_type": "AE_CAR",
+      "player_bank": "VAN_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    }
+  ],
+  "source": "https://raw.githubusercontent.com/gta-reversed/gta-reversed/master/source/game_sa/Audio/Entities/AEVehicleAudioEntity.VehicleAudioSettings.h",
+  "notes": ""
+}

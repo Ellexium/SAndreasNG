@@ -1694,13 +1694,14 @@ local function colGroundPoint(state,lx,ly,lz,radius,samples,normal,center,gtaDt,
   local wy=p.y+r.y*lx+f.y*ly+u.y*lz
   local wz=p.z+r.z*lx+f.z*ly+u.z*lz
   local sx,sy,sz,dist=nil,nil,nil,1.5*1.5
+  local surfaceId
   local nx,ny,nz=normal.x,normal.y,normal.z
   local counters=state._envPhysicsStages
   if counters then counters.colPoints=(counters.colPoints or 0)+1 end
   if oracle then
     -- GE's local terrain oracle supplies the same authored support point with
     -- an exact height/normal; VLua's batched GE samples use the path below.
-    sx,sy,sz,nx,ny,nz=oracle(state,quadrant,lx,ly,lz,radius,wx,wy,wz,gtaDt)
+    sx,sy,sz,nx,ny,nz,surfaceId=oracle(state,quadrant,lx,ly,lz,radius,wx,wy,wz,gtaDt)
     if not sx then
       if counters then counters.colNoGround=(counters.colNoGround or 0)+1 end
       return 0
@@ -1759,7 +1760,7 @@ local function colGroundPoint(state,lx,ly,lz,radius,samples,normal,center,gtaDt,
     selectedSurface={sx,sy,sz},normal={nx,ny,nz},gapM=gap,
     support=support>0,corrected=corrected,velocityBeforeMps=velocityBefore,
     velocityAfterMps={state.moveSpeed.x*50,state.moveSpeed.y*50,state.moveSpeed.z*50}}) end
-  return support
+  return support,surfaceId
 end
 
 local bodySlidingSettings=require("envTraffic/physics/bodySlidingSettings")
@@ -1799,20 +1800,25 @@ function M.constrainCOLGround(state,shape,samples,normal,center,gtaDt,bodySample
       if h<levels[quadrant] then levels[quadrant]=h;ids[quadrant]=ns+(i-1)*3+(j+2)/3 end
     end
   end
-  local supported=0
+  local supported,softGroundWeight=0,0
   for q=1,4 do
     local id=ids[q]
     if id then
+      local count,surfaceId
       if id<=ns then
         local sp=spheres[id]
-        supported=supported+colGroundPoint(state,sp[1],sp[2],sp[3],sp[4],
+        count,surfaceId=colGroundPoint(state,sp[1],sp[2],sp[3],sp[4],
           samples,normal,center,gtaDt,bodySamples,q,oracle)
       else
         local k=id-ns-1
         local face=faces[math.floor(k/3)+1]
         local j=(k%3)*3+1
-        supported=supported+colGroundPoint(state,face[j],face[j+1],face[j+2],0,
+        count,surfaceId=colGroundPoint(state,face[j],face[j+1],face[j+2],0,
           samples,normal,center,gtaDt,bodySamples,q,oracle)
+      end
+      supported=supported+count
+      if count>0 and surfaceId then
+        softGroundWeight=softGroundWeight+(surfaceTypes.undersideDragWeights[surfaceId] or 0)
       end
     end
   end
@@ -1835,7 +1841,7 @@ function M.constrainCOLGround(state,shape,samples,normal,center,gtaDt,bodySample
           factor=factor*(state._envBodyGearMissing and config.aircraftGearless or config.aircraftGearIntact)
         end
       elseif dot>0.35 then
-        factor=config.carUnderside
+        factor=config.carUnderside+config.carUndersideSoftGround*softGroundWeight/supported
       elseif dot< -0.35 then
         factor=config.carRoof
       else

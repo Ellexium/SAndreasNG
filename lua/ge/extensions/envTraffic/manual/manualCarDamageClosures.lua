@@ -414,9 +414,6 @@ function M.rebindMeshes(replacements)
   closureProcedural.rebindMeshes(closureRenderer,replacements)
 end
 
-function M.rebindCollisionMeshes(replacements)
-  closureProcedural.rebindCollisionMeshes(closureRenderer,replacements)
-end
 
 function M.rearmPaintWarmup()
   local warm=closureRenderer.warmup

@@ -6,7 +6,7 @@ local forces=require('envTraffic/physics/geRuntime')
 local max=math.max
 local function finite(v) return type(v)=='number' and v==v and v~=math.huge and v~=-math.huge end
 local function waterHeight(x,y,z)
-  return terra.waterSurfaceAt(x,y,z)
+  return terra.waterWaveSurfaceAt(x,y,z)
 end
 function M.apply(state,vehicle,gtaDt)
   return buoyancy.apply(state,vehicle,gtaDt,waterHeight,forces)

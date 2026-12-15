@@ -1,6 +1,10 @@
 -- Focus admission for native traffic signal compliance. Base AI, safety braking and
 -- physics never depend on this switch. Camera is the default focus.
 local M={}
+local driverFocus=require("envTraffic/traffic/driverFocus")
+local lod=require("envTraffic/presentation/lod")
+local players,views={},{}
+local fallbackPosition=vec3()
 local focusMode='camera'
 local radiusMeters=75
 local radiusSquared=75*75
@@ -17,18 +21,42 @@ function M.setRadius(value)
   radiusSquared=radiusMeters*radiusMeters
   return true
 end
-function M.update(cars,playerProxy,cameraPos)
-  -- On camera failure, fall back to the player so missing camera state does
-  -- not permanently disable intelligence in otherwise valid gameplay.
-  local playerPos=playerProxy and playerProxy.state and playerProxy.state.pos
-  local focus=focusMode=='camera' and (cameraPos or playerPos) or playerPos
+local function withinRadius(p,q)
+  local dx,dy,dz=p.x-q.x,p.y-q.y,p.z-q.z
+  return dx*dx+dy*dy+dz*dz<=radiusSquared
+end
+local function nearAny(p,refs)
+  for i=1,refs.count do
+    if withinRadius(p,refs[i].pos) then return true end
+  end
+  return false
+end
+function M.update(cars)
+  if #cars==0 then return 0 end
+  local refs,backup,fallback
+  if focusMode=='camera' then
+    lod.collectCameras(views)
+    refs=views
+    if not views.complete then
+      -- During view construction retain known cameras and use physical players
+      -- for missing camera coverage. Do not admit the entire map.
+      driverFocus.collect(players)
+      backup=players
+      if views.count==0 and not views.split then
+        fallback=lod.distanceReference(fallbackPosition)
+      end
+    end
+  else
+    driverFocus.collect(players)
+    refs=players
+  end
   local count=0
   for _,car in ipairs(cars) do
-    local p=car.state and car.state.pos
+    local p=car.state.pos
     local near=false
-    if not car.parkedStatus and p and focus then
-      local dx,dy=p.x-focus.x,p.y-focus.y
-      near=dx*dx+dy*dy+((p.z or 0)-(focus.z or 0))^2<=radiusSquared
+    if not car.parkedStatus then
+      near=nearAny(p,refs) or (backup and nearAny(p,backup))
+        or (fallback and withinRadius(p,fallback)) or false
     end
     if near then count=count+1 end
     local was=car._intelligenceNearby

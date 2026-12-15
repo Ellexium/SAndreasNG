@@ -1,6 +1,7 @@
 -- V188.20: one authoritative vehicle.json per model, discovered through BeamNG VFS.
 -- No catalog.json, GTA model roster or runtime filesystem walk in frame loops.
 local M={}
+local engineProfiles=require('envTraffic/audio/saEngineProfiles')
 local weaponDummies=require('envTraffic/catalog/weaponDummies')
 local CAR_ROOT='/EnvTraffic_Vehicles/'
 local HELI_ROOT='/EnvTraffic_Helicopters/'
@@ -30,12 +31,28 @@ local function read(path)
   local ok,value=pcall(function() return jsonReadFile(path) end)
   return ok and type(value)=='table' and value
 end
+local function retireAudioMetadata(desc)
+  local sfx=desc.audioSFX
+  if type(sfx)=='table' then
+    local heli=sfx.helicopter
+    if type(heli)=='table' then heli.engineMain=nil;heli.engineLayer=nil;heli.extraLayer=nil end
+    local plane=sfx.airplane
+    if type(plane)=='table' then
+      plane.engineMain=nil;plane.engineLayer=nil;plane.propeller=nil;plane.overlays=nil;plane.overlayGains=nil
+    end
+  end
+  local audio=desc.audio
+  local pool=type(audio)=='table' and audio.pool
+  if type(pool)=='table' then
+    audio.pool=pool.preferredVoice and {preferredVoice=pool.preferredVoice} or nil
+  end
+end
 local function metadata(desc)
   local g=desc.geometry or {}
   return {format=desc.format,id=desc.id,displayName=desc.displayName,packId=desc.packId,packName=desc.packName,
     paintSlots=desc.paintSlots,carcols=desc.carcols and {colorChoices=desc.carcols.colorChoices},
     ide=desc.ide,handling=desc.handling,flyingHandling=desc.flyingHandling,flightHandling=desc.flightHandling,
-    boatHandling=desc.boatHandling,audioSFX=desc.audioSFX,dummies=desc.dummies,collision=desc.collision,
+    boatHandling=desc.boatHandling,audioSFX=desc.audioSFX,saEngineProfile=desc.saEngineProfile,dummies=desc.dummies,collision=desc.collision,
     geometry={dae=g.dae,bounds=g.bounds,chassisBounds=g.chassisBounds}}
 end
 function M.loadDescriptor(row)
@@ -44,6 +61,8 @@ function M.loadDescriptor(row)
     return nil,'Descriptor changed or unreadable: '..row.path..'; refresh catalog'
   end
   weaponDummies.augment(desc)
+  retireAudioMetadata(desc)
+  desc.saEngineProfile=row.descriptor.saEngineProfile
   return desc
 end
 local function scan(root,items,errors,visitCar)
@@ -85,7 +104,10 @@ local function scan(root,items,errors,visitCar)
           seen[model]=true
           weaponDummies.augment(desc)
           local heli=heliDescriptor(desc)
-          local row={model=model,folder=folder,path=path,base=root..folder..'/',helicopter=heli}
+          local kind=heli and 'heli' or root==CAR_ROOT and 'car' or root==PLANE_ROOT and 'plane'
+          if kind then desc.saEngineProfile=engineProfiles.resolve(desc,kind) end
+          retireAudioMetadata(desc)
+          local row={model=model,folder=folder,path=path,base=root..folder..'/',helicopter=heli,preview=desc.preview}
           if root==CAR_ROOT and not heli then
             row.descriptor={format=desc.format}
             if visitCar then visitCar(row,desc) end
@@ -102,6 +124,7 @@ local function scan(root,items,errors,visitCar)
 end
 function M.refresh(visitCar)
   local all,errors={},{}
+  if FS and type(FS.findFiles)=='function' then engineProfiles.refresh() end
   scan(CAR_ROOT,all,errors,visitCar)
   scan(HELI_ROOT,all,errors)
   scan(PLANE_ROOT,all,errors)

@@ -82,7 +82,7 @@ function M.tagMotionBlur(mat)
   mat:setField('subSurface',0,'1')
   mat:setField('subSurfaceIntensity',0,'0.011764705882352941')
 end
-function M.register(name,def,owned,runtime,paintRGB,nativePaintFinish,forceDoubleSided,matteRotor,protectMotionBlur)
+function M.register(name,def,owned,runtime,paintRGB,nativePaintFinish,forceDoubleSided,matteRotor,protectMotionBlur,paintOriginals)
   if type(def)~='table' then return nil end
   if scenetree.findObject(name) then return name end
   local mat=createObject(def.class or 'Material')
@@ -164,6 +164,14 @@ function M.register(name,def,owned,runtime,paintRGB,nativePaintFinish,forceDoubl
         set('specularFactor',i-1,0)
         set('specularStrength',i-1,0)
       end
+      if standalonePaint and paintOriginals and not matteRotor then
+        local originals={}
+        for _,field in ipairs({'metallicFactor','roughnessFactor','clearCoatFactor','clearCoatRoughnessFactor'}) do
+          originals[field]=tonumber(mat:getField(field,i-1))
+        end
+        paintOriginals[name]=paintOriginals[name] or {}
+        paintOriginals[name][i]=originals
+      end
       if standalonePaint and type(nativePaintFinish)=='table' then
         -- Hybrid only: match the exact pre-baked paint finish of the native
         -- closures AFTER the V069 fallback fields, so the fallback cannot
@@ -187,7 +195,7 @@ function M.register(name,def,owned,runtime,paintRGB,nativePaintFinish,forceDoubl
 end
 -- Mutate an instance-owned paint material without re-registering the PM mesh.
 -- Source definitions remain unchanged, preventing cumulative tint multiplication.
-function M.recolor(name,def,colors,finish)
+function M.recolor(name,def,colors,finish,originals)
   local slot=M.paintSlot(def)
   if not slot then return false end
   local mat=scenetree.findObject(name)
@@ -201,9 +209,11 @@ function M.recolor(name,def,colors,finish)
       for c=1,3 do tinted[c]=(rgb[c]/255)*(tonumber(factor[c]) or 1) end
       tinted[4]=tonumber(factor[4]) or 1
       mat:setField('baseColorFactor',i-1,str(tinted))
-      if finish then
+      if finish or originals then
         for _,field in ipairs({'metallicFactor','roughnessFactor','clearCoatFactor','clearCoatRoughnessFactor'}) do
-          mat:setField(field,i-1,str(finish[field]))
+          local value=finish and finish[field]
+          if value==nil and originals and originals[i] then value=originals[i][field] end
+          if value~=nil then mat:setField(field,i-1,str(value)) end
         end
       end
     end

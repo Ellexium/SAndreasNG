@@ -2,8 +2,9 @@
 local M={}
 local catalog=require('envTraffic/catalog/catalog')
 local discovery=require('envTraffic/catalog/discovery')
-local settings=require('envTraffic/audio/customSfxSettings')
+local settings=require('envTraffic/config/vehicleRuntimeSettings')
 local profiler=require('envTraffic/diagnostics/profiler')
+local engineProfiles=require('envTraffic/audio/saEngineProfiles')
 local pools={shot={},loop={},horn={},spring={}}
 local all={}
 local shots={}
@@ -12,6 +13,7 @@ local ready=false
 local serial=0
 local created=0
 local MAX={shot=3,loop=8,horn=6,spring=8}
+M.hovercraftFile='/art/sounds/envtraffic/aircraftEngineSFX/Bank_071/sound_001.wav'
 local fixedSpring='/art/sounds/envtraffic/doors/suspension_spring.wav'
 local function valid(path)
   if type(path)~='string' or #path>240 then return nil end
@@ -21,9 +23,12 @@ local function valid(path)
   return canonical
 end
 local function field(o,k,v) o:setField(k,0,tostring(v)) end
-local function registerSpec(specs,path,kind)
+local function createEmitter() return createObject('SFXEmitter') end
+local function registerEmitter(o,name) return o:registerObject(name) end
+local function sampleExists(file) return FS:fileExists(file) end
+local function registerSpec(specs,path,kind,cone)
   local file=valid(path)
-  if file and specs[kind][file]==nil then specs[kind][file]=true end
+  if file and specs[kind][file]==nil then specs[kind][file]=cone or true end
 end
 local function collectSpecs()
   local specs={shot={},loop={},horn={},spring={}}
@@ -42,23 +47,24 @@ local function collectSpecs()
         end
       end
       for _,path in pairs(a.sirens or {}) do registerSpec(specs,path,'loop') end
-      for key,path in pairs(a.helicopter or {}) do
-        if key~='rotorConfiguration' then registerSpec(specs,path,'loop') end
-      end
     end
   end
   -- Aircraft are exported to a separate catalog, not the road-vehicle catalog.
   -- Preload all declared layers so flight never creates emitters mid-frame.
-  local audioCatalogs={discovery.planes() or {}, discovery.hovercrafts() or {}}
-  for _,entries in ipairs(audioCatalogs) do for _,entry in ipairs(entries) do
-    local audio=((entry.descriptor or {}).audioSFX or {}).airplane
-    if type(audio)=='table' then
-      for _,key in ipairs({'engineMain','engineLayer','propeller'}) do
-        registerSpec(specs,audio[key],'loop')
+  local helicopters=discovery.helicopters()
+  if #helicopters>0 then
+    engineProfiles.eachHeliSample(function(path,cone) registerSpec(specs,path,'loop',cone) end)
+    for _,entry in ipairs(helicopters) do
+      local profile=entry.descriptor.saEngineProfile
+      local audio=(entry.descriptor.audioSFX or {}).helicopter
+      if profile and not profile.rc and audio and audio.rotorConfiguration~='tandem_main' then
+        registerSpec(specs,audio.rearRotor,'loop')
       end
-      for _,path in pairs(audio.overlays or {}) do registerSpec(specs,path,'loop') end
     end
   end
+  if #discovery.hovercrafts()>0 then registerSpec(specs,M.hovercraftFile,'loop') end
+  if #discovery.planes()>0 then
+    engineProfiles.eachPlaneSample(function(path,cone) registerSpec(specs,path,'loop',cone) end)
   end
   -- Optional audio packs can be mounted independently of the converter.
   local files=FS:findFiles('/art/sounds/envtraffic/','*.wav',-1,true,false)
@@ -70,29 +76,37 @@ local function collectSpecs()
         if file:find('/drop_into_water_',1,true) or file:find('/boat_begin_accel_',1,true) then registerSpec(specs,file,'shot')
         else registerSpec(specs,file,'loop') end
       elseif file:find('/tank/',1,true) then registerSpec(specs,file,file:find('cannon_fire',1,true) and 'shot' or 'loop')
-      elseif file:find('/sirens/',1,true) or file:find('/heli',1,true) or file:find('/airplanes/',1,true) then registerSpec(specs,file,'loop')
+      elseif file:find('/sirens/',1,true) then registerSpec(specs,file,'loop')
       elseif file:find('/doors/',1,true) then registerSpec(specs,file,'shot') end
     end
   end
   return specs
 end
-local function make(file,kind,count)
+local function configureEmitter(o,file,kind,cone)
+  field(o,'fileName',file)
+  field(o,'playOnAdd','0');field(o,'isLooping',(kind=='shot' or kind=='spring') and '0' or '1')
+  field(o,'is3D','1');field(o,'isStreaming','0')
+  field(o,'fadeInTime','0');field(o,'fadeOutTime','0')
+  local cfg=settings.getAudio()
+  field(o,'referenceDistance',cfg.referenceDistance)
+  field(o,'maxDistance',cfg.maxDistance)
+  field(o,'volume','0');field(o,'pitch','1')
+  if cone then
+    field(o,'coneInsideAngle',0);field(o,'coneOutsideAngle',360)
+    field(o,'coneOutsideVolume',cone.outsideGain)
+  end
+end
+local function make(file,kind,count,spec)
   local group={}
+  local cone=spec~=true and spec or nil
   for i=1,count do
-    local o=assert(createObject('SFXEmitter'),'SFXEmitter unavailable during preload')
-    field(o,'fileName',file)
-    field(o,'playOnAdd','0');field(o,'isLooping',(kind=='shot' or kind=='spring') and '0' or '1')
-    field(o,'is3D','1');field(o,'isStreaming','0')
-    field(o,'fadeInTime','0');field(o,'fadeOutTime','0')
-    local cfg=settings.get()
-    field(o,'referenceDistance',cfg.referenceDistance)
-    field(o,'maxDistance',cfg.maxDistance)
-    field(o,'volume','0');field(o,'pitch','1')
+    local o=assert(createEmitter(),'SFXEmitter unavailable during preload')
+    configureEmitter(o,file,kind,cone)
     o.canSave=false
     serial=serial+1
-    o:registerObject('EnvTrafficPreparedSFX_'..serial)
+    registerEmitter(o,'EnvTrafficPreparedSFX_'..serial)
     local v={obj=o,samplePath=file,kind=kind,busy=false,untilTime=-1,
-      stopped=true,positionAt=-1,position=vec3(0,0,0)}
+      stopped=true,positionAt=-1,position=vec3(0,0,0),coneDirection=cone and cone.direction}
     group[i]=v
     all[#all+1]=v
     if kind=='shot' then shots[#shots+1]=v end
@@ -107,11 +121,11 @@ function M.prepare()
   local specs=collectSpecs()
   local t,g=profiler.begin(true)
   for _,kind in ipairs({'shot','loop','horn','spring'}) do
-    for file in pairs(specs[kind]) do
-      if FS:fileExists(file) then
+    for file,spec in pairs(specs[kind]) do
+      if sampleExists(file) then
         local count=MAX[kind]
-        if file:find('/boat and water/',1,true) then count=kind=='shot' and 2 or 3 end
-        make(file,kind,count)
+        if file:find('/boat and water/',1,true) then count=5 end
+        make(file,kind,count,spec)
       elseif log then
         log('W','EnvTrafficPreparedSFX','Sound asset unavailable during preload: '..file)
       end
@@ -122,19 +136,13 @@ function M.prepare()
   return true
 end
 -- Dedicated vehicle-follow loop. Created at vehicle admission, not at audio tick.
-function M.createDedicated(path)
+function M.createDedicated(path,label)
   local file=valid(path)
-  if not ready or not file or not FS:fileExists(file) then return nil end
-  local o=assert(createObject('SFXEmitter'),'SFXEmitter unavailable')
-  field(o,'fileName',file);field(o,'playOnAdd','0');field(o,'isLooping','1')
-  field(o,'is3D','1');field(o,'isStreaming','0')
-  field(o,'fadeInTime','0');field(o,'fadeOutTime','0')
-  local cfg=settings.get()
-  field(o,'referenceDistance',cfg.referenceDistance)
-  field(o,'maxDistance',cfg.maxDistance)
-  field(o,'volume','0');field(o,'pitch','1')
+  if not ready or not file or not sampleExists(file) then return nil end
+  local o=assert(createEmitter(),'SFXEmitter unavailable')
+  configureEmitter(o,file,'dedicated')
   o.canSave=false;serial=serial+1
-  o:registerObject('EnvTrafficPreparedWind_'..serial)
+  registerEmitter(o,'EnvTrafficPrepared'..(label or 'Wind')..'_'..serial)
   local v={obj=o,samplePath=file,kind='dedicated',busy=true,
     position=vec3(0,0,0),playing=false}
   all[#all+1]=v;created=created+1
@@ -220,5 +228,16 @@ function M.destroy()
   all={};shots={};activeShots={}
   pools={shot={},loop={},horn={},spring={}}
   ready=false;created=0
+end
+function M._installStartupTiming(C)
+  C.wrap(M,'prepare','audio.prepared.prepare',false)
+  C.wrap(M,'createDedicated','audio.prepared.createDedicated',false)
+  C.wrap(M,'destroyDedicated','audio.prepared.destroyDedicated',false)
+  C.bind('audio.prepared.collectSpecs',collectSpecs,function(f) collectSpecs=f end)
+  C.bind('audio.prepared.makePool',make,function(f) make=f end,false,function(file) return file end)
+  C.bind('audio.native.createEmitter',createEmitter,function(f) createEmitter=f end)
+  C.bind('audio.native.registerEmitter',registerEmitter,function(f) registerEmitter=f end)
+  C.bind('audio.native.configureEmitter',configureEmitter,function(f) configureEmitter=f end)
+  C.bind('audio.asset.exists',sampleExists,function(f) sampleExists=f end)
 end
 return M

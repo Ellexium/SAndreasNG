@@ -23,6 +23,11 @@ local rotorEmitterCountInitialized=false
 local rotorEmitterCountMessage=nil
 local aircraftWaterExpanded=false
 local helicopterWaterPtr=im.FloatPtr(1)
+local seaplaneDragPtr=im.FloatPtr(3)
+local seaplanePlaningSpeedPtr=im.FloatPtr(45)
+local waveEnabledPtr=im.BoolPtr(true)
+local waveAmplitudePtr=im.FloatPtr(1)
+local waveSpeedPtr=im.FloatPtr(1)
 local aircraftWaterMessage=nil
 local function section(name)
   im.Separator()
@@ -165,15 +170,15 @@ function M.render(h,snapshot,helicopterLayout,catalogSection)
   collisionAudioTab.renderAircraftStartup('heli')
   if catalogSection(helicopterLayout,'tailFailure','Broken rear rotor behavior',
       'Reaction torque and restart delay after tail rotor loss',false) then
-    local tune=envTraffic.saCustomSfxGetSettings()
+    local tune=envTraffic.vehiclePowerGetSettings()
     local function tailSlider(key,label,lo,hi)
       local ptr=im.FloatPtr(tune[key])
       if im.SliderFloat(label..'##heliTail_'..key,ptr,lo,hi,'%.2f') then
-        envTraffic.saCustomSfxSetSetting(key,ptr[0])
+        envTraffic.vehiclePowerSetSetting(key,ptr[0])
       end
     end
     if im.Button((tune.heliTailSpinEnabled and '[X] ' or '[ ] ')..'Broken-tail spin force enabled##heliTailEnabled') then
-      envTraffic.saCustomSfxSetSetting('heliTailSpinEnabled',not tune.heliTailSpinEnabled)
+      envTraffic.vehiclePowerSetSetting('heliTailSpinEnabled',not tune.heliTailSpinEnabled)
     end
     tailSlider('heliTailSpinDelay','Delay after full thrust (seconds)',0,15)
     tailSlider('heliTailSpinRotorGain','Main-rotor reaction multiplier',0,5)
@@ -183,11 +188,11 @@ function M.render(h,snapshot,helicopterLayout,catalogSection)
   end
   if catalogSection(helicopterLayout,'rotorCollision','Rotor blade collision',
       'Blade-tip sphere cube, rebound and repeated contact timing',false) then
-    local cfg=envTraffic.saCustomSfxGetSettings()
+    local cfg=envTraffic.vehiclePowerGetSettings()
     local function rotorTipSetting(key,label,lo,hi,fmt)
       local ptr=im.FloatPtr(cfg[key])
       if im.SliderFloat(label..'##heliRotorCollision_'..key,ptr,lo,hi,fmt) then
-        envTraffic.saCustomSfxSetSetting(key,ptr[0])
+        envTraffic.vehiclePowerSetSetting(key,ptr[0])
       end
     end
     rotorTipSetting('heliRotorTipGrid','Spheres per cube axis',1,4,'%.0f')
@@ -224,6 +229,14 @@ function M.render(h,snapshot,helicopterLayout,catalogSection)
       im.EndCombo()
     end
     im.TextWrapped('Static mode hides blurred rotor geometry and spins the authored solid blades. Existing helicopters switch immediately. Rotor physics are unchanged.')
+    im.Separator()
+    im.TextUnformatted('Shared rotor wash response')
+    rotorSlide('minRotorPct','Minimum rotor speed for wash',0,c.fullRotorPct-1,'%.0f%%')
+    rotorSlide('fullRotorPct','Rotor speed for full wash',c.minRotorPct+1,100,'%.0f%%')
+    rotorSlide('responseExponent','Wash response exponent',1,4,'%.2f')
+    rotorSlide('buildupS','Wash buildup duration (s)',0,5,'%.2f')
+    rotorSlide('decayS','Wash decay duration (s)',0,5,'%.2f')
+    im.TextWrapped('All three effects use this rotor-speed curve. Buildup and decay are full-range slew times in simulation seconds; zero means immediate. Strength settings adjust peak output without moving the RPM thresholds.')
     rotorCheck('enabled','Enable vegetation wind')
     rotorCheck('showSphere','Visualize wind radius sphere')
     rotorSlide('radiusScale','Radius relative to helicopter size',.3,3,'%.2fx')
@@ -255,7 +268,7 @@ function M.render(h,snapshot,helicopterLayout,catalogSection)
     if rotorEmitterCountMessage then im.TextWrapped(rotorEmitterCountMessage) end
     im.Separator()
     im.TextUnformatted('Rotor ground dust: dirt, dusty dirt, sand')
-    im.TextWrapped('TerrainBlock-verified rotor wash at ground level. Dirt, painted dusty dirt and sand use separate color, lifetime, density and launch settings. Mesh bridges/roads and submerged surfaces do not emit ground dust. Independent of vegetation wind and water spray.')
+    im.TextWrapped('TerrainBlock-verified rotor wash at ground level. Dirt, painted dusty dirt and sand use separate color, lifetime, density and launch settings. Mesh bridges/roads and submerged surfaces do not emit ground dust. Uses the shared rotor-speed response, with independent enable and appearance settings.')
     local ground=envTraffic.getHelicopterGroundWashSettings()
     local g=ground.profiles
     if im.Button((ground.enabled and '[X] ' or '[ ] ')..'Enable rotor ground particles##heliGroundEnabled') then
@@ -360,17 +373,45 @@ function M.render(h,snapshot,helicopterLayout,catalogSection)
 end
 function M.renderWaterTuner()
   im.Separator()
-  if im.Button((aircraftWaterExpanded and '[-] ' or '[+] ')..'Helicopter Water Buoyancy (GLOBAL)##aircraftWaterToggle') then
+  if im.Button((aircraftWaterExpanded and '[-] ' or '[+] ')..'Aircraft Water Handling (GLOBAL)##aircraftWaterToggle') then
     aircraftWaterExpanded=not aircraftWaterExpanded
   end
   if not aircraftWaterExpanded then return end
   im.TextWrapped('Live buoyancy scale for GELua helicopters. 1.00x uses GTA percentSubmerged unchanged; higher values make helicopters float higher. Does not alter their original handling data or affect planes.')
-  local cfg=envTraffic.getAircraftWaterTuning() or {}
-  helicopterWaterPtr[0]=cfg.helicopterBuoyancyScale or 1
+  local cfg=envTraffic.getAircraftWaterTuning()
+  helicopterWaterPtr[0]=cfg.helicopterBuoyancyScale
   if im.SliderFloat('Helicopter buoyancy scale##heliWaterScale',helicopterWaterPtr,0.5,3,'%.2fx') then
     local ok,err=envTraffic.setHelicopterBuoyancyScale(helicopterWaterPtr[0])
     aircraftWaterMessage=ok and 'Helicopter buoyancy saved' or tostring(err)
   end
+  im.Separator()
+  im.TextUnformatted('Seaplane low-speed water resistance')
+  im.TextWrapped('Extra horizontal damping while floating, smoothly removed as planing speed is reached. Zero extra damping restores the previous response. High-speed and airborne behaviour is unchanged.')
+  seaplaneDragPtr[0]=cfg.seaplaneLowSpeedDrag
+  if im.SliderFloat('Extra low-speed damping##seaplaneDrag',seaplaneDragPtr,0,8,'%.2f /s') then
+    local ok,err=envTraffic.setAircraftWaterTuning('seaplaneLowSpeedDrag',seaplaneDragPtr[0])
+    aircraftWaterMessage=ok and 'Seaplane resistance saved' or tostring(err)
+  end
+  seaplanePlaningSpeedPtr[0]=cfg.seaplanePlaningSpeedMps*3.6
+  if im.SliderFloat('Planing transition speed##seaplanePlaningSpeed',seaplanePlaningSpeedPtr,18,108,'%.1f km/h') then
+    local ok,err=envTraffic.setAircraftWaterTuning('seaplanePlaningSpeedMps',seaplanePlaningSpeedPtr[0]/3.6)
+    aircraftWaterMessage=ok and 'Seaplane planing speed saved' or tostring(err)
+  end
+  im.Separator()
+  im.TextUnformatted('Surface wave physics (ALL floating bodies)')
+  local wave=envTraffic.getWaterWaveSettings()
+  if not wave.available then im.TextWrapped('Terra V022 required for wave physics. Flat-water physics remains available.') end
+  waveEnabledPtr[0]=wave.enabled
+  waveAmplitudePtr[0]=wave.amplitude
+  waveSpeedPtr[0]=wave.speed
+  local function saveWave(key,value)
+    local ok,err=envTraffic.setWaterWaveSetting(key,value)
+    aircraftWaterMessage=ok and 'Surface wave settings saved' or tostring(err)
+  end
+  if im.Checkbox('Surface wave physics##waterWaves',waveEnabledPtr) then saveWave('enabled',waveEnabledPtr[0]) end
+  if im.SliderFloat('Wave amplitude##waterWaveAmplitude',waveAmplitudePtr,0,3,'%.2fx') then saveWave('amplitude',waveAmplitudePtr[0]) end
+  if im.SliderFloat('Wave speed##waterWaveSpeed',waveSpeedPtr,.25,2,'%.2fx') then saveWave('speed',waveSpeedPtr[0]) end
+  im.TextWrapped('Uses authored water displacement waves, not visual ripples. Zero amplitude restores flat water. Unreadable or calm wave fields do not generate artificial waves.')
   if aircraftWaterMessage then im.TextUnformatted(aircraftWaterMessage) end
   local err=envTraffic.getAircraftWaterTuningError()
   if err then im.TextUnformatted('Save error: '..tostring(err)) end

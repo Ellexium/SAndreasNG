@@ -29,7 +29,7 @@ function M.apply(body,s,repliedByCarrier,sounds,soundId,structural,gen,serial,dv
   local best,peak=nil,0
   for _,hit in ipairs(impacts or {}) do
     local nx,ny,nz=tonumber(hit[4]),tonumber(hit[5]),tonumber(hit[6])
-    if hit[11]~=1 and nx and ny and nz then
+    if hit[11]~=1 and (hit[12] or 0)==0 and nx and ny and nz then
       local magnitude=sqrt(nx*nx+ny*ny+nz*nz)
       if magnitude>peak then peak=magnitude;best=hit end
     end

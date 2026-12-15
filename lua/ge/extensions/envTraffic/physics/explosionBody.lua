@@ -173,7 +173,7 @@ local function strike(blast,e,packet,dist,scale)
     dx*impulse,dy*impulse,dz*impulse+up,axisX*turn,axisY*turn,axisZ*turn,0,0,0,0,nil,-nextId)
 end
 function M.setVluaContact(fn) vluaContact=fn end
-function M.spawn(pos,isPreview,profileName,forward,source)
+function M.spawn(pos,isPreview,profileName,forward,source,directAircraft)
   if source then
     local water=terraEnvironment.waterSurfaceAt(pos.x,pos.y,pos.z-.35)
     if water and pos.z<=water+.12 then return nil,'Vehicle is submerged' end
@@ -196,6 +196,9 @@ function M.spawn(pos,isPreview,profileName,forward,source)
   nextId=nextId+1
   local b=slots[slotId].body
   clearBody(b)
+  if directAircraft then
+    for id in pairs(directAircraft) do b.hit[id]=true;b.fireHit[id]=true end
+  end
   b.id,b.x,b.y,b.z,b.age,b.radius,b.source=nextId,pos.x,pos.y,pos.z,0,profile.startRadius,source
   for _,key in ipairs(physicalFields) do b[key]=profile[key] end
   active[#active+1]=b

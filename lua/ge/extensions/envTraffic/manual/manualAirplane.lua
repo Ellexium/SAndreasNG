@@ -25,42 +25,27 @@ local stableRest=require('envTraffic/physics/stableRest')
   local MAX_STEPS=5
   local state,rendered,geometry,renderPose=nil,nil,nil,nil
   local asset=nil
-  local soundAnchors=nil
+  local audioPropeller=nil
   local chosenModel=nil
   local baseLine,flightLine=nil,nil
   local errorText=nil
   local accumulator,ticks,dropped=0,0,0
   local held=keys.new('plane')
   local camera={enabled=false,prevFree=false,prevName=nil,error=nil}
-  local planeActionMapActive=false
+
   local debug=false
   local driverFocusState={moveSpeed={x=0,y=0,z=0}}
   local driverFocusBody={id='player',isPlayerProxy=true,category='manualAirplane',
     halfWidth=0,frontExtent=0,rearExtent=0,state=driverFocusState}
   local function clamp(x,a,b) return math.max(a,math.min(b,x)) end
-  local function setPlaneActionMap(active)
-    if planeActionMapActive==active then return true end
-    local ok,err=pcall(function()
-      local map=scenetree and scenetree.findObject and scenetree.findObject('EnvTrafficPlaneActionMap')
-      local controllerMap=scenetree.findObject('EnvTrafficPlaneControllerActionMap')
-      if not map or not controllerMap then error('Airplane input maps missing; reload input bindings') end
-      if active then
-        map:push();controllerMap:push()
-      else
-        controllerMap:pop();map:pop()
-      end
-    end)
-    if ok then planeActionMapActive=active end
-    return ok,err
-  end
+
   local geluaPose=require('envTraffic/manual/geluaPose')
 local function spawnBasis(placement)
   return sharedSpawnBasis.resolve(P,instanceId,terra.getSurfaceHeightBelow,12,7,6,65,2,2.0,placement)
 end
   local function restoreCamera(nativeOwnsCamera)
-  setPlaneActionMap(false)
+
   if not camera.enabled then return end
-  keys.clear(held,state,'plane')
   cameraAttachment.restore(camera,nativeOwnsCamera)
 end
   function M.setCameraEnabled(enabled)
@@ -69,21 +54,27 @@ end
     if not state then camera.error='Spawn an airplane before attaching';return false,camera.error end
   local ok,err=cameraAttachment.attach(camera,'Ellexium Orbit camera support is unavailable','BeamNG camera API is unavailable')
   if not ok then return false,err end
-    local pushed,why=setPlaneActionMap(true)
-    if not pushed then
-      camera.error='Airplane input map unavailable: '..tostring(why)
-      restoreCamera()
-      return false,camera.error
-    end
+
     return true
   end
-  function M.destroy()
+  function M.setMissionDormant(value)
+  if value then
+    M.releaseControls()
+    M.onPlayerVehicleSwitched(true)
+    source2DFX.hide("plane_"..tostring(instanceId))
+    waterEffects.suspend('plane',instanceId)
+    collision.suspendForMission()
+  end
+  require('envTraffic/presentation/sceneFolders').setMissionDormant(rendered.owner,value)
+end
+
+function M.destroy()
     pcall(function() require('envTraffic/diagnostics/aircraftComponents').resetDebris(M,true) end)
     waterEffects.release('plane',instanceId)
     restoreCamera()
     source2DFX.release("plane_"..tostring(instanceId))
     if rendered then visuals.destroy(rendered) end
-    rendered=nil;state=nil;geometry=nil;renderPose=nil;asset=nil;soundAnchors=nil
+    rendered=nil;state=nil;geometry=nil;renderPose=nil;asset=nil;audioPropeller=nil
     collision.reset()
     accumulator=0;ticks=0;dropped=0;held=keys.new('plane')
     return true
@@ -123,16 +114,36 @@ end
     return true
   end
   local selectedPaintColors,selectedPaintFinish=nil,nil
-  function M.getPaintSelection()
+  function M.getEditablePaintSlots()
+  local found,slots={},{}
+  for _,def in pairs(rendered and rendered.paintBindings or {}) do
+    local slot=require('envTraffic/presentation/materials').paintSlot(def)
+    if slot then found[slot]=true end
+  end
+  for i=1,4 do if found[i] then slots[#slots+1]=i end end
+  return slots
+end
+function M.getOriginalPaintFinish()
+  local result={}
+  local names={}
+  for name in pairs(rendered and rendered.paintOriginals or {}) do names[#names+1]=name end
+  table.sort(names)
+  for _,name in ipairs(names) do
+    for i=1,4 do
+      for key,value in pairs(rendered.paintOriginals[name][i] or {}) do
+        if result[key]==nil then result[key]=value end
+      end
+    end
+  end
+  return result
+end
+function M.getPaintSelection()
   return {colors=rendered and rendered.paintColors or selectedPaintColors,
     finish=rendered and rendered.asset and rendered.asset.customFinish or selectedPaintFinish}
 end
 function M.setPaintSelection(colors,finish)
     selectedPaintColors,selectedPaintFinish=colors,finish
   end
-function M.rebindCollisionMeshes(replacements)
-  visuals.rebindCollisionMeshes(rendered,replacements)
-end
 
 function M.rebuildProceduralVisuals()
   if not rendered then return false,'No active vehicle visuals to rebuild' end
@@ -173,34 +184,25 @@ end
       local obj,visualError=visuals.create(a,g)
       if not obj then error('Catalog aircraft visual: '..tostring(visualError)) end
       rendered=obj
+      if obj.paintColors then
+        local rows={}
+        for i=1,4 do
+          local c=obj.paintColors[i] or obj.paintColors[1]
+          if c then rows[i]={c[1],c[2],c[3]} end
+        end
+        obj.paintColors=rows
+      end
+      if not M.originalPaintColors then
+        M.originalPaintColors={}
+        for i,c in pairs(obj.paintColors or {}) do M.originalPaintColors[i]={c[1],c[2],c[3]} end
+      end
       source2DFX.prepare("plane_"..tostring(instanceId),a.descriptor,obj.owner);asset=a;geometry=g
       -- Resolve once per model; inference never changes spawn eligibility.
       pcall(engineRegions.ensure,chosenModel)
-      -- Converter frame pivots are aircraft-local positions, the same basis as visuals.
-      -- Count static propellers only; matching moving_prop duplicates are visual LODs.
-      local propPoints,enginePoints={},{}
-      for _,frame in ipairs(a.descriptor.aircraftFrames or {}) do
-        local name=tostring(frame.sourceFrame or ''):lower()
-        local v=frame.pivotBeam
-        if type(v)=='table' and tonumber(v[1]) and tonumber(v[2]) and tonumber(v[3]) then
-          local point={x=tonumber(v[1]),y=tonumber(v[2]),z=tonumber(v[3])}
-          if name:match('^static_prop%d*$') or name:match('^propeller%d*$') or name:match('^propellor%d*$') then
-            propPoints[#propPoints+1]=point
-          elseif name:match('^engine[%w_]*$') then
-            enginePoints[#enginePoints+1]=point
-          end
-        end
+      -- The existing visual propeller owns its physical playback speed.
+      for _,attachment in ipairs(obj.attachments) do
+        if attachment.role=='propeller' then audioPropeller=attachment;break end
       end
-      if #propPoints==0 then
-        for _,frame in ipairs(a.descriptor.aircraftFrames or {}) do
-          local name=tostring(frame.sourceFrame or ''):lower()
-          local v=frame.pivotBeam
-          if name:match('^moving_prop%d*$') and type(v)=='table' then
-            propPoints[#propPoints+1]={x=tonumber(v[1]) or 0,y=tonumber(v[2]) or 0,z=tonumber(v[3]) or 0}
-          end
-        end
-      end
-      soundAnchors={propellers=propPoints,engines=enginePoints,fallbackEngines=enginePoints}
       local pos,forward=spawnBasis(placement)
       state=P.newState(pos,forward,b,h)
       state.waterShape=geometry.collisionHull or geometry.collision
@@ -320,7 +322,7 @@ function M.dropAtCamera(position,forward)
   function M.setKey(name,down)
     if not state then return false end
     local amount=down==true and 1 or (tonumber(down) or 0)
-    if amount~=0 and not camera.enabled then return false end
+
     if not keys.set(held,name,amount) then return false end
     return keys.apply(held,state,'plane')
   end
@@ -333,7 +335,7 @@ function M.dropAtCamera(position,forward)
     return true
   end
   function M.toggleGear()
-    if not M.isCameraAttached() or not state.gear or not state.gear.retractable then return false end
+    if not state or not state.gear or not state.gear.retractable then return false end
     return M.setGearDown(state.gear.desiredUp)
   end
   function M.setGearAutomatic(on)
@@ -397,7 +399,7 @@ function M.dropAtCamera(position,forward)
         or math.abs(inp.yaw or 0)>.08
         or state.pendingStructuralImpact~=nil or state.pendingGearBreaks~=nil
     end
-    if stableRest.keep(state,grab or commanded or (state.waterImmersion or 0)>.01,terra.waterSurfaceAt,dt) then
+    if stableRest.keep(state,grab or commanded or (state.waterImmersion or 0)>.01,terra.waterWaveSurfaceAt,dt) then
       if secondaryCrash and not secondaryReady then
         require('envTraffic/manual/geLuaRegistry').armSecondaryCrash(instanceId)
       end
@@ -415,7 +417,7 @@ function M.dropAtCamera(position,forward)
         local components=require('envTraffic/diagnostics/aircraftComponents')
         components.onImpact(M,'plane',pending)
       end
-      local crashBefore=secondaryCrash and secondaryReady and P.length(state.vel)
+      local crashBefore=(not secondaryCrash or secondaryReady) and P.length(state.vel)
       collision.preStep(DT)
       local capturing=worldCapture.matches('aircraft',instanceId)
       local preFlightVel,preFlightAngular,preFlightPos
@@ -452,15 +454,13 @@ function M.dropAtCamera(position,forward)
       end
       collision.postStep(DT)
       local impact=state.pendingStructuralImpact
-      if secondaryCrash then
-        if crashBefore and impact then
-          impact.crashBefore=crashBefore
-          impact.crashAfter=P.length(state.vel)
-        elseif not secondaryReady and not impact then
-          -- A completed contact-free physics step separates the two crashes.
-          require('envTraffic/manual/geLuaRegistry').armSecondaryCrash(instanceId)
-          secondaryReady=true
-        end
+      if crashBefore and impact then
+        impact.crashBefore=crashBefore
+        impact.crashAfter=P.length(state.vel)
+      elseif secondaryCrash and not secondaryReady and not impact then
+        -- A completed contact-free physics step separates the two crashes.
+        require('envTraffic/manual/geLuaRegistry').armSecondaryCrash(instanceId)
+        secondaryReady=true
       end
       stableRest.step(state,DT,collision.groundSupportCount()>0,1,
         grab or commanded or (state.waterImmersion or 0)>=.01)
@@ -528,6 +528,9 @@ function M.dropAtCamera(position,forward)
   end
 
   
+  function M.getPauseHighlightGeometry()
+    return renderPose or state,asset and asset.descriptor.geometry
+  end
   function M.getCameraTarget(viewOnly)
     if not state or (not viewOnly and not camera.enabled) then return nil end
     local p=renderPose or P.predict(state,accumulator)
@@ -787,15 +790,7 @@ function M.createFragmentExperimentMesh(part,pivot)
   end
   function M.getEngineRegionPose() return renderPose or state end
   function M.getSoundState(useRenderPose)
-    -- Share the exact same inferred nacelle centers between normal audio
-    -- mixing and onPreRender emitter placement. Re-read only the per-model
-    -- cached anchors, so UI adjustments apply live without per-frame inference.
-    -- Preserve the authored engine-frame fallback for jets with no confident
-    -- turbine inference (including Shamal/Hydra).
-    if soundAnchors and chosenModel then
-      soundAnchors.engines=engineRegions.soundAnchors(chosenModel) or soundAnchors.fallbackEngines
-    end
-    return (useRenderPose and renderPose) or state,asset and asset.descriptor,soundAnchors
+    return (useRenderPose and renderPose) or state,asset and asset.descriptor,audioPropeller and audioPropeller.spinRate
   end
   function M.getSnapshot()
     local s=P.snapshot(state)

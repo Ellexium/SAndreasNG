@@ -63,8 +63,12 @@
       "control": "3"
     },
     {
-      "action": "envTraffic_insertRecovery",
-      "control": "insert"
+      "action": "envTraffic_configUndo",
+      "control": "ctrl z"
+    },
+    {
+      "action": "envTraffic_configRedo",
+      "control": "ctrl shift z"
     }
   ]
 }

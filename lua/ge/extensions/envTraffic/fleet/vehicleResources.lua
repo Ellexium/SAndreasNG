@@ -21,6 +21,7 @@ local selectedPool=nil
 local poolBag={}
 local poolMaxLength=4.38
 local loadErrorByModel={}
+local loadErrorRevision=0
 local function safeDelete(obj)
   if obj then pcall(function() obj:delete() end) end
 end
@@ -315,7 +316,11 @@ local function pickVehicle()
       if selected.def.hybrid then
         error('STRICT HYBRID variant '..tostring(selected.def.model)..' failed: '..tostring(err))
       end
-      loadErrorByModel[selected.def.model]='DAE variant failed: '..tostring(err)
+      local message='DAE variant failed: '..tostring(err)
+      if loadErrorByModel[selected.def.model]~=message then
+        loadErrorByModel[selected.def.model]=message
+        loadErrorRevision=loadErrorRevision+1
+      end
       log('W',TAG,loadErrorByModel[selected.def.model])
       -- A corrupt optional variant must not destroy the entire traffic pool.
       -- The primary variant was validated during pool preparation.
@@ -356,13 +361,13 @@ function M.selectCatalogVehicle(path,strictHybrid)
     assets=assets,extraSelection=extras}
 end
 
-local function buildSelectedPool(strictHybrid)
+local function buildSelectedPool(strictHybrid,onlyPath)
   local incompatibilities={}
   catalog.ensureScanned()
   local pool={}
   local errors={}
   local longest=4.38
-  for _,entry in ipairs(catalog.selectedEntries()) do
+  for _,entry in ipairs(catalog.selectedEntries(onlyPath)) do
     local def,err=catalog.resolve(entry)
     if def and strictHybrid and not def.hybrid then
       incompatibilities[#incompatibilities+1]=entry.model..' has no compiled hybrid geometry'
@@ -405,6 +410,7 @@ local function buildSelectedPool(strictHybrid)
   poolMaxLength=longest
   poolBag={}
   loadErrorByModel=errors
+  loadErrorRevision=loadErrorRevision+1
   if not next(pool) then
     local example=next(errors)
     return nil,example and ('No usable EnvTraffic_Vehicles entry: '..example..' - '..tostring(errors[example]))
@@ -444,7 +450,7 @@ M.buildSelectedPool=buildSelectedPool
 M.pickVehicle=pickVehicle
 M.clearRuntimeMaterials=clearRuntimeMaterials
 function M.poolMaxLength() return poolMaxLength end
-function M.loadErrors() return loadErrorByModel end
+function M.loadErrors() return loadErrorByModel,loadErrorRevision end
 function M.invalidateSelection()
   selectedPool=nil
   poolBag={}

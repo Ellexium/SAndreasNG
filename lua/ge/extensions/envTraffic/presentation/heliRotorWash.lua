@@ -61,7 +61,7 @@ end
 function M.startCapture()
   if capture then return false,'Rotor-wash capture already running' end
   lastCaptureError=nil
-  capture={format='envtraffic_rotor_wash_forensics_v1',build='EnvTraffic V539',
+  capture={format='envtraffic_rotor_wash_forensics_v1',build='EnvTraffic V1484',
     startedUTC=os.date('!%Y-%m-%dT%H:%M:%SZ'),startedClock=os.clock(),
     samplePeriodSeconds=SAMPLE_PERIOD,maxSamples=MAX_SAMPLES,
     maxNodeDetailsPerSample=MAX_NODE_DETAILS,
@@ -122,7 +122,7 @@ local function sampleCapture(o,id,p,dt,rotor,intensity,radius,result,surface,alt
     detectedSurfaceZ=surface,altitudeAboveWater=surface and altitude,
     baseRadius=o.radius,influenceRadius=radius,innerRingRadius=radius*.68,
     outerRingRadius=radius*c.outerRadiusScale,
-    rotorNormalized=rotor,windIntensity=intensity,
+    rotorNormalized=rotor,washResponse=o.washResponse,windIntensity=intensity,
     splashStrength=c.splashStrength,waterSplashesEnabled=c.waterSplashes,
     vegetationEnabled=c.enabled,terrainMaskEnabled=c.terrainMask,
     eligible=eligible==true,desiredEmitters=desired or 0,pooledEmitters=#o.ring,
@@ -338,7 +338,7 @@ function M.prepare(id,visual,width,length)
     active=false,water=nil,waterTimer=0,surface=nil,wind=nil,visual=visual,activeNodes=0,
     serial=serial,rebuildSerial=0,travelDistance=0,nodeTiers={},nodeVisible={},
     maskRows={},maskCells=0,
-    intensity=0,windStrength=-1,windRadius=-1,captureTimer=0,lastWaterResult=nil,
+    washResponse=0,windStrength=-1,windRadius=-1,captureTimer=0,lastWaterResult=nil,
     lastKnownSurface=nil,lastKnownWaterX=nil,lastKnownWaterY=nil,
     lastWaterQueryOffset=nil,lastWaterSearchProbes=nil}
   owners[id]=o
@@ -398,6 +398,18 @@ local function stopWater(o)
   end
   o.activeNodes=0
 end
+function M.suspend(id)
+  groundWash.suspend(id)
+  local o=owners[id]
+  if not o then return end
+  o.washResponse=0
+  o.waterTimer=0
+  stopWater(o)
+  if o.wind then
+    field(o.wind,'windEnabled','0')
+    o.windStrength=-1
+  end
+end
 local paused=false
 function M.setPaused(value)
   if value==paused then return end
@@ -412,6 +424,13 @@ function M.setPaused(value)
     end
   end
 end
+local function advanceResponse(current,rotor,dt,c)
+  local target=max(0,min(1,(rotor*100-c.minRotorPct)/(c.fullRotorPct-c.minRotorPct)))^c.responseExponent
+  -- Durations describe a full 0-to-1 or 1-to-0 linear slew in simulation seconds.
+  if target>current and c.buildupS>0 then return min(target,current+dt/c.buildupS) end
+  if target<current and c.decayS>0 then return max(target,current-dt/c.decayS) end
+  return target
+end
 function M.present(id,pose,dt,rotorRPM)
   local o=owners[id]
   if not o or not pose then return end
@@ -420,7 +439,11 @@ function M.present(id,pose,dt,rotorRPM)
   updateSizes(c.innerParticleSize,c.outerParticleSize,c.particleSize)
   local radius=o.radius*c.radiusScale
   local rotor=max(0,min(1,tonumber(rotorRPM) or 0))
-  local intensity=c.enabled and rotor*c.strength or 0
+  local response=advanceResponse(o.washResponse,rotor,dt,c)
+  o.washResponse=response
+  local intensity=c.enabled and response*c.strength or 0
+  local sprayPower=c.enabled and c.waterSplashes and response*min(1,c.strength*c.splashStrength/settings.fullSprayReference) or 0
+  local canSpray=#o.ring*sprayPower>=.5
   local windStrength=intensity*1.75
   local p=pose.pos
   local z=p.z-0.35
@@ -440,9 +463,15 @@ function M.present(id,pose,dt,rotorRPM)
   -- a bounded height sweep is the fallback on the first encounter or when the
   -- craft crosses into another water object. Nothing is accepted on a stale
   -- cached height alone: each successful result must be verified by Terra.
-  o.higherWaterScanTimer=(o.higherWaterScanTimer or 0)-(tonumber(dt) or 0)
-  o.waterTimer=o.waterTimer-(tonumber(dt) or 0)
-  if o.waterTimer<=0 then
+  if not canSpray and not capture then
+    o.surface=nil
+    o.waterTimer=0
+    o.higherWaterScanTimer=0
+  else
+    o.higherWaterScanTimer=(o.higherWaterScanTimer or 0)-dt
+    o.waterTimer=o.waterTimer-dt
+  end
+  if (canSpray or capture) and o.waterTimer<=0 then
     o.waterTimer=.12
     o.surface=nil
     local foundResult,foundOffset
@@ -529,15 +558,14 @@ function M.present(id,pose,dt,rotorRPM)
   -- Submersion does not suppress rotor wash: if the rotor still has power,
   -- keep its water-surface spray active even as the hull goes underwater.
   -- The existing altitude fade remains for helicopters flying away from water.
-  local eligible=c.enabled and c.waterSplashes and surface and altitude<radius*1.8
-    and intensity*c.splashStrength>.08
+  local eligible=canSpray and surface and altitude<radius*1.8
   local sample
   if capture then
     local sampleReason=not c.enabled and 'vegetation_disabled' or
       not c.waterSplashes and 'water_splashes_disabled' or
       not surface and 'no_accepted_water_surface' or
       altitude>=radius*1.8 and 'above_altitude_limit' or
-      intensity*c.splashStrength<=.08 and 'rotor_or_splash_intensity_low' or nil
+      not canSpray and 'wash_or_splash_density_low' or nil
     sample=sampleCapture(o,id,p,dt,rotor,intensity,radius,o.lastWaterResult,
       surface,altitude,eligible,0,sampleReason)
   end
@@ -546,7 +574,7 @@ function M.present(id,pose,dt,rotorRPM)
   else
     local sprayScale=max(0,min(1,(radius*1.8-altitude)/max(1,radius*1.8)))
     local count=#o.ring
-    local desired=min(count,math.floor(count*sprayScale*max(0,min(1,intensity*c.splashStrength))+.5))
+    local desired=min(count,math.floor(count*sprayScale*sprayPower+.5))
     if sample then sample.desiredEmitters=desired end
     if desired<1 then
       if sample then sample.suppressionReason='emitter_count_rounded_to_zero' end
@@ -622,7 +650,7 @@ function M.present(id,pose,dt,rotorRPM)
       if sample then sample.activeEmitters=actualActive end
     end
   end
-  groundWash.present(id,pose,dt,rotorRPM)
+  groundWash.present(id,pose,dt,response)
   if c.showSphere and debugDrawer then
     -- Visualize the influence radius; no persistent debug meshes required.
     debugDrawer:drawSphere(vec3(p.x,p.y,z),radius,ColorF(.2,.7,1,.2))

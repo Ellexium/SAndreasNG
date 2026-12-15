@@ -994,6 +994,13 @@ function M.getLandingSupport(slot)
   end
   return sp and {x=sp[1],y=sp[2],z=sp[3],radius=sp[4],owner=sp.owner} or nil
 end
+function M.suspendForMission()
+  generation=generation+1
+  body.generation=body.generation+1
+  body.serial=0;repliedByCarrier={}
+  springSfx.resetSuspension('manualAirplane'..instanceSuffix)
+  scrapeSfx.remove('rigid-plane'..instanceSuffix)
+end
 function M.reset()
   originalFull=nil;originalHull=nil;fullFilter=nil;hullFilter=nil
   rigidSupportOriginal=nil;detachedRigidParts={}

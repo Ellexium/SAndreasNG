@@ -13,16 +13,24 @@ end
 -- Camera getters are an external BeamNG API boundary. Keep the single pcall
 -- but supply a stable function instead of constructing a closure per update.
 local function getVideoMode() return GFXDevice.getVideoMode() end
-local function cameraAxes(c)
-  return c.getPosition(),c.getForward(),c.getRight(),c.getUp()
+-- Use the native rotation convention, with owned reusable vectors and quaternion.
+local rotation
+local function cameraAxes(c,ctx,cam)
+  if not cam.pos then
+    cam.pos,cam.forward,cam.right,cam.up=vec3(),vec3(),vec3(),vec3()
+  end
+  rotation=rotation or quat()
+  cam.pos:set(c.getPositionXYZ(ctx))
+  rotation:set(c.getQuatXYZW(ctx))
+  cam.forward:set(0,1,0);cam.forward:setRotate(rotation)
+  cam.right:set(1,0,0);cam.right:setRotate(rotation)
+  cam.up:set(0,0,1);cam.up:setRotate(rotation)
 end
-function M.camera()
+function M.camera(out)
   local c=core_camera
   if not c then return nil end
-  if type(c.getPosition)~="function" or type(c.getForward)~="function" or
-     type(c.getRight)~="function" or type(c.getUp)~="function" then return nil end
-  local ok,p,f,r,u=pcall(cameraAxes,c)
-  if not ok or not p or not f or not r or not u then return nil end
+  out=out or {}
+  if not pcall(cameraAxes,c,nil,out) then return nil end
   local fov=65*RAD
   if type(c.getFovRad)=="function" then
     local good,v=pcall(c.getFovRad)
@@ -39,8 +47,111 @@ function M.camera()
     end
   end
   local tv=math.tan(math.max(.05,math.min(math.pi-.05,fov))*.5)
-  return {pos=p,forward=f,right=r,up=u,tanV=tv,tanH=tv*aspect}
+  out.tanV,out.tanH=tv,tv*aspect
+  out._spotlightMargin=nil
+  return out
 end
+-- Native gameengine.lua compensates narrow split views after finalCameraData
+-- is produced. Match that projection, not the full-window aspect ratio.
+local function appendCamera(result,ctx,width,height,split)
+  local c=core_camera
+  local fov=c.getFovRad(ctx)
+  if not (fov>0 and fov<math.pi) then result.complete=false;return end
+  local aspect=width/height
+  if split and aspect<16/9 then
+    local target=2*math.atan(math.tan(fov*.5)*(16/9)/aspect)
+    fov=fov+(target-fov)*.33
+  end
+  local i=result.count+1
+  local cam=result[i]
+  if not cam then cam={};result[i]=cam end
+  cameraAxes(c,ctx,cam)
+  cam.context,cam.width,cam.height=ctx,width,height
+  cam.fovDeg=fov/RAD
+  local tv=math.tan(fov*.5)
+  local th=tv*aspect
+  if cam.tanV~=tv or cam.tanH~=th then cam._spotlightMargin=nil end
+  cam.tanV,cam.tanH=tv,th
+  result.count=i
+end
+
+-- Native splitScreen reconfigure publishes onSplitScreenLayoutChanged after
+-- rebuilding contexts and applying all resolutions (including solo views).
+-- Cache scalar layout data, never engine view handles. Retry incomplete layouts.
+local splitContexts,splitWidths,splitHeights={},{},{}
+local layoutDirty=true
+local splitCount=0
+function M.invalidateCameraLayout()
+  layoutDirty=true
+end
+local function refreshSplitLayout()
+  local ids=core_camera.getContextIds()
+  table.sort(ids)
+  splitCount=0
+  layoutDirty=false
+  for i=1,#ids do
+    local ctx=ids[i]
+    if ctx:match('^splitscreen%d+$') then
+      splitCount=splitCount+1
+      local view=RenderViewManagerInstance:getView(ctx)
+      local res=view and view.resolution
+      local w,h=res and res.x or 0,res and res.y or 0
+      splitContexts[splitCount],splitWidths[splitCount],splitHeights[splitCount]=ctx,w,h
+      if w<=0 or h<=0 then layoutDirty=true end
+    end
+  end
+  for i=splitCount+1,#splitContexts do
+    splitContexts[i],splitWidths[i],splitHeights[i]=nil,nil,nil
+  end
+end
+
+-- Caller-owned reusable records. Only the first count entries are current.
+function M.collectCameras(result)
+  result.count=0
+  result.split=false
+  result.complete=core_camera~=nil and RenderViewManagerInstance~=nil
+  if not result.complete then layoutDirty=true;return end
+  if render_splitScreen and render_splitScreen.getCurrentConfiguration() then
+    result.split=true
+    if layoutDirty then refreshSplitLayout() end
+    if splitCount>0 then
+      for i=1,splitCount do
+        local w,h=splitWidths[i],splitHeights[i]
+        if w<=0 or h<=0 then result.complete=false
+        elseif w~=2 or h~=2 then appendCamera(result,splitContexts[i],w,h,true) end
+      end
+      if result.count==0 then result.complete=false end
+      return
+    end
+    result.complete=false;layoutDirty=true;return
+  else
+    layoutDirty=true
+  end
+  -- Main view can resize independently of split-screen layout notifications.
+  local view=RenderViewManagerInstance:getView('main')
+  local res=view and view.resolution
+  if res and res.x>0 and res.y>0 then appendCamera(result,'main',res.x,res.y,false) end
+  if result.count==0 then result.complete=false end
+end
+
+-- Distances are shared admission: the nearest displayed camera wins.
+local function distanceSquared(p,ref)
+  local x,y,z=p.x-ref.x,p.y-ref.y,p.z-ref.z
+  return x*x+y*y+z*z
+end
+function M.nearestDistanceSquared(views,p,fallback)
+  if not views then return fallback and distanceSquared(p,fallback) end
+  if not views.complete then
+    return fallback and not views.split and views.count==0 and distanceSquared(p,fallback) or nil
+  end
+  local nearest=distanceSquared(p,views[1].pos)
+  for i=2,views.count do
+    local d=distanceSquared(p,views[i].pos)
+    if d<nearest then nearest=d end
+  end
+  return nearest
+end
+
 -- A conservative full-sphere frustum test for one-shot actor placement/removal.
 function M.sphereVisible(cam,p,radius)
   if not cam then return true end
@@ -53,10 +164,24 @@ function M.sphereVisible(cam,p,radius)
   local elev=math.abs(x*u.x+y*u.y+z*u.z)
   return side-d*h<=radius*math.sqrt(1+h*h) and elev-d*v<=radius*math.sqrt(1+v*v)
 end
-function M.distanceReference()
-  if core_camera and type(core_camera.getPosition)=="function" then
-    local good,p=pcall(core_camera.getPosition)
-    if good and p then return p,"camera" end
+-- A missing view cannot prove that a shared effect is out of range.
+-- Nil z preserves the horizontal-only skidmark admission metric.
+function M.withinCameraDistance(views,x,y,z,radiusSq)
+  if not views.complete then return true end
+  for i=1,views.count do
+    local p=views[i].pos
+    local dx,dy,dz=x-p.x,y-p.y,z and z-p.z or 0
+    if dx*dx+dy*dy+dz*dz<=radiusSq then return true end
+  end
+  return false
+end
+function M.distanceReference(out)
+  if core_camera then
+    local good,x,y,z=pcall(core_camera.getPositionXYZ)
+    if good and x then
+      if out then out:set(x,y,z);return out,"camera" end
+      return vec3(x,y,z),"camera"
+    end
   end
   -- When camera geometry is unavailable, fall back to the same effective
   -- player as traffic population/physics. Normal camera tiers are unchanged.
@@ -118,6 +243,27 @@ function M.visible(cam,car,lightTanH,lightTanV,pose)
   if -elev>depth*tv and -elev-depth*tv>boxPlaneExtent(-u.x-f.x*tv,-u.y-f.y*tv,-u.z-f.z*tv,hx,hy,hz,a,b,c) then return false end
   return true
 end
+-- Reject only when every displayed camera rejects. An incomplete view set
+-- cannot prove that a vehicle is offscreen.
+function M.visibleAny(views,car)
+  if not views.complete then return true end
+  for i=1,views.count do
+    if M.visible(views[i],car) then return true end
+  end
+  return false
+end
+function M.vloOnlyAll(views,car,nearestSq)
+  if not nearestSq or nearestSq<100*100 then return false end
+  if nearestSq>=150*150 then return true end
+  if not views.complete then return false end
+  if views.count==1 then return M.vloOnly(views[1],car,nearestSq) end
+  for i=1,views.count do
+    local cam=views[i]
+    if not M.vloOnly(cam,car,distanceSquared(car.state.pos,cam.pos)) then return false end
+  end
+  return true
+end
+
 -- Add an angular buffer beyond both horizontal and vertical screen edges.
 -- Cache the expanded tangents on this frame's camera, not per traffic car.
 -- At 0 degrees the normal frustum planes and their exact OBB tests are retained.
@@ -207,5 +353,13 @@ function M.lightingVisible(cam,car,marginDegrees)
   if math.abs(side)-depth*th>radius*math.sqrt(1+th*th) then return false end
   if math.abs(elev)-depth*tv>radius*math.sqrt(1+tv*tv) then return false end
   return true
+end
+function M.lightingVisibleAny(views,car,margin)
+  if views.count==0 then return false end
+  if not views.complete then return true end
+  for i=1,views.count do
+    if M.lightingVisible(views[i],car,margin) then return true end
+  end
+  return false
 end
 return M

@@ -1,6 +1,7 @@
 -- V188 native traffic-light perception (5 Hz). No overtaking admission,
 -- cycle skipping, path surveys or second traffic-signal graph.
 local M={}
+local intelligenceZone=require("envTraffic/traffic/intelligenceZone")
 local abs,min,max,sqrt=math.abs,math.min,math.max,math.sqrt
 local SCAN_SECONDS=0.20
 local MAX_AHEAD=145
@@ -147,12 +148,13 @@ function M.reset()
   lastScan=-math.huge;lastUpdate=-math.huge
   signals={};active=false
 end
-function M.update(cars,playerProxy,nativeVehicles,now)
+function M.update(cars,now)
   if now-lastUpdate<SCAN_SECONDS then return end
   lastUpdate=now
+  local eligible=intelligenceZone.update(cars)
   readSignals(now)
-  for _,car in ipairs(cars or {}) do
-    if not car.parkedStatus and not car.dormant and car._intelligenceNearby~=false then
+  for _,car in ipairs(cars) do
+    if not car.parkedStatus and not car.dormant and car._intelligenceNearby then
       car.signal=nil;car.signalQueued=false;car.signalProtected=false
       car.signalControl=nil
       local sig,routeDist
@@ -192,6 +194,7 @@ function M.update(cars,playerProxy,nativeVehicles,now)
       if car.ai then car.ai.signalControl=car.signalControl end
     end
   end
+  return eligible
 end
 function M.getStatus()
   return {active=active,signalCount=#signals,version=188}

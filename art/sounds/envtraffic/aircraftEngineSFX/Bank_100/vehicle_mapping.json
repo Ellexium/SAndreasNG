@@ -1,0 +1,22 @@
+{
+  "bank_id": 106,
+  "bank_name": "RC_CAR_D",
+  "genrl_bank_index_zero_based": 99,
+  "genrl_bank_number_one_based": 100,
+  "source_folder": "Bank_100",
+  "source_numbering_offset": 6,
+  "bank_scope": "vehicle_table",
+  "vehicles": [
+    {
+      "model_id": 464,
+      "model": "rcbaron",
+      "audio_type": "AE_SPECIAL",
+      "player_bank": "RC_CAR_P",
+      "dummy_bank": "RC_CAR_D",
+      "bank_role": "dummy_bank"
+    }
+  ],
+  "source": "https://github.com/gta-reversed/gta-reversed/blob/master/source/game_sa/Audio/Entities/AEVehicleAudioEntity.VehicleAudioSettings.h",
+  "runtime_source": "https://github.com/gta-reversed/gta-reversed/blob/master/source/game_sa/Audio/Entities/AEVehicleAudioEntity.cpp",
+  "notes": ""
+}

@@ -2,10 +2,11 @@
 -- Fleet owns logical cars; this bridge owns carrier lifecycle and GE/VE transport.
 
 local M = {}
-local rotorSettings=require("envTraffic/audio/customSfxSettings")
+local rotorSettings=require("envTraffic/config/vehicleRuntimeSettings")
 local startup=require("envTraffic/diagnostics/ambientStartup")
 local liveTriangles=require("envTraffic/diagnostics/liveTriangleDebug")
 local lod=require("envTraffic/presentation/lod")
+local driverFocus=require("envTraffic/traffic/driverFocus")
 
 local staticWorldCOL=require("envTraffic/physics/staticWorldCOL")
 local worldCapture=require("envTraffic/diagnostics/worldCollisionCapture")
@@ -83,6 +84,7 @@ local manualCaptureEnabled=false
 local crashDepthEnabled=false
 local crashDepthSession=0
 local crashDepthPlayerId=0
+local stallWatchEnabled = false
 local profilerEnabled = false
 local profilerStride = 5
 local decisionTimingPercent = 40
@@ -588,7 +590,7 @@ end
 
 -- Serialized once per converted model, only at worker admission/reconfiguration.
 -- Not sent in pose, ground or physics IPC hot loops.
-local function encodeCollision(car,revision)
+local function encodeCollision(car,revision,entityId)
   local def=car and car.vehicleDef
   if not def or not def.collision then return nil end
   if def._collisionWorkerExpr and def._collisionWorkerSource==def.collision and def._collisionWorkerRevision==revision then
@@ -607,7 +609,21 @@ local function encodeCollision(car,revision)
   end
   local pairRows=pairSupportRows(def)
   local expr='{spheres='..encodeItems(source.spheres)..',faces='..encodeItems(source.faces)
-    ..',pairSpheres='..encodeItems(pairRows)..'}'
+    ..',pairSpheres='..encodeItems(pairRows)
+  if entityId then
+    local e=require('envTraffic/manual/geLuaRegistry').get(entityId)
+    if e and (e.kind=='plane' or e.kind=='helicopter') then
+      local spheres,faces=require('envTraffic/diagnostics/aircraftComponents').collisionOwners(e.instance,source)
+      expr=expr..',sphereOwners={'..table.concat(spheres,',')..'},faceOwners={'..table.concat(faces,',')..'}'
+    end
+  end
+  local rotor=def.rotorSpec
+  if rotor then
+    local p=rotor.pivot
+    expr=expr..',rotorSpec={pivot={x='..fmt(p.x)..',y='..fmt(p.y)..',z='..fmt(p.z)
+      ..'},radius='..fmt(rotor.radius)..',thickness='..fmt(rotor.thickness)..',blades='..encodeItems(rotor.blades)..'}'
+  end
+  expr=expr..'}'
   def._collisionWorkerSource=source
   def._collisionWorkerRevision=revision
   def._collisionWorkerExpr=expr
@@ -692,6 +708,7 @@ local function spawnWorker(w)
   -- BeamNG player vehicle cycling must never select invisible VLUA carriers.
   veh.playerUsable=false
   w.carrierId = veh:getID()
+  if startup.active then startup.mark("worker.nativeSpawn.return",{carrierId=w.carrierId,configureDelayMs=CONFIGURE_DELAY*1000}) end
   w.name = name
   w.spawnedAt = lifecycleClock
   w.configureAt = lifecycleClock + CONFIGURE_DELAY
@@ -747,10 +764,6 @@ local function configureWorker(w)
     queueNativeCommand(veh,carrierCommand('c.setTrafficBodySlidingTuning('..require('envTraffic/physics/bodySlidingSettings').workerLiteral()..')'))
     queueNativeCommand(veh,pairPredictionCommand())
     queueNativeCommand(veh,carrierCommand("c.clearTrafficJobs()"))
-    if w.turnLibraryCommands then
-      queueNativeCommand(veh,carrierCommand("c.clearTrafficTurnLibrary()"))
-      for _,cmd in ipairs(w.turnLibraryCommands) do queueNativeCommand(veh,carrierCommand(cmd)) end
-    end
     queueNativeCommand(veh,carrierCommand(string.format('c.setManualCollisionCapture(%d,%d)',
       manualCaptureEnabled and 1 or 0,manualCaptureSession)))
     queueNativeCommand(veh,carrierCommand(string.format('c.setCrashPenetrationCapture(%d,%d,%d)',
@@ -799,20 +812,31 @@ local function configureWorker(w)
         end
         -- Native-worker reconfiguration is an ownership boundary: restore
         -- active coordinator commands before autonomous ticks resume.
+        if car._playerInteractedPermanent then
+          queueNativeCommand(veh,carrierCommand(string.format('c.setTrafficPermanentPlayerInteracted(%d,%d,1)',car.id,car._populationEpoch or 0)))
+        elseif car._playerInteracted then
+          queueNativeCommand(veh,carrierCommand(string.format('c.forceTrafficPlayerInteracted(%d,%d)',car.id,car._populationEpoch or 0)))
+        end
         if car.manualControlled then
           local c=car.controls or {}
           queueNativeCommand(veh,carrierCommand(string.format(
             'c.setTrafficManualJob(%d,1,%s,%s,%s,%d)',car.id,
             fmt(c.drive or 0),fmt(c.brake or 0),fmt(c.steer or 0),c.handbrake and 1 or 0)))
         end
+        if car._manualDisabled or (car.manualControlled and #car.ai.path==0) then
+          queueNativeCommand(veh,carrierCommand(string.format(
+            'c.setTrafficDisabledJob(%d,%d)',car.id,car._manualDisabled and 1 or 0)))
+        end
       end
     end
     queueNativeCommand(veh,carrierCommand(string.format("c.setTrafficProfiler(%d,%d)", profilerEnabled and 1 or 0, profilerStride)))
     queueNativeCommand(veh,carrierCommand(string.format("c.setTrafficSimulationSpeed(%d)",simulationSpeed)))
+    queueNativeCommand(veh,carrierCommand(stallWatchEnabled and "c.setTrafficStallWatch(true)" or "c.setTrafficStallWatch(false)"))
     queueNativeCommand(veh,carrierCommand("c.activateTrafficPool()"))
   end)
   if token then
     local finished=pcall(queueNativeCommand,veh,carrierCommand(string.format('c.endAmbientStartupProfile(%d,%d)',token,attempt)))
+    startup.workerQueued(token,attempt)
     if not finished then startup.workerReport(token,attempt,{error='Worker profile end command failed'}) end
   end
 
@@ -924,11 +948,19 @@ function M.phaseJobInfo(carId)
     jobLastTicks=job.lastTicks}
 end
 
+-- Last successfully queued admission, not an acknowledgement from VE.
+function M.getAdmission(carId)
+  local job=jobByCar[carId]
+  if job and job.configured and job.worker.configured and job.lastRateFar~=nil then
+    return job.lastRateFar and 20 or 30,job.lastPhysicalEligible,job.lastSimplePath
+  end
+end
+
 function M.getWorkerCount()
   return WORKER_COUNT
 end
 
-function M.start(cars, _workerCount, collisionOnly, prepareTurns)
+function M.start(cars, _workerCount, collisionOnly)
   clearWorkers()
   active = true
   clock = 0
@@ -968,12 +1000,10 @@ function M.start(cars, _workerCount, collisionOnly, prepareTurns)
       nextGroundAt=0,
   }
   local w=workers[1]
-  if prepareTurns then
-    local prewarm=require("envTraffic/ai/turnPrewarm")
-    if startup.active then startup.attach(prewarm) end
-    w.turnLibraryCommands=prewarm.build(cars,fmt)
-  end
   for _,car in ipairs(cars or {}) do
+    car._lastGroundQueryAt=nil;car._lastGroundResult=nil;car._lastGroundPose=nil
+    car._lastWorldContactPose=nil;car._worldHadHits=nil;car._vluaPhysicsSleeping=false
+    car._waterPacketAt=nil;car.externalClockOffset=nil
     local job = {
       carId=car.id,
       car=car,
@@ -989,67 +1019,6 @@ function M.start(cars, _workerCount, collisionOnly, prepareTurns)
     w.jobs[#w.jobs+1] = job
     jobByCar[car.id] = job
   end
-  return true
-end
-
--- Admit/delete catalog-spawned traffic in the existing worker. In particular,
--- never use start() for a second catalog vehicle: start() destroys carriers.
-function M.addCar(car)
-  if not car or not car.id or jobByCar[car.id] then return false,'Invalid or duplicate traffic job' end
-  if not active or #workers==0 then
-    return M.start({car})
-  end
-  local w=workers[1] -- V190 has one shared physics worker.
-  local job={carId=car.id,car=car,worker=w,configured=false,
-    lastSeen=-1e9,poseReports=0,tickHz=0,lastTicks=0,droppedTicks=0,groundMode=0}
-  if w.configured then
-    local veh=objectById(w.carrierId)
-    if not veh then return false,'Traffic carrier unavailable' end
-    local s=car.state
-    local cmd=carrierCommand(string.format(
-      'c.addTrafficJob(%d,%s,%s,%s,%s,%s,%s,%s,%s,%s,%d,%s,%q,%d)',
-      car.id,encodePath(car.ai and car.ai.path or {}),
-      fmt(s.pos.x),fmt(s.pos.y),fmt(s.pos.z),
-      fmt(s.forward.x),fmt(s.forward.y),fmt(s.forward.z),
-      fmt(car.ai and car.ai.cruiseMps or 13.5),fmt(0),
-      car.ai and car.ai.pathIndex or 2,encodeVehicleGeometry(car),
-      assert(car.handlingLine,'Missing catalog handling'),car.parkedStatus or 0))
-    local ok,err=pcall(queueNativeCommand,veh,cmd)
-    if not ok then return false,tostring(err) end
-    sendCollision(veh,car)
-    if (car._populationEpoch or 0)>0 then
-      ok,err=pcall(queueNativeCommand,veh,carrierCommand(string.format(
-        'c.setTrafficPopulationEpochJob(%d,%d)',car.id,car._populationEpoch)))
-      if not ok then
-        pcall(queueNativeCommand,veh,carrierCommand(string.format('c.removeTrafficJob(%d)',car.id)))
-        return false,tostring(err)
-      end
-    end
-    if car._rollRecoveryLocked then
-      ok,err=pcall(queueNativeCommand,veh,carrierCommand(string.format(
-        'c.setTrafficRollRecoveryLockedJob(%d)',car.id)))
-      if not ok then
-        pcall(queueNativeCommand,veh,carrierCommand(string.format('c.removeTrafficJob(%d)',car.id)))
-        return false,tostring(err)
-      end
-    end
-    if car.manualControlled then
-      local c=car.controls or {}
-      ok,err=pcall(queueNativeCommand,veh,carrierCommand(string.format(
-        'c.setTrafficManualJob(%d,1,%s,%s,%s,%d)',car.id,
-        fmt(c.drive or 0),fmt(c.brake or 0),fmt(c.steer or 0),
-        c.handbrake and 1 or 0)))
-      if not ok then
-        pcall(queueNativeCommand,veh,carrierCommand(string.format('c.removeTrafficJob(%d)',car.id)))
-        return false,tostring(err)
-      end
-    end
-    job.configured=true
-    w.nextGroundAt=clock;w.nextRateAt=clock
-  end
-  w.jobs[#w.jobs+1]=job
-  jobByCar[car.id]=job
-  w.collisionOnly=false
   return true
 end
 
@@ -1185,9 +1154,7 @@ function M.updateInteractedWater(cars,now)
       if w and w.configured and (car._waterPacketAt or -1e9)+0.15<=now then
         local veh=objectById(w.carrierId)
         if veh then
-          local surfaces=ambientWater.sample(car.state,car,function(x,y,z)
-            return terraEnvironment.waterSurfaceAt(x,y,z)
-          end)
+          local surfaces=ambientWater.sample(car.state,car,terraEnvironment.waterWaveSurfaceAt)
           if surfaces then
             local cols={}
             for k=1,5 do cols[k]=fmt(surfaces[k] or -1e7) end
@@ -1204,9 +1171,10 @@ end
 function M.setDisabled(car,value)
   local job=car and jobByCar[car.id]
   local w=job and job.worker
-  if not w or not w.configured then return false end
+  if not w then return false end
+  if not w.configured then return true end -- Batch configuration reads the current GE authority.
   local veh=objectById(w.carrierId)
-  if not veh then return false end
+  if not veh then return true end
   return pcall(queueNativeCommand,veh,carrierCommand(string.format(
     'c.setTrafficDisabledJob(%d,%d)',car.id,value and 1 or 0)))
 end
@@ -1214,9 +1182,10 @@ end
 function M.setManualControls(car,enabled,controls)
   local job=car and jobByCar[car.id]
   local w=job and job.worker
-  if not w or not w.configured then return false end
+  if not w then return false end
+  if not w.configured then return true end -- Batch configuration reads the current GE authority.
   local veh=objectById(w.carrierId)
-  if not veh then return false end
+  if not veh then return true end
   local c=controls or {}
   local cmd=carrierCommand(string.format('c.setTrafficManualJob(%d,%d,%s,%s,%s,%d)',
     car.id,enabled and 1 or 0,fmt(c.drive or 0),fmt(c.brake or 0),
@@ -1256,7 +1225,7 @@ end
 function M.reposition(car,path,pos,f,index,epoch)
   local job=car and jobByCar[car.id]
   local w=job and job.worker
-  if not w or not w.configured or not car.state or not path or #path<3 then return false end
+  if not w or not w.configured or not car.state or not path or (#path<3 and #path~=0) then return false end
   local veh=objectById(w.carrierId)
   if not veh then return false end
   local cruise=car.ai and car.ai.cruiseMps or 13.5
@@ -1605,23 +1574,34 @@ local function sendSignalChanges(w)
   return ok
 end
 
--- Independent 10 Hz admissions: keep expensive traffic chassis contacts inside
--- 15 m OR the camera frustum; keep collision-avoidance AI available to 50 m
--- even when offscreen. Past 50 m, offscreen jobs only follow the road path.
--- Unknown camera/player state fails open for safety.
-local presentationLod=lod
+-- All local players share one simulation. Rejection requires a complete reference set.
+local admission={players={},views={},positions={},encoded={}}
 local offscreenOverlap=require('envTraffic/bridge/offscreenOverlap')
-local function trafficAdmission(car,playerPos,cam)
-  if not car or car.manualControlled or not car.state or not car.state.pos then return false,true end
-  if not playerPos or not cam then return false,true end
-  local p=car.state.pos
-  local dx,dy,dz=p.x-playerPos.x,p.y-playerPos.y,(p.z or 0)-(playerPos.z or 0)
-  local distance2=dx*dx+dy*dy+dz*dz
-  if distance2<=225 then return false,true end
-  if presentationLod.visible(cam,car) then return false,true end
+local function sampleAdmission()
+  local players,views=admission.players,admission.views
+  driverFocus.collect(players)
+  lod.collectCameras(views)
+  local positions,encoded=admission.positions,admission.encoded
+  local n=0
+  if players.complete then
+    for i=1,players.count do
+      local p=players[i].pos
+      n=n+3
+      positions[n-2],positions[n-1],positions[n]=p.x,p.y,p.z
+      encoded[n-2],encoded[n-1],encoded[n]=fmt(p.x),fmt(p.y),fmt(p.z)
+    end
+  end
+  for i=n+1,#positions do positions[i],encoded[i]=nil,nil end
+  admission.packet='{'..table.concat(encoded,',')..'}'
+end
+local function trafficAdmission(car,players,views)
+  if car.manualControlled or not players.complete or players.count==0 or not views.complete then return false,true end
+  local distance2=driverFocus.nearest(players,car.state.pos)
+  if distance2<=225 or lod.visibleAny(views,car) then return false,true end
   return distance2>2500,false
 end
-local function sendRateChanges(w, ref, playerPos, cam, retireOverlap, protectedId, actualPlayerPos, focusId)
+local function sendRateChanges(w, retireOverlap, protectedId, focusId)
+  local players,views=admission.players,admission.views
   if not w.configured then return end
   -- Classify once, retire before queuing collision re-admission, then publish surviving jobs.
   -- Only manual VLua jobs need live road identity; AI jobs already own it.
@@ -1631,8 +1611,9 @@ local function sendRateChanges(w, ref, playerPos, cam, retireOverlap, protectedI
   for _,job in ipairs(w.jobs) do
     local car=job.car
     if car and car.state and not car.dormant then
-      local far=not car.manualControlled and lod.isFar(car.state.pos,ref,100*100)
-      local simple,physical=trafficAdmission(car,playerPos,cam)
+      local cameraDist=lod.nearestDistanceSquared(views,car.state.pos)
+      local far=not car.manualControlled and players.complete and players.count>0 and cameraDist~=nil and cameraDist>100*100
+      local simple,physical=trafficAdmission(car,players,views)
       car.physicsFar,car._simplePathOnly,car._trafficPhysicalEligible=far,simple,physical
       if not physical and not car.parkedStatus then hasOffscreen=true end
       if job.lastRateFar~=far or job.lastSimplePath~=simple or job.lastPhysicalEligible~=physical then
@@ -1655,7 +1636,7 @@ local function sendRateChanges(w, ref, playerPos, cam, retireOverlap, protectedI
   end
   for i=n+1,#manualRoadRows do manualRoadRows[i]=nil end
   if retireOverlap and hasOffscreen then
-    offscreenOverlap.scan(w,cam,clock,lifecycleClock,protectedId,retireOverlap,actualPlayerPos)
+    offscreenOverlap.scan(w,views,clock,lifecycleClock,protectedId,retireOverlap,admission.positions)
   else offscreenOverlap.clear(w) end
   if not needsRates and #w.jobs==0 then return end
   local rows=w._rateRows
@@ -1679,9 +1660,7 @@ local function sendRateChanges(w, ref, playerPos, cam, retireOverlap, protectedI
   for i=count+3,#rows do rows[i]=nil end
   local veh=objectById(w.carrierId)
   if not veh then return end
-  local pos=actualPlayerPos
-  local xyz=pos and string.format(",%.7g,%.7g,%.7g",pos.x,pos.y,pos.z) or ",nil,nil,nil"
-  local cmd=carrierCommand("c.setTrafficRatesBatch("..table.concat(rows)..xyz..","..(focusId or "nil")..",{"..table.concat(manualRoadRows).."})")
+  local cmd=carrierCommand("c.setTrafficRatesBatch("..table.concat(rows)..","..admission.packet..","..(focusId or "nil")..",{"..table.concat(manualRoadRows).."})")
   local ok=pcall(queueNativeCommand,veh,cmd)
   if ok and count>0 then
     for _,job in ipairs(w.jobs) do
@@ -1772,7 +1751,7 @@ local function sendManualCollision(w,veh,manual,entityId)
       return -- no invented geometry
     end
     local data={vehicleDef=d}
-    local geometry=encodeCollision(data,revision)
+    local geometry=encodeCollision(data,revision,entityId)
     if not geometry then return end
     local s=manual.state
     local com=s.centreOfMass
@@ -1781,7 +1760,7 @@ local function sendManualCollision(w,veh,manual,entityId)
       gen,geometry,fmt(d.halfWidth),fmt(d.halfHeight),fmt(d.frontExtent),fmt(d.rearExtent),
       fmt(s.mass),fmt(s.turnMass),fmt(com.x),fmt(com.y),fmt(com.z),
       fmt(s.elasticity or 0.1),manual.isHelicopter and 1 or 0,manual.dormant and 'true' or 'false',
-      manual.projectile and 'true' or 'false'))
+      manual.projectile or 0))
     if not pcall(queueNativeCommand,veh,cmd) then return end
     cache.generation=gen
     cache.collisionRevision=revision
@@ -1797,7 +1776,7 @@ local function sendManualCollision(w,veh,manual,entityId)
     -- Part detachment changes the collision shape, not the chassis identity.
     -- Update geometry inside the existing VLua worker, preserving its state.
     local data={vehicleDef=manual.definition}
-    local geometry=encodeCollision(data,revision)
+    local geometry=encodeCollision(data,revision,entityId)
     if not geometry then return end
     local cmd=carrierCommand('c.setManualCollisionGeometryId('..entityId..','..geometry..')')
     if not pcall(queueNativeCommand,veh,cmd) then return end
@@ -1844,10 +1823,9 @@ local function sendManualCollision(w,veh,manual,entityId)
   local rotor=manual.rotorSpec
   local rotorExpr='false'
   if rotor and manual.rotorRPM>=.15 then
-    local cfg=rotorSettings.get()
-    local p=rotor.pivot
-    rotorExpr=string.format('{%.7g,%.7g,%.7g,%.7g,%.7g,%.7g,%.7g,%.7g,%.7g}',
-      p.x,p.y,p.z,rotor.radius,rotor.thickness,manual.rotorRPM,manual.rotorAngle,cfg.heliRotorTipGrid,cfg.heliRotorTipCubeSize)
+    local cfg=rotorSettings.getPower()
+    rotorExpr=string.format('{%.7g,%.7g,%.7g,%.7g}',
+      manual.rotorRPM,manual.rotorAngle,cfg.heliRotorTipGrid,cfg.heliRotorTipCubeSize)
   end
   cmd=cmd:sub(1,-2)..','..manualPairPoseExpr(manual)..','..rotorExpr..','..(fragmentSleep and 'true' or 'false')..')'
   end
@@ -1894,8 +1872,9 @@ local function sendAtlasCollisionOne(w,player)
       parts[#parts+1]=string.format('{%s,%s,%s,%s,%s,%s}',
         fmt(b[1]),fmt(b[2]),fmt(b[3]),fmt(b[4]),fmt(b[5]),fmt(b[6]))
     end
-    queueNativeCommand(veh,carrierCommand(string.format('c.setAtlasCollisionBody(%d,%d,{%s},%s,%s)',
-      player.id,gen,table.concat(parts,','),fmt(player.mass),fmt(player.turnMassFactor or 3))))
+    queueNativeCommand(veh,carrierCommand(string.format('c.setAtlasCollisionBody(%d,%d,{%s},%s,%s,%s,%s,%s)',
+      player.id,gen,table.concat(parts,','),fmt(player.mass),fmt(player.turnMassFactor or 3),
+      fmt(player.propSpeed or 0),fmt(player.propUpSpeed or 0),fmt(player.propRestitution or 0))))
     entry.generation=gen;entry.next=0;entry.triangleGeneration=nil;entry.triangleActive=nil
   end
   if lifecycleClock<(entry.next or 0) then return end
@@ -2043,7 +2022,7 @@ local function sendExternalNeighborBatch(w,atlasSamples,manualBodies,trafficBody
   for job in pairs(changes) do changes[job]=nil end
 end
 
-function M.onUpdate(dt, cars, playerProxy, cameraReference, realDt,playerCollision,allManualBodies,trafficBodyCount,geLuaVehicleCount,preparedBodies,retireOverlap,protectedId,manualTestId)
+function M.onUpdate(dt, cars, realDt,playerCollision,allManualBodies,trafficBodyCount,geLuaVehicleCount,preparedBodies,retireOverlap,protectedId,manualTestId)
   local count=#allManualBodies
   local geluaActive=geLuaVehicleCount>0
   local manualCollisionNeeded=count>0 and (playerCollision or count>1)
@@ -2061,9 +2040,7 @@ function M.onUpdate(dt, cars, playerProxy, cameraReference, realDt,playerCollisi
   dt = math.max(0, tonumber(dt) or 0)
   clock = clock + dt
   lifecycleClock=lifecycleClock+math.max(0,tonumber(realDt) or dt)
-  local ref=cameraReference or lod.distanceReference()
-  local admissionCamera=presentationLod.camera()
-  local playerPos=playerProxy and playerProxy.state and playerProxy.state.pos or ref
+  local admissionSampled
 
   -- Keep job references current after list edits.
   -- The worker/job registry is stable for most frames. Reuse lookup storage;
@@ -2128,13 +2105,11 @@ function M.onUpdate(dt, cars, playerProxy, cameraReference, realDt,playerCollisi
       end
     end
     if w.configured and clock >= (w.nextRateAt or 0) then
-      local actualPlayerPos=playerProxy and playerProxy.state.pos
-      if not actualPlayerPos then
-        local v=be:getPlayerVehicle(0)
-        if v and v:getID()~=w.carrierId then actualPlayerPos=v:getPosition() end
+      if not admissionSampled then
+        sampleAdmission()
+        admissionSampled=true
       end
-      sendRateChanges(w,ref,playerPos,admissionCamera,retireOverlap,protectedId,actualPlayerPos,
-        manualTestId)
+      sendRateChanges(w,retireOverlap,protectedId,manualTestId)
       w.nextRateAt=clock+RATE_LOD_PERIOD
     end
     if w.configured and clock>=(w.nextSignalAt or 0) then
@@ -2280,7 +2255,6 @@ function M.reportPoseBatch(carrierId, count)
   if not w then return false end
   w.lastSeen = clock
   w.posePackets = (w.posePackets or 0) + 1
-  if w.posePackets==1 then w.turnLibraryCommands=nil end
   posePackets = posePackets + 1
   poseCarsReceived = poseCarsReceived + math.max(0, tonumber(count) or 0)
   return true
@@ -2370,6 +2344,23 @@ function M.setDecisionTimingPercent(value)
   return decisionTimingPercent
 end
 function M.getDecisionTimingPercent() return decisionTimingPercent end
+
+function M.getStallWatchEnabled() return stallWatchEnabled end
+function M.setStallWatchEnabled(value)
+  if stallWatchEnabled==value then return value end
+  stallWatchEnabled=value
+  local cmd=carrierCommand(value and 'c.setTrafficStallWatch(true)' or 'c.setTrafficStallWatch(false)')
+  for _,w in ipairs(workers) do
+    if w.configured then
+      local veh=objectById(w.carrierId)
+      if veh then
+        local ok,err=pcall(queueNativeCommand,veh,cmd)
+        if not ok then log('W',TAG,'Traffic stall watch command failed: '..tostring(err)) end
+      end
+    end
+  end
+  return value
+end
 
 function M.setProfilerEnabled(value)
   profilerEnabled=(not not value)
@@ -2853,8 +2844,10 @@ end
 
 function M._installStartupTiming(C)
   C.wrap(M,'start','bridge.workerBridge.start',false)
+  C.wrap(M,'reportPose','bridge.workerBridge.reportPose',startup.primaryPending)
+  C.wrap(M,'reportPoseBatch','bridge.workerBridge.reportPoseBatch',startup.primaryPending)
   C.wrap(M,'onUpdate','GE.wait.workerBridgeUpdate',startup.primaryPending)
-  C.bind('bridge.workerBridge.queueNativeCommand',queueNativeCommand,function(f) queueNativeCommand=f end)
+  C.bind('bridge.workerBridge.queueNativeCommand',queueNativeCommand,function(f) queueNativeCommand=f end,false,function(_,cmd) return cmd:match('c%.([%w_]+)%(') or 'other' end)
   C.bind('bridge.workerBridge.sendGroundBatch',sendGroundBatch,function(f) sendGroundBatch=f end)
   C.bind('bridge.workerBridge.sampleGroundPlane',sampleGroundPlane,function(f) sampleGroundPlane=f end)
   C.bind('bridge.workerBridge.sendStaticWorldBatch',sendStaticWorldBatch,function(f) sendStaticWorldBatch=f end)

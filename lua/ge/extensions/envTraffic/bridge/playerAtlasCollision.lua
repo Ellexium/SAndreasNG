@@ -108,6 +108,7 @@ local nextSampleAt=0
 local reason='not sampled'
 local lastMassScale=1.0
 local lastTurnMassFactor=3.0
+local lastPropSpeed,lastPropUpSpeed,lastPropRestitution
 local impulsesReceived=0
 local nativeGuardStats={delivered=0,discarded=0,frictionOnly=0,staleFrictionRemoved=0,unchecked=0,
   spinAdding=0,spinBraking=0,latestSpinIndicator=0,latestNormalSpeedMps=0,
@@ -472,6 +473,13 @@ function M.sample(dt,enabled,simulationRate,trianglesOn)
   local tune=atlas.getReactionTuning and atlas.getReactionTuning(OWNER)
   local massScale=tune and tune.solverMassScale or 1
   local turnFactor=tune and tune.turnMassFactor or 3
+  local propSpeed,propUpSpeed,propRestitution=tune and tune.propSpeed,tune and tune.propUpSpeed,tune and tune.propRestitution
+  if propSpeed~=lastPropSpeed or propUpSpeed~=lastPropUpSpeed or propRestitution~=lastPropRestitution then
+    lastPropSpeed,lastPropUpSpeed,lastPropRestitution=propSpeed,propUpSpeed,propRestitution
+    for _,entry in pairs(natives) do
+      if entry.sampled and entry.sampled.propSpeed then entry.boxes=nil end
+    end
+  end
   if massScale~=lastMassScale or turnFactor~=lastTurnMassFactor then
     lastMassScale=massScale;lastTurnMassFactor=turnFactor
     for _,entry in pairs(natives) do entry.boxes=nil end
@@ -494,9 +502,9 @@ function M.sample(dt,enabled,simulationRate,trianglesOn)
           entry.nextMassCheckAt=tick+2
           local good,measured=pcall(getMass,v)
           local actual=good and tonumber(measured) or nil
-          if not actual or actual<=100 then actual=state.vehicleMass end
+          if not actual or actual<=(state.prop and 0 or 100) then actual=state.vehicleMass end
           if actual and entry.sourceMass and
-             math.abs(actual-entry.sourceMass)>math.max(15,entry.sourceMass*0.01) then
+             math.abs(actual-entry.sourceMass)>math.max(state.prop and 0.1 or 15,entry.sourceMass*0.01) then
             entry.boxes=nil
           end
         end
@@ -510,7 +518,7 @@ function M.sample(dt,enabled,simulationRate,trianglesOn)
           atlas.ensureVehicle(v)
           local mass=state.vehicleMass or 1500
           local good,measured=pcall(getMass,v)
-          if good and tonumber(measured) and measured>100 then mass=measured end
+          if good and tonumber(measured) and measured>(state.prop and 0 or 100) then mass=measured end
           atlas.setVehicleMass(id,mass)
           entry.sourceMass=mass
           entry.nextMassCheckAt=tick+2
@@ -520,7 +528,15 @@ function M.sample(dt,enabled,simulationRate,trianglesOn)
             raw[i]={b.cx,b.cy,b.cz,b.hx,b.hy,b.hz}
           end
           entry.sampled={id=id,generation=entry.generation,serial=0,shape=raw,
-            mass=mass*massScale,turnMassFactor=turnFactor}
+            mass=state.prop and mass or mass*massScale,turnMassFactor=turnFactor,
+            propSpeed=state.prop and propSpeed or nil,propUpSpeed=state.prop and propUpSpeed or nil,
+            propRestitution=state.prop and propRestitution or nil}
+          if state.prop then
+            local b=state.bounds
+            local dx,dy,dz=b.maxx-b.minx,b.maxy-b.miny,b.maxz-b.minz
+            -- Box inertia proxy, rather than the car-specific 3 kg m^2/kg.
+            entry.sampled.turnMassFactor=(dx*dx+dy*dy+dz*dz)/18
+          end
         end
         -- V320: ONE angular-motion source for both the VLua worker and
         -- GE guard. Sample the real JBeam body quaternion from Atlas.
@@ -743,7 +759,7 @@ local function nativeSustain(blast,id,entry,state)
     local nx,ny,nz=state.nx,state.ny,state.nz
     local count=atlas.queueReactionAtPoint(box,bx,by,bz,nx,ny,nz,
       nx*impulse,ny*impulse,nz*impulse+state.upBias*impulse,
-      24,0.065,OWNER,1000,impulse/1000,0,0,0,0,0,0)
+      24,0.065,OWNER,pose.propSpeed and pose.mass or 1000,impulse/(pose.propSpeed and pose.mass or 1000),0,0,0,0,0,0)
     if count>0 then
       if atlas.supportsDetachedExplosionNodes then atlas.markLastReactionAsExplosion(OWNER) end
       atlas.flushImpulses(entry.vehicle,OWNER)
@@ -773,7 +789,8 @@ function M.explosionContact(blast)
       if dx*dx+dy*dy+dz*dz<=reach*reach then
         blast.nativeDetachedHit[id]=true
         local packet={x=blast.x,y=blast.y,z=blast.z,radius=blast.maxRadius,
-          impulse=blast.impulse*blast.nativeStrength,falloff=blast.falloff,upBias=blast.upBias}
+          impulse=blast.impulse*blast.nativeStrength,falloff=blast.falloff,upBias=blast.upBias,
+          prop=pose.propSpeed and {speed=pose.propSpeed,up=pose.propUpSpeed} or nil}
         entry.vehicle:queueLuaCommand('if extensions.atlasSharedVehicle then extensions.atlasSharedVehicle.queueDetachedExplosion('..serialize(packet)..') end')
       end
     end
@@ -820,7 +837,7 @@ function M.explosionContact(blast)
             local count=atlas.queueReactionAtPoint(best,
               bx,by,bz+lift,nx,ny,nz,
               nx*impulse,ny*impulse,nz*impulse+blast.upBias*impulse,
-              24,0.065,OWNER,1000,impulse/1000,0,0,0,0,0,0)
+              24,0.065,OWNER,pose.propSpeed and pose.mass or 1000,impulse/(pose.propSpeed and pose.mass or 1000),0,0,0,0,0,0)
             if count>0 then
               if atlas.supportsDetachedExplosionNodes then atlas.markLastReactionAsExplosion(OWNER) end
               atlas.flushImpulses(entry.vehicle,OWNER)

@@ -40,47 +40,117 @@ local function trafficIds()
   return ids
 end
 
-local function playable(vehicle,aiIds)
-  if not vehicle then return false end
-  local id=vehicle:getID()
-  if carrierRegistry.contains(id) or (aiIds and aiIds[id]) then return false end
-  if vehicle.playerUsable==false then return false end
-  local model=vehicle:getJBeamFilename()
-  if model=='envtrafficaudio' or model=='envtrafficcarrier' or model=='envtrafficcontrol' then return false end
-  return type(model)=='string' and model~=''
+local function internal(id,model)
+  return carrierRegistry.contains(id) or model=='envtrafficaudio' or model=='envtrafficcarrier' or model=='envtrafficcontrol'
 end
-
+local function playable(vehicle,model)
+  return vehicle.playerUsable~=false and type(model)=='string' and model~=''
+end
+-- One native inventory pass; callers can supply their own internal-host policy.
+function M.scan(visitor,isInternal)
+  local aiIds=trafficIds()
+  local classify=isInternal or internal
+  for index=0,be:getObjectCount()-1 do
+    local vehicle=be:getObject(index)
+    if vehicle then
+      local id,model=vehicle:getID(),vehicle:getJBeamFilename()
+      local hidden=classify(id,model)
+      visitor(vehicle,id,model,hidden,not hidden and not aiIds[id] and playable(vehicle,model))
+    end
+  end
+end
 local function find(id)
   local vehicle=be:getObjectByID(tonumber(id))
   if not vehicle then return nil,'BeamNG vehicle no longer exists: '..tostring(id) end
   local model=vehicle:getJBeamFilename()
-  if carrierRegistry.contains(vehicle:getID()) or model=='envtrafficaudio' or
-     model=='envtrafficcarrier' or model=='envtrafficcontrol' then
+  if internal(vehicle:getID(),model) then
     return nil,'EnvTraffic internal carrier is not a playable vehicle: '..tostring(id)
   end
-  if not playable(vehicle,trafficIds()) then
+  if trafficIds()[vehicle:getID()] or not playable(vehicle,model) then
     return nil,'AI traffic or non-playable JBeam vehicle is not controllable: '..tostring(id)
   end
   return vehicle
 end
 
 M.find=find
+function M.assignedVehicles()
+  local assigned={}
+  for _,entry in ipairs(extensions.ui_multiseat_multiseatVehicles.getOwnedVehicles()) do
+    assigned[entry.player]=entry.veh
+  end
+  return assigned
+end
+-- Native multiseat assigns its owned vehicles explicitly. A construction or
+-- respawn without a player target must not invoke the loader's player-0 default.
+function M.preventMultiseatAutoEntry(id,vehicle)
+  if not settings.getValue('multiseat') or vehicle.autoEnterVehicle=='false' or
+    tonumber(vehicle.autoEnterVehiclePlayer)~=nil then return end
+  local roster=extensions.ui_multiseat_multiseatVehicles
+  if not roster then return end
+  for _,entry in ipairs(roster.getOwnedVehicles()) do
+    if entry.vehId==id then
+      vehicle:setDynDataFieldbyName('autoEnterVehicle',0,'false')
+      log('I','EnvTraffic.OwnershipTrace','MULTISEAT_AUTO_ENTRY_SUPPRESSED vehicle='..id..' owner='..entry.player..' primary='..tostring(be:getPlayerVehicleID(0)))
+      return
+    end
+  end
+end
+function M.enterPresence(player,vehicle,mode)
+  local id=vehicle:getID()
+  local usable=vehicle.playerUsable
+  if usable==false then vehicle.playerUsable=true end
+  local ok,result,reason=pcall(gameplay_seatOccupants.requestUnseatedPresence,player,id,mode)
+  if usable==false then vehicle.playerUsable=false end
+  if not ok then return false,result end
+  if not result or be:getPlayerVehicleID(player)~=id then return false,reason or 'Native presence entry rejected' end
+  local p=gameplay_seatOccupants.getPlayerPresence(player)
+  if not p or p.vehicleId~=id or p.permissionMode~=mode then return false,'Native permission rejected' end
+  return true
+end
+function M.leaveObsoleteHost(host,assigned,roster)
+  if not host then return end
+  for _,player in ipairs(roster) do
+    if be:getPlayerVehicleID(player)==host then
+      local v=assigned[player]
+      if v and v:getID()~=host then
+        local ok,why=M.enterPresence(player,v,'unrestricted')
+        if not ok then
+          log('W','EnvTraffic.OwnershipTrace','Passenger relocation failed player='..player..' reason='..tostring(why))
+          be:exitVehicle(player)
+        end
+      else be:exitVehicle(player) end
+    end
+  end
+end
+function M.cyclePresence(player,id)
+  local v,why=find(id)
+  if not v then return false,why end
+  local assigned=M.assignedVehicles()
+  if assigned[player]==v then
+    local driver=gameplay_seatOccupants.getDriverPlayer(id)
+    if driver==nil or driver==player then
+      local seated=gameplay_seatOccupants.requestEnterBestSeat(id,player)
+      if seated~=nil then return seated,seated and nil or 'Native seat entry rejected' end
+      return M.enterPresence(player,v,'unrestricted')
+    end
+  end
+  return M.enterPresence(player,v,'passenger')
+end
+function M.occupiedByOther(id,player)
+  if not settings.getValue('multiseat') then return false end
+  for _,other in ipairs(core_multiseat.getJoinedPlayers()) do
+    if other~=player and be:getPlayerVehicleID(other)==id then return true end
+  end
+  return false
+end
 
 function M.list()
   local rows={}
   local player=be:getPlayerVehicle(0)
   local playerId=player and player:getID() or nil
-  local aiIds=trafficIds()
-  for index=0,be:getObjectCount()-1 do
-    local vehicle=be:getObject(index)
-    if vehicle then
-      local id=vehicle:getID()
-      if playable(vehicle,aiIds) then
-        rows[#rows+1]={id=id,kind='BeamNG',model=vehicle:getJBeamFilename(),
-          selected=(id==playerId)}
-      end
-    end
-  end
+  M.scan(function(_,id,model,_,eligible)
+    if eligible then rows[#rows+1]={id=id,kind='BeamNG',model=model,selected=(id==playerId)} end
+  end)
   table.sort(rows,function(a,b) return a.id<b.id end)
   return rows
 end
@@ -89,6 +159,7 @@ function M.control(id)
   local vehicle,err=find(id)
   if not vehicle then return false,err end
   be:enterVehicle(0,vehicle)
+  if be:getPlayerVehicleID(0)~=vehicle:getID() then return false,'Native vehicle entry rejected' end
   return true
 end
 
@@ -126,22 +197,10 @@ function M.reset(id)
   return true
 end
 
-function M.remove(id,deferSelection)
+function M.remove(id)
   local vehicle,err=find(id)
   if not vehicle then return false,err end
-  local current=be:getPlayerVehicle(0)
-  local wasControlled=current and current:getID()==vehicle:getID()
-  local replacement=nil
-  if wasControlled then
-    for _,row in ipairs(M.list()) do
-      if row.id~=vehicle:getID() then replacement=be:getObjectByID(row.id);break end
-    end
-  end
   vehicle:delete()
-  if wasControlled and not deferSelection then
-    if replacement then be:enterVehicle(0,replacement)
-    else be:exitVehicle(0) end
-  end
   return true
 end
 return M

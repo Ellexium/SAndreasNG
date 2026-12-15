@@ -9,22 +9,29 @@ local function section(name)
 end
 
 local inspectorState={selectedId=nil,recoveryError=nil}
-function M.render()
+local rows,nextSample,lastFrame={},0,nil
+local headings={'Car','Model','Speed','Worker state','Signal','Allowed km/h','Recovery wait','Blocker',
+  'LOD (visual / physics)','Collision admission','Nearest player','Frustum',
+  'Camera','Control','Pause / Interaction / Time','Recycle / Respawn'}
+function M.render(now,frame)
   local settings=envTraffic.saTrafficGetIntelligenceSettings()
   local mode=settings.mode or 'camera'
-  if im.BeginCombo('Intelligence focus',mode=='camera' and 'Camera' or 'Player vehicle') then
-    if im.Selectable1('Camera',mode=='camera') then envTraffic.saTrafficSetIntelligenceFocusMode('camera') end
-    if im.Selectable1('Player vehicle',mode=='player') then envTraffic.saTrafficSetIntelligenceFocusMode('player') end
+  if im.BeginCombo('Intelligence focus',mode=='camera' and 'All cameras' or 'All player vehicles') then
+    if im.Selectable1('All cameras',mode=='camera') then envTraffic.saTrafficSetIntelligenceFocusMode('camera') end
+    if im.Selectable1('All player vehicles',mode=='player') then envTraffic.saTrafficSetIntelligenceFocusMode('player') end
     im.EndCombo()
   end
   intelligenceRadius[0]=math.floor((settings.radiusMeters or 75)+0.5)
   if im.SliderInt('Intelligence radius (m)',intelligenceRadius,1,1000) then
     envTraffic.saTrafficSetIntelligenceRadius(intelligenceRadius[0])
   end
-  im.TextWrapped('V200: simple chassis shapes with physical car-to-car contact in one shared VLUA worker; no native player-vehicle collision yet.')
   section('AI traffic inspector')
   im.TextWrapped('Control drives one car at a time. Respawn repairs the car and returns it to the position where control was first taken. Recycle repositions and repairs its existing worker/body without creating another car. Pause freezes individual cars.')
-  local rows=envTraffic.saTrafficGetInspectorRows()
+  if not lastFrame or frame~=lastFrame+1 or now>=nextSample then
+    rows=envTraffic.saTrafficGetInspectorRows()
+    nextSample=now+.20
+  end
+  lastFrame=frame
   im.InputText('Find inspector car (ID or model)',inspectorSearch,128)
   local filter=ffi.string(inspectorSearch):lower()
   local cam=envTraffic.saTrafficGetInspectorCamera()
@@ -35,7 +42,7 @@ function M.render()
   if not selectedValid then inspectorState.selectedId=rows[1] and rows[1].id end
   im.Text(string.format('Live traffic vehicles: %d   |   Camera target: %s',#rows,cam.carId and ('#'..cam.carId) or 'none'))
   if inspectorState.recoveryError then im.TextWrapped('Inspector recovery: '..inspectorState.recoveryError) end
-  im.TextUnformatted('Bright blue = the 10 currently closest cars to the camera (live distance ranking).')
+  im.TextUnformatted('Red = catalogue vehicles. Blue = the 10 closest ordinary traffic vehicles.')
   if cam.carId and im.Button('Detach Ellexium') then envTraffic.saTrafficDetachCamera() end
   if im.Button(cam.lineOnlyAttached and 'Show All Proposed Lines' or 'Show Attached Line Only') then
     local ok,err=envTraffic.saTrafficSetAttachedLineOnly(not cam.lineOnlyAttached)
@@ -50,13 +57,12 @@ function M.render()
   end
   if cam.error then im.TextWrapped('Camera: '..tostring(cam.error)) end
   im.TextUnformatted('Control uses your native BeamNG vehicle bindings through the control carrier (including controllers). Pause is independent of Attach and Control.')
-  im.TextUnformatted('Green line/target circle removed (redundant AI steering marker); small green wheel dots indicate valid ground samples.')
-  im.TextWrapped('Blue lines show road routes and lane guidance. V200 resolves simple chassis contacts between VLUA fleet cars only.')
+  im.TextWrapped('LOD: presentation / physics target. Collision: last queued worker admission (not contact hits). Frustum: chassis bounds in active views, not occlusion. Unknown or ? indicates incomplete references.')
   if #rows==0 then im.TextUnformatted('Spawn traffic from Controls to populate this table.');return end
   local tableAvailable=type(im.BeginTable)=='function' and type(im.TableNextRow)=='function' and type(im.TableSetColumnIndex)=='function'
-  local opened=tableAvailable and im.BeginTable('envtc_traffic_inspector',12,im.TableFlags_ScrollX or 0) or false
+  local opened=tableAvailable and im.BeginTable('envtc_traffic_inspector',16,im.TableFlags_ScrollX or 0) or false
   if opened and type(im.TableSetupColumn)=='function' and type(im.TableHeadersRow)=='function' then
-    for _,label in ipairs({'Car','Model','Speed','Worker state','Signal','Allowed km/h','Recovery wait','Blocker','Camera','Control','Pause / Interaction / Time','Recycle / Respawn'}) do
+    for _,label in ipairs(headings) do
       im.TableSetupColumn(label)
     end
     im.TableHeadersRow()
@@ -65,7 +71,9 @@ function M.render()
     if filter=='' or tostring(r.id):find(filter,1,true) or (r.model or ''):lower():find(filter,1,true) then
     if opened then
       im.TableNextRow()
-      if r.cameraTopTen and type(im.TableSetBgColor)=='function' then
+      if r.catalogueOwned and type(im.TableSetBgColor)=='function' then
+        im.TableSetBgColor(im.TableBgTarget_RowBg0 or 1,0x550000ff)
+      elseif r.cameraTopTen and type(im.TableSetBgColor)=='function' then
         -- Packed ABGR: vivid blue, partially translucent. If the binding is
         -- unavailable the nearby rank text is still highlighted below.
         im.TableSetBgColor(im.TableBgTarget_RowBg0 or 1,0x55ff9200)
@@ -79,7 +87,9 @@ function M.render()
       im.TextColored(im.ImVec4(0.05,0.68,1.0,1.0),string.format('%d',r.cameraRank))
     end
     if opened then im.TableSetColumnIndex(1) else im.SameLine() end
-    if r.cameraTopTen and type(im.TextColored)=='function' then
+    if r.catalogueOwned and type(im.TextColored)=='function' then
+      im.TextColored(im.ImVec4(1,0.24,0.24,1),tostring(r.folder or r.model))
+    elseif r.cameraTopTen and type(im.TextColored)=='function' then
       im.TextColored(im.ImVec4(0.05,0.68,1.0,1.0),tostring(r.folder or r.model))
     else
       im.TextUnformatted(tostring(r.folder or r.model))
@@ -97,48 +107,69 @@ function M.render()
     if opened then im.TableSetColumnIndex(7) else im.SameLine() end
     im.TextUnformatted(r.workerBlocker and r.workerBlocker>=0 and tostring(r.workerBlocker) or '--')
     if opened then im.TableSetColumnIndex(8) else im.SameLine() end
+    im.TextUnformatted(r.lodStatus)
+    if opened then im.TableSetColumnIndex(9) else im.SameLine() end
+    im.TextUnformatted(r.collisionStatus)
+    if opened then im.TableSetColumnIndex(10) else im.SameLine() end
+    im.TextUnformatted(r.nearestPlayer)
+    if opened then im.TableSetColumnIndex(11) else im.SameLine() end
+    im.TextUnformatted(r.frustum)
+    if opened then im.TableSetColumnIndex(12) else im.SameLine() end
     if im.SmallButton((cam.carId==r.id and 'Attached' or 'Attach')..'##v099_cam_'..r.id) then
       inspectorState.selectedId=r.id
       envTraffic.saTrafficAttachCamera(r.id)
     end
-    if opened then im.TableSetColumnIndex(9) else im.SameLine() end
+    if opened then im.TableSetColumnIndex(13) else im.SameLine() end
     if im.SmallButton((controlledId==r.id and 'Release' or 'Control')..'##v125_control_'..r.id) then
       inspectorState.selectedId=r.id
-      envTraffic.saTrafficSetManualControl(r.id,controlledId~=r.id)
+      local take=controlledId~=r.id
+      local ok,why=envTraffic.saTrafficSetManualControl(r.id,take);nextSample=0
+      if ok and take and not r.catalogueOwned and r.manualDisabled and not r.disableLocked then
+        ok,why=envTraffic.setVehicleDisabled('vlua',r.id,false)
+      end
+      inspectorState.recoveryError=not ok and ('Control #'..r.id..': '..tostring(why)) or nil
     end
-    if opened then im.TableSetColumnIndex(10) else im.SameLine() end
+    if opened then im.TableSetColumnIndex(14) else im.SameLine() end
     if r.dormant then
       im.TextUnformatted('Reserve') -- Population manager owns wake-up.
     else
       if im.SmallButton((r.paused and 'Resume' or 'Pause')..'##v126_pause_'..r.id) then
         inspectorState.selectedId=r.id
-        envTraffic.saTrafficSetPaused(r.id,not r.paused)
+        envTraffic.saTrafficSetPaused(r.id,not r.paused);nextSample=0
       end
       im.SameLine()
       if im.SmallButton('Interact 5s##v482_force_interaction_'..r.id) then
         inspectorState.selectedId=r.id
-        envTraffic.saTrafficForcePlayerInteracted(r.id)
+        envTraffic.saTrafficForcePlayerInteracted(r.id);nextSample=0
       end
       im.SameLine()
       if im.SmallButton((r.playerInteractedPermanent and 'Permanent: ON' or 'Permanent: OFF')..'##v482_permanent_interaction_'..r.id) then
         inspectorState.selectedId=r.id
-        envTraffic.saTrafficSetPermanentPlayerInteracted(r.id,not r.playerInteractedPermanent)
+        envTraffic.saTrafficSetPermanentPlayerInteracted(r.id,not r.playerInteractedPermanent);nextSample=0
       end
       im.SameLine()
       im.TextUnformatted(string.format('%s / %s',r.playerInteracted and 'TRUE' or 'FALSE',
         r.playerInteractedPermanent and 'PERMANENT' or string.format('%.1fs',r.playerInteractedSeconds or 0)))
     end
-    if opened then im.TableSetColumnIndex(11) else im.SameLine() end
+    if opened then im.TableSetColumnIndex(15) else im.SameLine() end
     if im.SmallButton('Recycle##ai_inspector_recycle_'..r.id) then
       inspectorState.selectedId=r.id
-      local ok,why=envTraffic.saTrafficRecycleInspectorCar(r.id)
+      local ok,why=envTraffic.saTrafficRecycleInspectorCar(r.id);nextSample=0
       inspectorState.recoveryError=ok and nil or ('Recycle #'..r.id..': '..tostring(why))
     end
     im.SameLine()
     if im.SmallButton('Respawn##ai_inspector_respawn_'..r.id) then
       inspectorState.selectedId=r.id
-      local ok,why=envTraffic.saTrafficRespawnInspectorCar(r.id)
-      inspectorState.recoveryError=ok and nil or ('Respawn #'..r.id..': '..tostring(why))
+      local ok,why=envTraffic.saTrafficRespawnInspectorCar(r.id);nextSample=0
+      inspectorState.recoveryError=not ok and ('Respawn #'..r.id..': '..tostring(why)) or nil
+    end
+    if r.catalogueOwned then
+      im.SameLine()
+      if im.SmallButton('Delete##ai_inspector_delete_'..r.id) then
+        local ok,why=envTraffic.saTrafficDeleteCatalogueVehicle(r.id);nextSample=0
+        inspectorState.recoveryError=not ok and ('Delete #'..r.id..': '..tostring(why)) or nil
+        if ok and inspectorState.selectedId==r.id then inspectorState.selectedId=nil end
+      end
     end
     end -- inspector text filter
   end
@@ -165,9 +196,11 @@ function M.render()
         im.Text(string.format('Drive %+.2f | brake %.2f | steer %+.2f',f.drive,f.brake,f.steer))
       end
       if r.manualControlled then
-        im.TextUnformatted('Manual status. Catalog Traffic cars remain manual and idle when not selected; normal traffic retains AI.')
+        im.TextUnformatted('Manual control active.')
+      elseif r.disabled then
+        im.TextUnformatted('AI disabled.')
       else
-        im.TextUnformatted('AI steering active. Traffic motion forecasts use constant velocity.')
+        im.TextUnformatted('AI steering available.')
       end
       if im.Button(cam.carId==r.id and 'Detach camera##v099_selected' or 'Attach Ellexium to selected##v099_selected') then
         if cam.carId==r.id then envTraffic.saTrafficDetachCamera() else envTraffic.saTrafficAttachCamera(r.id) end

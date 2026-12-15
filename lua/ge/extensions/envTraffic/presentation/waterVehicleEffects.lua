@@ -6,6 +6,11 @@ local sfx=require('envTraffic/audio/customVehicleSfx')
 local owners={}
 local sqrt=math.sqrt
 local function key(kind,id) return 'water_'..kind..'_'..tostring(id) end
+function M.suspend(kind,id)
+  local k=key(kind,id)
+  particles.suspend(k)
+  sfx.releaseWaterMotion(k)
+end
 function M.release(kind,id)
   local k=key(kind,id)
   particles.release(k)

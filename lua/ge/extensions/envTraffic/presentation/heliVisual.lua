@@ -11,6 +11,7 @@ local sqrt,abs,max=math.sqrt,math.abs,math.max
 local wheelGeometry=require('envTraffic/physics/heliWheelGeometry')
 local componentRegistry=require('envTraffic/presentation/aircraftComponentRegistry')
 local rotorVisualSettings=require('envTraffic/config/heliRotorVisualSettings')
+local rotorDisc=require('envTraffic/physics/rotorDisc')
 local serial=0
 local function isStructuralMesh(name)
   name=tostring(name or ''):lower()
@@ -186,32 +187,6 @@ local function isBlurRotor(part)
   return n:find('blur',1,true)~=nil or n:find('moving_rotor',1,true)~=nil
     or n:find('moving_prop',1,true)~=nil or n:find('rotor_moving',1,true)~=nil
 end
-local function rotorCollisionSpec(parts,pivot,kind)
-  if not parts or not pivot then return nil end
-  -- Exactly the same axis-aligned vertex bounds used by Aircraft Components.
-  -- A diagonal furthest-vertex measurement overestimates a rotor's radius,
-  -- particularly when blurred and static atomic geometry are combined.
-  local loX,hiX,loY,hiY=math.huge,-math.huge,math.huge,-math.huge
-  local loZ,hiZ=math.huge,-math.huge
-  for _,part in ipairs(parts) do
-    for _,sm in ipairs(part.submeshes or {}) do
-      for _,v in ipairs(sm.verts or {}) do
-        loX=math.min(loX,v.x);hiX=math.max(hiX,v.x)
-        loY=math.min(loY,v.y);hiY=math.max(hiY,v.y)
-        loZ=math.min(loZ,v.z);hiZ=math.max(hiZ,v.z)
-      end
-    end
-  end
-  if loX==math.huge then return nil end
-  local a,b,thickness=hiX-loX,hiY-loY,hiZ-loZ
-  if kind=='tail' then a,b,thickness=hiY-loY,hiZ-loZ,hiX-loX end
-  local radius=math.max(a,b)*.5
-  if radius<=.05 then return nil end
-  return {pivot=P.v(pivot.x,pivot.y,pivot.z),radius=radius,
-    bladeAxis=a>=b and 1 or 2,bladeAspect=math.min(a,b)/math.max(a,b),
-    thickness=math.max(.03,thickness*.5)}
-end
-
 local function rotorMeshGroups(parts)
   local blurred,solid={},{}
   for _,part in ipairs(parts) do
@@ -251,6 +226,7 @@ function M.create(asset)
   local selected=(#valid>0) and valid[math.random(#valid)]
   o.paintColors=asset.customColors or (selected and selected.colors) or {{182,198,214},{182,198,214}}
   o.paintBindings={}
+  o.paintOriginals={}
   -- One persistent material family per authored color combination prevents
   -- stale shared tint across respawns without unbounded material creation.
   local paletteKey=selected and ('c'..selected.index) or 'default'
@@ -258,7 +234,7 @@ function M.create(asset)
     src=tostring(src or '')
     if o.defs and o.defs[src] then
       local mat='envTraffic_heli_'..asset.model..'_'..paletteKey..'_'..src:gsub('[^%w_]','_')..'_'..tostring(asset.instanceId or 0)..(rotor and '_rotor_matte' or '')
-      local registered=materials.register(mat,o.defs[src],o.materialNames,o.runtimeMaterials,o.paintColors,asset.customFinish,true,rotor,true)
+      local registered=materials.register(mat,o.defs[src],o.materialNames,o.runtimeMaterials,o.paintColors,asset.customFinish,true,rotor,true,o.paintOriginals)
       if registered and not rotor and materials.paintSlot(o.defs[src]) then o.paintBindings[registered]=o.defs[src] end
       return registered or materialFallback(rotor and 'test_rotor' or 'test_body','0.25 0.42 0.58 1',rotor)
     end
@@ -323,7 +299,7 @@ function M.create(asset)
       local p=authored and authored.pivot
       o.mainPivot=type(p)=='table' and #p>=3 and P.v(tonumber(p[1]) or 0,tonumber(p[2]) or 0,tonumber(p[3]) or 0) or centerOf(main)
       local original,solid=rotorMeshGroups(main)
-      o.mainRotorCollision=rotorCollisionSpec(solid or original,o.mainPivot,'main')
+      o.mainRotorCollision=rotorDisc.fromMesh(solid or original,o.mainPivot,false,not solid and isBlurRotor(original[1]))
       o.main=createObj(o.owner,'mainRotor',merge(original,o.mainPivot,rotorMat),'Rotors')
       if solid then
         o.staticMain=createObj(o.owner,'mainRotorSolid',merge(solid,o.mainPivot,rotorMat),'Rotors')
@@ -337,7 +313,7 @@ function M.create(asset)
       local p=authored and authored.pivot
       o.tailPivot=type(p)=='table' and #p>=3 and P.v(tonumber(p[1]) or 0,tonumber(p[2]) or 0,tonumber(p[3]) or 0) or centerOf(tail)
       local original,solid=rotorMeshGroups(tail)
-      o.tailRotorCollision=rotorCollisionSpec(solid or original,o.tailPivot,'tail')
+      o.tailRotorCollision=rotorDisc.fromMesh(solid or original,o.tailPivot,true,not solid and isBlurRotor(original[1]))
       o.tail=createObj(o.owner,'tailRotor',merge(original,o.tailPivot,rotorMat),'Rotors')
       if solid then
         o.staticTail=createObj(o.owner,'tailRotorSolid',merge(solid,o.tailPivot,rotorMat),'Rotors')
@@ -525,19 +501,11 @@ function M.setDetachedStructuralParts(o,parts)
 end
 function M.applyPaint(o,colors,finish)
   if not o then return false,'Vehicle visuals are not initialized' end
-  for name,def in pairs(o.paintBindings) do materials.recolor(name,def,colors,finish) end
+  for name,def in pairs(o.paintBindings) do materials.recolor(name,def,colors,finish,o.paintOriginals and o.paintOriginals[name]) end
   o.paintColors=colors
   o.asset.customColors=colors
   o.asset.customFinish=finish
   return true
-end
-function M.rebindCollisionMeshes(o,replacements)
-  if not o then return end
-  local rebind=pmMaterialFirst.rebindFields
-  rebind(o,replacements)
-  rebind(o.objects,replacements)
-  for _,row in pairs(o.structuralMeshes) do rebind(row,replacements) end
-  for _,row in ipairs(o.wheels or {}) do rebind(row,replacements) end
 end
 
 function M.destroy(o)

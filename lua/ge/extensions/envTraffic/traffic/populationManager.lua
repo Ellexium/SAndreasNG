@@ -8,6 +8,8 @@ local roadPolicy=require('envTraffic/traffic/roadPolicy')
 local spawnRoadIndex=require('envTraffic/traffic/spawnRoadIndex')
 local spawnTrace=require('envTraffic/diagnostics/spawnTrace')
 local lod=require('envTraffic/presentation/lod')
+local driverFocus=require('envTraffic/traffic/driverFocus')
+local players,views={},{}
 local V=require('envTraffic/physics/geRuntime').V
 local CELL=100
 -- The active population radius is the distribution region, not just a spawn search limit.
@@ -21,14 +23,13 @@ local LOW_SPEED_APPROACH_LIMIT=30/3.6
 local LOW_SPEED_APPROACH_DOT=.30 -- broad ~73 degree cone toward the player
 local LOW_SPEED_FALLBACK_ATTEMPTS=4 -- do not strand the pool on one-way roads
 
-local buckets,nearby,nearX,nearY={}, {},nil,nil
+local buckets={}
+local roadSearches={}
+local roadSearch
 local adjacency={}
 -- Candidate weights and along-road corridors are cached with the nearby
 -- navigation edges. None of this runs in the fleet/physics hot loop.
-local nearForwardX,nearForwardY=nil,nil
-local nearForwardActive=nil
-local eligibleGroups={} -- cached [name][sizeClass][regular/low] weighted roads
-local prioritySegments=0
+
 local graphIdentity=nil
 local segmentCount=0
 local graphEdgeCount,oneSidedCount=0,0
@@ -125,7 +126,7 @@ local function rebuild()
   local nodes=ok and data and data.nodes
   if not nodes then return false,'BeamNG navigation graph unavailable' end
   if nodes==graphIdentity and segmentCount>0 then return true end
-  buckets={};nearby={};adjacency={};nearX,nearY=nil,nil
+  buckets={};roadSearches={};roadSearch=nil;adjacency={}
   segmentCount=0;graphIdentity=nodes
   graphEdgeCount,oneSidedCount=0,0
   eligibleEdgeCount,splitEdgeCount=0,0
@@ -158,17 +159,17 @@ end
 local function refreshNear(pos,range)
   local f=pos.forward or pos.roadFacing
   local active=M.forwardSpawningActive(pos)
-  local changed=not nearX or sq(pos.x-nearX,pos.y-nearY)>=30*30 or active~=nearForwardActive
-  if not changed and f and nearForwardX then
-    changed=(f.x*nearForwardX+f.y*nearForwardY)<0.82
-  elseif not changed and ((f~=nil) ~= (nearForwardX~=nil)) then
+  local changed=not roadSearch.x or sq(pos.x-roadSearch.x,pos.y-roadSearch.y)>=30*30 or active~=roadSearch.forwardActive
+  if not changed and f and roadSearch.fx then
+    changed=(f.x*roadSearch.fx+f.y*roadSearch.fy)<0.82
+  elseif not changed and ((f~=nil) ~= (roadSearch.fx~=nil)) then
     changed=true
   end
   if not changed then return false end
-  nearX,nearY=pos.x,pos.y
-  nearForwardX,nearForwardY=f and f.x,f and f.y
-  nearForwardActive=active
-  for i=#nearby,1,-1 do nearby[i]=nil end
+  roadSearch.x,roadSearch.y=pos.x,pos.y
+  roadSearch.fx,roadSearch.fy=f and f.x,f and f.y
+  roadSearch.forwardActive=active
+  for i=#roadSearch.nearby,1,-1 do roadSearch.nearby[i]=nil end
   local n=0
   local r=range+200
   for x=cell(pos.x-r),cell(pos.x+r) do
@@ -177,7 +178,7 @@ local function refreshNear(pos,range)
       if row then
         for _,v in ipairs(row) do
           if sq(v.x-pos.x,v.y-pos.y)<(r+CELL)*(r+CELL) then
-            n=n+1;nearby[n]=v
+            n=n+1;roadSearch.nearby[n]=v
           end
         end
       end
@@ -196,7 +197,7 @@ local function projectEdge(seg,pos)
   return lateral+math.max(0,math.abs(dz)-5)^2*4,t
 end
 local function appendEligible(group,profileKey,low,seg,weight)
-  local entry=eligibleGroups[group][profileKey][low and 'low' or 'regular']
+  local entry=roadSearch.groups[group][profileKey][low and 'low' or 'regular']
   entry.total=entry.total+weight
   entry.rows[#entry.rows+1]={seg=seg,limit=entry.total}
 end
@@ -221,7 +222,7 @@ local function weightedPick(entry)
   return entry.rows[a].seg
 end
 local function randomFrom(group,profile)
-  local classes=eligibleGroups[group]
+  local classes=roadSearch.groups[group]
   if not classes then return nil end
   local class=roadPolicy.isBigRestricted(profile) and classes.notBigRestricted or classes.any
   local regular,low=class.regular,class.low
@@ -272,18 +273,18 @@ local function refreshPreferences(focus,updated)
   if not updated then return end
   local forwardLimit=forwardMaximum()
   local forwardStart=forwardMinimum()
-  eligibleGroups={}
+  roadSearch.groups={}
   for _,name in ipairs({'all','ahead','behind','frontBand'}) do
-    eligibleGroups[name]={}
+    roadSearch.groups[name]={}
     for _,kind in ipairs({'any','notBigRestricted'}) do
-      eligibleGroups[name][kind]={regular={rows={},total=0},low={rows={},total=0}}
+      roadSearch.groups[name][kind]={regular={rows={},total=0},low={rows={},total=0}}
     end
   end
-  prioritySegments=0
+  roadSearch.prioritySegments=0
   local nearest,nearDist,nearScore=nil,math.huge,math.huge
   local heading=focus.forward or focus.roadFacing
   local headingWeight=heading and (8+8*math.max(0,math.min(1,tonumber(focus.directionBias) or 0)))^2 or 0
-  for _,seg in ipairs(nearby) do
+  for _,seg in ipairs(roadSearch.nearby) do
     local d=projectEdge(seg,focus)
     -- At junctions the nearest geometric link may be a crossing street.
     -- Favor alignment with actual player velocity without overriding a much
@@ -323,7 +324,7 @@ local function refreshPreferences(focus,updated)
     followRoad(prevNode,-fx,-fy,focus._populationRange or settings.range,
       behindDist,visited,corridorBehind)
   end
-  for _,seg in ipairs(nearby) do
+  for _,seg in ipairs(roadSearch.nearby) do
     -- For subsequent edges, the corridor walker tracks original nav edges;
     -- spawn selection resolves that result onto each virtual child.
     local aheadPriority=corridorAhead[seg] or corridorAhead[seg.parent]
@@ -358,10 +359,10 @@ local function refreshPreferences(focus,updated)
       end
       if aheadPriority then
         groupAdd('ahead',seg,w*(1+0.15*math.min(1,aheadPriority/130)))
-        prioritySegments=prioritySegments+1
+        roadSearch.prioritySegments=roadSearch.prioritySegments+1
       elseif behindPriority then
         groupAdd('behind',seg,w)
-        prioritySegments=prioritySegments+1
+        roadSearch.prioritySegments=roadSearch.prioritySegments+1
       end
     end
   end
@@ -478,7 +479,6 @@ local function radiusSample(seg,focus,lo,hi,minRadius,maxRadius)
   return t<l and lo+t or right+t-l
 end
 local function cameraSees(pos,cam)
-  if not cam then return false end
   local dx,dy,dz=pos.x-cam.pos.x,pos.y-cam.pos.y,pos.z-cam.pos.z
   local depth=dx*cam.forward.x+dy*cam.forward.y+dz*cam.forward.z
   if depth<0 then return false end
@@ -486,7 +486,168 @@ local function cameraSees(pos,cam)
   local vertical=math.abs(dx*cam.up.x+dy*cam.up.y+dz*cam.up.z)
   return horizontal<=depth*cam.tanH+6 and vertical<=depth*cam.tanV+4
 end
-M.cameraSees=cameraSees
+-- Refresh once per synchronous population pass (startup, road, parking or Inspector).
+function M.refreshSafety()
+  driverFocus.collect(players)
+  lod.collectCameras(views)
+  return players.complete and players.count>0 and views.complete and views.count>0
+end
+local function distanceSquared(pos,ref,xyz)
+  local dx,dy=pos.x-ref.x,pos.y-ref.y
+  if not xyz then return dx*dx+dy*dy end
+  local dz=pos.z-ref.z
+  return dx*dx+dy*dy+dz*dz
+end
+-- A single budget is divided among current physical bodies. Shared seats are
+-- already deduplicated by driverFocus; overlapping regions share coverage.
+local roadCursor,parkingCursor=0,0
+local distributionCount=0
+local schedules={}
+local function prepareFocus(r,index)
+  local f=r.focus
+  if not f then f={roadFacing={},travel={}};r.focus=f end
+  local p,v,h=r.pos,r.velocity,r.forward
+  f.x,f.y,f.z=p.x,p.y,p.z
+  f.player,f.regionIndex=r.player,index
+  local length=math.sqrt(h.x*h.x+h.y*h.y)
+  f.roadFacing.x,f.roadFacing.y,f.roadFacing.z=0,1,0
+  if length>0.001 then f.roadFacing.x,f.roadFacing.y=h.x/length,h.y/length end
+  local speed=math.sqrt(v.x*v.x+v.y*v.y)
+  f.speedMps=speed;f.directionBias=math.max(0,math.min(1,(speed-2)/11))
+  f.forward=nil
+  if speed>3 then
+    f.travel.x,f.travel.y,f.travel.z=v.x/speed,v.y/speed,0
+    f.forward=f.travel
+  end
+  return f
+end
+function M.distributionFocus(primary,ordinal,parked)
+  local n=players.count
+  if distributionCount~=n then
+    roadCursor,parkingCursor=0,0;distributionCount=n;schedules={}
+  end
+  if n<=1 then
+    if n==1 and players[1].player~=0 then return prepareFocus(players[1],1) end
+    return primary
+  end
+  local index
+  if ordinal then index=(ordinal-1)%n+1
+  elseif parked then parkingCursor=parkingCursor%n+1;index=parkingCursor
+  else roadCursor=roadCursor%n+1;index=roadCursor end
+  return prepareFocus(players[index],index)
+end
+function M.schedule(focus)
+  local key=focus.player or 0
+  local schedule=schedules[key]
+  if not schedule then
+    schedule={insideFailures=0,forwardFailures=0,nextInside=0,nextForward=0}
+    schedules[key]=schedule
+  end
+  return schedule
+end
+function M.regionCount() return players.count end
+function M.localTarget(focus,target)
+  if players.count<=1 or not focus.regionIndex then return target end
+  local n=players.count
+  return math.floor(target/n)+(focus.regionIndex<=target%n and 1 or 0)
+end
+local coverageTarget,coverageRadius,coverageXYZ
+function M.measureCoverage(cars,target,radius,xyz)
+  coverageTarget,coverageRadius,coverageXYZ=target,radius,xyz
+  for i=1,players.count do
+    players[i].coverage=0
+    if not xyz then prepareFocus(players[i],i) end
+  end
+  local union=0
+  for _,car in ipairs(cars) do
+    if not car.dormant and car.state and car.state.pos then
+      local covered=false
+      for i=1,players.count do
+        local r=players[i]
+        if distanceSquared(car.state.pos,r.pos,xyz)<=radius*radius then
+          r.coverage=r.coverage+1;covered=true
+        end
+      end
+      if covered then union=union+1 end
+    end
+  end
+  return union
+end
+local function regionTarget(i)
+  return math.floor(coverageTarget/players.count)+(i<=coverageTarget%players.count and 1 or 0)
+end
+function M.regionDeficit(focus)
+  if players.count<=1 or not focus.regionIndex then return 0 end
+  return math.max(0,regionTarget(focus.regionIndex)-players[focus.regionIndex].coverage)
+end
+function M.otherRegionDeficit(focus)
+  for i=1,players.count do
+    if i~=focus.regionIndex and players[i].coverage<regionTarget(i) then return true end
+  end
+  return false
+end
+-- Only redistribute surplus, unseen cars. Every region covering the donor
+-- must retain its share; the physical clearance is global, not P1-relative.
+function M.surplusSource(pos,focus,clearance)
+  if players.count<=1 or not focus.regionIndex or not players.complete then return false end
+  if distanceSquared(pos,focus,coverageXYZ)<=coverageRadius^2 then return false end
+  local covered=false
+  for i=1,players.count do
+    local r=players[i]
+    local d=distanceSquared(pos,r.pos,coverageXYZ)
+    if d<=clearance^2 then return false end
+    if d<=coverageRadius^2 then
+      if r.coverage<=regionTarget(i) then return false end
+      covered=true
+    end
+    if not coverageXYZ then
+      local ahead,approach=M.forwardRegion(pos,r.focus)
+      if ahead or approach then return false end
+    end
+  end
+  return covered
+end
+-- Apply the local donor rule to the selected region and retain the full
+-- protection radius around every other player. Nil radius is for invalid parking slots.
+function M.outsidePlayerRadius(pos,focus,radius,xyz,secondaryRadius)
+  if not players.complete or players.count==0 then return false end
+  if radius and distanceSquared(pos,focus,xyz)<=radius*radius then return false end
+  if views.split or players.count>1 then
+    for i=1,players.count do
+      local player=players[i]
+      local limit=radius
+      if player.player~=(focus.player or 0) then limit=secondaryRadius or radius end
+      if limit and distanceSquared(pos,player.pos,xyz)<=limit*limit then return false end
+    end
+  end
+  return true
+end
+local function cameraSeesAny(pos)
+  if not views.complete or views.count==0 then return true end
+  for i=1,views.count do if cameraSees(pos,views[i]) then return true end end
+  return false
+end
+-- Preserve the solo placement policy. In split-screen, a nearby free camera
+-- also protects its own view, even if its driver's body is far away.
+function M.destinationBlocked(pos,focus,minimum,xyz,initialParking)
+  if not players.complete or players.count==0 or not views.complete or views.count==0 then return true end
+  local split=views.split or players.count>1
+  local visibleSq=forwardMinimum()^2
+  local minimumSq=minimum*minimum
+  local near=distanceSquared(pos,focus,xyz)<visibleSq
+  if split then
+    for i=1,players.count do
+      local d=distanceSquared(pos,players[i].pos,xyz)
+      if d<minimumSq then return true,'player_clearance' end
+      if d<visibleSq then near=true end
+    end
+  elseif initialParking then return false end
+  for i=1,views.count do
+    local cam=views[i]
+    if (near or (split and distanceSquared(pos,cam.pos,true)<visibleSq)) and cameraSees(pos,cam) then return true end
+  end
+  return false
+end
 local function permittedDirection(seg,reverse)
   local link=seg.link
   if not seg.oneWay then return true end
@@ -508,7 +669,7 @@ local function updateSetting(field,value)
   elseif field=='forwardPressure' then settings.forwardPressure=math.floor(clamp(value,0,200))
   elseif field=='forwardSpawnWindow' then settings.forwardSpawnWindow=math.floor(clamp(value,100,500))
   else return false end
-  if field=='range' or field=='forwardPressure' or field=='forwardSpawnWindow' then nearX=nil end
+  if field=='range' or field=='forwardPressure' or field=='forwardSpawnWindow' or field=='roadPriority' then roadSearches={};roadSearch=nil end
   return true
 end
 local POPULATION_SETTINGS='population_presets.json'
@@ -575,18 +736,19 @@ function M.reset()
   stats.reserveSwaps=0;stats.reserveSwapFailures=0
   stats.lastEvent='No ambient fleet started'
   stats.playerSpeedKph=0;stats.directionBias=0
-  eligibleGroups={}
-  nearX=nil;nearForwardX=nil;nearForwardY=nil;nearForwardActive=nil;prioritySegments=0
+  roadSearches={};roadSearch=nil
+  roadCursor,parkingCursor,distributionCount=0,0,0;schedules={}
 end
 function M.begin(pool)
-  M.reset();segmentCount=0;graphIdentity=nil;nearX=nil
+  M.reset();segmentCount=0;graphIdentity=nil
   eligibleEdgeCount,splitEdgeCount=0,0
   indexReady=false;indexedKeys={}
-  settings.pool=math.floor(clamp(pool or settings.pool,1,200))
-  settings.activeTarget=math.min(settings.activeTarget,settings.pool)
+  local allocated=math.floor(clamp(pool or settings.pool,1,200))
+  settings.pool=allocated
+  settings.activeTarget=math.min(settings.activeTarget,allocated)
   local ok,err=rebuild()
   if not ok then return false,err end
-  stats.mode='ambient';stats.allocated=settings.pool;stats.target=M.target()
+  stats.mode='ambient';stats.allocated=allocated;stats.target=M.target()
   stats.lastEvent='Road index: '..tostring(segmentCount)..' segments'
   return true
 end
@@ -630,17 +792,24 @@ function M.insideRegion(pos,focus)
   return dx*dx+dy*dy<=settings.range*settings.range
 end
 function M.updateInsideStatus(cars,focus)
-  local inside,outside=0,0
-  for _,car in ipairs(cars) do
-    if not car.dormant and car.state and car.state.pos then
-      if M.insideRegion(car.state.pos,focus) then inside=inside+1
-      else outside=outside+1 end
-    end
-  end
+  local inside,outside,localInside=0,0,0
   local target=math.min(#cars,M.target())
+  if players.count>1 and focus.regionIndex then
+    inside=M.measureCoverage(cars,target,settings.range,false)
+    localInside=players[focus.regionIndex].coverage
+    for _,car in ipairs(cars) do if not car.dormant then outside=outside+1 end end
+    outside=outside-inside
+  else
+    for _,car in ipairs(cars) do
+      if not car.dormant and car.state and car.state.pos then
+        if M.insideRegion(car.state.pos,focus) then inside=inside+1 else outside=outside+1 end
+      end
+    end
+    localInside=inside
+  end
   stats.insideActive=inside;stats.outsideActive=outside
   stats.insideTarget=target;stats.insideShortfall=math.max(0,target-inside)
-  return inside,target,outside
+  return localInside,M.localTarget(focus,target),outside
 end
 function M.setCounts(active,allocated)
   stats.active=active;stats.allocated=allocated
@@ -685,7 +854,7 @@ function M.forwardStatus(cars,focus)
     -- allowed to arrive, not already-present traffic inside the minimum.
     local window=math.max(0,forwardMaximum()-forwardMinimum())
     local capacity=math.max(4,math.floor((window/12)*2*.85))
-    target=math.min(capacity,math.floor(M.target()*math.min(.82,share)*bias+0.5))
+    target=math.min(capacity,math.floor(M.localTarget(focus,M.target())*math.min(.82,share)*bias+0.5))
   end
   local count,approachCount,oncoming,sameDirection=0,0,0,0
   if focus.forward then
@@ -732,7 +901,7 @@ function M.snapshot()
   out.forcedRearRecycles=stats.forcedRearRecycles or 0
   out.forcedRearDormant=stats.forcedRearDormant or 0
   out.rearRecycleCandidates=stats.rearRecycleCandidates or 0
-  out.priorityRoadSegments=prioritySegments
+  out.priorityRoadSegments=roadSearch and roadSearch.prioritySegments or 0
   out.directionBias=stats.directionBias or 0
   out.playerSpeedKph=stats.playerSpeedKph or 0
   out.roadSegments=segmentCount -- spawnable virtual spans
@@ -776,10 +945,16 @@ function M.findSlot(focus,cars,ordinal,halfWidth,initial,native,intent,profile,b
     return nil,err
   end
   local range=settings.range
+  local key=focus.player or 0
+  roadSearch=roadSearches[key]
+  if not roadSearch then
+    roadSearch={nearby={},prioritySegments=0}
+    roadSearches[key]=roadSearch
+  end
   local rebuilt=refreshNear(focus,range)
   refreshPreferences(focus,rebuilt)
   M.setFocus(focus)
-  if #nearby==0 then
+  if #roadSearch.nearby==0 then
     stats.rejectedRoad=stats.rejectedRoad+1;stats.noCandidateRoads=stats.noCandidateRoads+1
     stats.lastSlotFailure='no nearby indexed edges'
     if traceActive then
@@ -788,7 +963,6 @@ function M.findSlot(focus,cars,ordinal,halfWidth,initial,native,intent,profile,b
     end
     return nil,'No nearby road segments'
   end
-  local cam=lod.camera()
   local forwardIntent=intent=='forward' or intent=='forward-visible'
   local rearDonor=intent=='rear-recycle'
   local movingForward=forwardIntent and M.forwardSpawningActive(focus)
@@ -796,9 +970,7 @@ function M.findSlot(focus,cars,ordinal,halfWidth,initial,native,intent,profile,b
   local minimum=initial and 38 or math.min(85,math.max(50,range*.32))
   local maxAttempts=forwardIntent and 22 or 12
   local lowSpeedApproach=(tonumber(focus.speedMps) or 0)<=LOW_SPEED_APPROACH_LIMIT
-  -- Camera-visible new placements have a distance-only exclusion zone around
-  -- the player. The existing forward-minimum slider controls this distance;
-  -- off-camera candidates retain their original shorter-distance rules.
+  -- Forward minimum also controls near-visible placement exclusion.
   local visibleExclusionSq=forwardMinimum()*forwardMinimum()
   if forwardIntent and forwardMinimum()>=range then
     stats.lastSlotFailure='forward minimum must be smaller than population radius'
@@ -944,12 +1116,12 @@ function M.findSlot(focus,cars,ordinal,halfWidth,initial,native,intent,profile,b
         stats.rejectedRange=stats.rejectedRange+1
         if traceActive then spawnTrace.reject('spawn_distance_or_direction') end
       else
-        -- Visibility is no longer a spawn veto beyond the configured forward
-        -- minimum (166 m by default). Keep the old off-camera closer spawning:
-        -- only points INSIDE this radius need the frustum exclusion test.
-        if distance*distance<visibleExclusionSq and cameraSees(anchor,cam) then
-          stats.rejectedVisible=stats.rejectedVisible+1
-          if traceActive then spawnTrace.reject('camera_visible_inside_exclusion') end
+        -- Check secondary body clearance and every displayed camera before route construction.
+        local blocked,why=M.destinationBlocked(anchor,focus,minimum,false)
+        if blocked then
+          if why=='player_clearance' then stats.rejectedRange=stats.rejectedRange+1
+          else stats.rejectedVisible=stats.rejectedVisible+1 end
+          if traceActive then spawnTrace.reject(why or 'camera_visible_inside_exclusion') end
         else
           if slotOccupied(anchor,dir,halfWidth,cars,native) then
             stats.rejectedOccupied=stats.rejectedOccupied+1
@@ -978,9 +1150,14 @@ function M.findSlot(focus,cars,ordinal,halfWidth,initial,native,intent,profile,b
               -- Enforce the same near-visible exclusion at the FINAL pose;
               -- distant in-frustum positions are legal regardless of heading.
               local routeDistSq=valid and sq(pos.x-focus.x,pos.y-focus.y) or 0
-              if valid and routeDistSq<visibleExclusionSq and cameraSees(pos,cam) then
-                valid=false;stats.rejectedVisible=stats.rejectedVisible+1
-                if traceActive then spawnTrace.reject('route_position_visible_inside_exclusion') end
+              if valid then
+                local blocked,why=M.destinationBlocked(pos,focus,minimum,false)
+                if blocked then
+                  valid=false
+                  if why=='player_clearance' then stats.rejectedRouteRange=stats.rejectedRouteRange+1
+                  else stats.rejectedVisible=stats.rejectedVisible+1 end
+                  if traceActive then spawnTrace.reject(why or 'route_position_visible_inside_exclusion') end
+                end
               end
               if valid and slotOccupied(pos,f,halfWidth,cars,native) then
                 valid=false
@@ -1002,7 +1179,7 @@ function M.findSlot(focus,cars,ordinal,halfWidth,initial,native,intent,profile,b
                 -- A profiler observation only; visible distant placements no
                 -- longer need a special fallback or an admission cooldown.
                 local visibleArrival=not initial and routeDistSq>=visibleExclusionSq
-                  and cameraSees(pos,cam)
+                  and cameraSeesAny(pos)
                 return {path=path,pos=pos,forward=f,index=index,isRoad=true,
                   spawnDistance=travel,visibleFarAdmission=visibleArrival}
               end
@@ -1032,26 +1209,39 @@ function M.findSlot(focus,cars,ordinal,halfWidth,initial,native,intent,profile,b
   end
   return nil,'No safe road slot after '..maxAttempts..' attempts'
 end
--- Source protection also covers the submitted pose during worker interpolation.
-function M.sourceOffscreen(car,cam)
-  if not cam or lod.visible(cam,car) then return false end
-  return not (car.renderPose and (car._bodyVisible or car._nativeVisible) and lod.visible(cam,car,nil,nil,car.renderPose))
+-- Preserve the original rear viewport buffer in addition to the OBB test.
+local function rearCameraRim(pos,cam)
+  local dx,dy,dz=pos.x-cam.pos.x,pos.y-cam.pos.y,pos.z-cam.pos.z
+  local depth=dx*cam.forward.x+dy*cam.forward.y+dz*cam.forward.z
+  if depth< -25 then return false end
+  local safeDepth=math.max(0,depth)
+  local side=math.abs(dx*cam.right.x+dy*cam.right.y+dz*cam.right.z)
+  local up=math.abs(dx*cam.up.x+dy*cam.up.y+dz*cam.up.z)
+  return side<=safeDepth*(cam.tanH*1.35+.12)+30 and up<=safeDepth*(cam.tanV*1.35+.12)+24
 end
-function M.isLongRangeRecycleCandidate(car,focus,protectedId,cam)
+function M.sourceOffscreen(car,rear)
+  if not views.complete or views.count==0 then return false end
+  local render=car.renderPose and (car._bodyVisible or car._nativeVisible) and car.renderPose
+  for i=1,views.count do
+    local cam=views[i]
+    if lod.visible(cam,car) or (rear and rearCameraRim(car.state.pos,cam)) then return false end
+    if render and (lod.visible(cam,car,nil,nil,render) or (rear and rearCameraRim(render.pos,cam))) then return false end
+  end
+  return true
+end
+function M.isLongRangeRecycleCandidate(car,focus,protectedId)
   if not car or car.dormant or car.paused or car.manualControlled or car._playerInteracted
     or car._ambientAwaitingPose or car._ambientPhaseQuarantineRequested or car._ambientEmergencyPending
     or car.id==protectedId or not car.state or not car.state.pos
     or not focus then return false end
   local p=car.state.pos
-  local dx,dy,dz=p.x-focus.x,p.y-focus.y,(p.z or 0)-(focus.z or 0)
-  local limit=forcedRecycleRadius()
-  if dx*dx+dy*dy+dz*dz<=limit*limit then return false end
-  return M.sourceOffscreen(car,cam)
+  if not M.outsidePlayerRadius(p,focus,forcedRecycleRadius(),true) then return false end
+  return M.sourceOffscreen(car)
 end
 -- Priority source for refilling the real radius. Use soft recycling outside
 -- the region only when off-camera. Prefer cars past the normal ring; never
 -- steal from the protected forward corridor or an active interaction.
-function M.radiusSourceCandidate(car,focus,cam,protectedId)
+function M.radiusSourceCandidate(car,focus,protectedId)
   if not car or car.dormant or car.paused or car.manualControlled or car._playerInteracted
     or car._ambientAwaitingPose or car._ambientPhaseQuarantineRequested or car._ambientEmergencyPending
     or car._ambientFalling or car._overtakeEscape or car._queueBreaker
@@ -1060,21 +1250,31 @@ function M.radiusSourceCandidate(car,focus,cam,protectedId)
     return false
   end
   local p=car.state.pos
-  if M.insideRegion(p,focus) then return false end
-  if not M.sourceOffscreen(car,cam) then return false end
+  if not M.outsidePlayerRadius(p,focus,settings.range,false,normalRecycleRadius())
+    and not M.surplusSource(p,focus,math.max(100,settings.range*.4)) then return false end
+  if not M.sourceOffscreen(car) then return false end
   local close,approach=M.forwardRegion(p,focus)
   if close or approach then return false end
   return true
 end
 function M.recycleRadii() return settings.range,normalRecycleRadius(),forcedRecycleRadius() end
+function M.densitySourceCandidate(car,focus,protectedId,target)
+  if car.dormant or car.paused or car.manualControlled or car._playerInteracted
+    or car._ambientAwaitingPose or car._ambientEmergencyPending or car.id==protectedId then return false end
+  local p=car.state and car.state.pos
+  if not p or not M.outsidePlayerRadius(p,focus,math.max(90,settings.range*.4),false,normalRecycleRadius()) then return false end
+  if target>0 then
+    local ahead,approaching=M.forwardRegion(p,focus)
+    if ahead or approaching then return false end
+  end
+  return M.sourceOffscreen(car)
+end
 -- Mandatory rear recycling at >30 km/h: any ordinary ambient car beyond
 -- 100m inside the wide rear wedge is eligible, but never pop an object just
 -- outside the viewport. The expanded camera footprint includes an additional
 -- angular and metre buffer, and requires a valid camera to make the decision.
-function M.mandatoryRearCandidate(car,focus,cam,protectedId)
-  if not focus or (tonumber(focus.speedMps) or 0)<=30/3.6 or not focus.forward
-    or not cam or not cam.pos or not cam.forward or not cam.right or not cam.up
-    or not cam.tanH or not cam.tanV then return false end
+function M.mandatoryRearCandidate(car,focus,protectedId)
+  if not focus or (tonumber(focus.speedMps) or 0)<=30/3.6 or not focus.forward then return false end
   if not car or car.dormant or car.paused or car.manualControlled
     or car._playerInteracted or car._ambientAwaitingPose or car._ambientEmergencyPending
     or car._ambientPhaseQuarantineRequested or car._ambientFalling
@@ -1083,29 +1283,18 @@ function M.mandatoryRearCandidate(car,focus,cam,protectedId)
   local p=car.state.pos
   local dx,dy=p.x-focus.x,p.y-focus.y
   local distSq=dx*dx+dy*dy
-  if distSq<=100*100 then return false end
+  if not M.outsidePlayerRadius(p,focus,100,false,normalRecycleRadius()) then return false end
   local along=dx*focus.forward.x+dy*focus.forward.y
   -- Broad rear wedge (~104 degrees) rather than only a narrow line behind.
   if along>=-math.sqrt(distSq)*.12 then return false end
-  local cx,cy,cz=p.x-cam.pos.x,p.y-cam.pos.y,(p.z or 0)-cam.pos.z
-  local depth=cx*cam.forward.x+cy*cam.forward.y+cz*cam.forward.z
-  -- An object at the rim or just behind the view must remain protected.
-  if depth>=-25 then
-    local safeDepth=math.max(0,depth)
-    local side=math.abs(cx*cam.right.x+cy*cam.right.y+cz*cam.right.z)
-    local up=math.abs(cx*cam.up.x+cy*cam.up.y+cz*cam.up.z)
-    if side<=safeDepth*(cam.tanH*1.35+.12)+30 and
-      up<=safeDepth*(cam.tanV*1.35+.12)+24 then return false end
-  end
-  return M.sourceOffscreen(car,cam)
+  return M.sourceOffscreen(car,true)
 end
-function M.recyclable(car,focus,cam,protectedId,force,forwardSupply)
+function M.recyclable(car,focus,protectedId,force,forwardSupply)
   if not car or car.disabled or car.dormant or car.manualControlled or car._playerInteracted
     or car._ambientAwaitingPose or car._ambientEmergencyPending or car.id==protectedId or
     car._overtakeEscape or car._queueBreaker then return false end
   local p=car.state and car.state.pos
   if not p then return false end
-  local dist=sq(p.x-focus.x,p.y-focus.y)
   -- Protect traffic already ahead, including cars approaching the forward
   -- corridor, from recycling into itself. Applies to routine retirement too.
   if settings.forwardPressure>0 and settings.density>0 then
@@ -1113,14 +1302,16 @@ function M.recyclable(car,focus,cam,protectedId,force,forwardSupply)
     if close or approach then return false end
   end
   local threshold=force and 100 or forwardSupply and 110 or normalRecycleRadius()
-  if dist<threshold*threshold then return false end
-  -- Protect any camera-visible object regardless of its distance.
-  if not M.sourceOffscreen(car,cam) then return false end
+  if not M.outsidePlayerRadius(p,focus,threshold,false,normalRecycleRadius()) then return false end
+  if not M.sourceOffscreen(car) then return false end
   return true
 end
 
 function M._installStartupTiming(C)
   C.wrap(M,'begin','traffic.populationManager.begin',false)
+  for _,key in ipairs({'refreshSafety','distributionFocus','destinationBlocked','forwardSpawningActive','setCounts'}) do
+    C.wrap(M,key,'traffic.populationManager.'..key,false)
+  end
   C.wrap(M,'findSlot','traffic.populationManager.findSlot',false)
   C.wrap(M,'setFocus','traffic.populationManager.setFocus',false)
   C.wrap(M,'forwardStatus','traffic.populationManager.forwardStatus',false)

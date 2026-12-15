@@ -191,7 +191,7 @@ local scopes={
   ambient={saFleet=true,ambientAudio=true,profiler=true},
   distances={effectivePlayerSource=true,saFleet=true,spotlights=true,ambientAudio=true,radiusDebug=true},
   vehicles={geLuaVehicles=true,geLuaSelectedId=true,nativeAudio=true},
-  catalog={saFleet=true,catalogManualCounts=true}, profiler={saFleet=true,profiler=true}, radius={radiusDebug=true},
+  profiler={saFleet=true,profiler=true}, radius={radiusDebug=true},
 }
 local snapshots={}
 local snapshotClock,snapshotFrame=0,0
@@ -429,13 +429,12 @@ function M.onUpdate(dtReal)
       end
 
       if im.BeginTabItem("Vehicle List") then
-        s,tf,b=snapshotForUI(scopes.catalog)
-        trafficCatalogTab.render(tf,s,trafficCount[0])
+        trafficCatalogTab.render(snapshotClock)
         im.EndTabItem()
       end
 
       if im.BeginTabItem("AI Inspector") then
-        trafficInspectorTab.render()
+        trafficInspectorTab.render(snapshotClock,snapshotFrame)
         im.EndTabItem()
       end
 
@@ -467,24 +466,33 @@ function M.onUpdate(dtReal)
   end
 end
 
-local MOD_BUTTON='sandreasng.settings'
-function M.getVueTrafficState(revision)
-  local state=grabFleet.getAmbientMenuState()
+local function trafficMenuState(liveOnly,counts)
+  local state=grabFleet.getAmbientMenuState(liveOnly,counts)
   state.startupStatus,state.startupError,state.pendingStart=envTraffic.saTrafficGetStartupState(state.running)
+  return state
+end
+function M.getVueTrafficState(revision)
+  local state=trafficMenuState(false,true)
   state.catalogRevision=trafficCatalog.selectionRevision()
   if revision~=state.catalogRevision then
     state.packs=envTraffic.getVehiclePacks()
     state.helicopters=vehicleSelector.getPursuitPreviews()
   end
   state.pursuit=envTraffic.getPursuitState()
-  if envTraffic.pmCollision.active then state.blocked='PM collision isolation is active'
+  if envTraffic.pmCollision.active then state.blocked='PM collision recovery is active'
   elseif missionVehicle.active() then state.blocked='Traffic is managed by the mission' end
+  return state
+end
+function M.getVueTrafficLive(traffic,counts,pursuit)
+  local state={}
+  if traffic then state.traffic=trafficMenuState(true,counts) end
+  if pursuit then state.pursuit=envTraffic.getPursuitState(true) end
   return state
 end
 
 -- All Vue mutations use the same owners as the ImGui controls.
 local vueFields={pool=true,activeTarget=true,parkedBudget=true,range=true}
-function M.vueTrafficAction(action,key,value,revision)
+function M.vueTrafficAction(action,key,value)
   local ok,reason
   if action=='manager' then
     vehicleSelector.toggle('Spawn Vehicles')
@@ -497,27 +505,26 @@ function M.vueTrafficAction(action,key,value,revision)
   elseif action=='pursuitRespawn' then ok,reason=envTraffic.setPursuitRespawn(value)
   elseif action=='pursuitRespawnDelay' then ok,reason=envTraffic.setPursuitRespawnDelay(value)
   elseif envTraffic.pmCollision.active or missionVehicle.active() then
-    ok,reason=false,'Controls are unavailable during missions or PM isolation'
+    ok,reason=false,'Controls are unavailable during missions or PM collision recovery'
   elseif action=='pursuitDeploy' then ok,reason=envTraffic.deployPursuit(key,value)
   elseif action=='pursuitMode' then ok,reason=envTraffic.setPursuitMode(value)
   elseif action=='pursuitDelete' then ok,reason=envTraffic.deletePursuit()
   elseif action=='setting' and vueFields[key] then
     ok,reason=envTraffic.saTrafficSetAmbientSetting(key,value)
   elseif action=='pack' then
-    if grabFleet.getAmbientMenuState().running then ok,reason=false,'Stop traffic before changing the mix'
+    if grabFleet.getAmbientMenuAdmission() then ok,reason=false,'Stop traffic before changing the mix'
     else ok,reason=envTraffic.setVehiclePackEnabled(key,value) end
   elseif action=='start' then
-    local state=grabFleet.getAmbientMenuState()
-    ok,reason=envTraffic.saTrafficQueueAmbient(state.pool)
+    local _,pool=grabFleet.getAmbientMenuAdmission()
+    ok,reason=envTraffic.saTrafficQueueAmbient(pool)
   elseif action=='delete' then
     envTraffic.saTrafficDelete()
     ok=true
   else ok,reason=false,'Unknown traffic action' end
-  return {ok=ok==true,message=not ok and (reason or 'Traffic action failed') or nil,state=M.getVueTrafficState(revision)}
+  return {ok=ok==true,message=not ok and (reason or 'Traffic action failed') or nil}
 end
 
 function M.onExtensionUnloaded()
-  if extensions.ui_pause_actions then extensions.ui_pause_actions.unregisterModButton(MOD_BUTTON) end
   vehicleGrabber.uninstall()
   cosmeticsGizmo.disable()
   vehicleSelector.cleanup()
@@ -528,10 +535,6 @@ function M.onExtensionLoaded()
   clearSnapshots()
   visible[0]=false
   extensions.load('ui_pause_actions')
-  extensions.ui_pause_actions.registerModButton({
-    id=MOD_BUTTON,tabId='mods',label='SAndreasNG',icon='carTop',
-    componentName='/ui/ui-vue/mods/sandreasng/SAndreasNGSettings.vue'
-  })
 end
 function M.toggle() visible[0]=not visible[0]; clearSnapshots() end
 function M.show() visible[0]=true; clearSnapshots() end

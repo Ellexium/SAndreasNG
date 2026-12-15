@@ -83,17 +83,12 @@ local movingCars={}
 local activeCars={}
 local parkedCars={}
 local parkedAccumulator=0
-local parkedCursor=0
-local EMPTY_NATIVE_SIGNALS={} -- stable read-only argument to signalCompliance
+
 local populationMode=false
 local populationAccumulator=0
 local populationProtectedCarId=nil
 local populationForceRecycle=false
 local populationClock=0
-local populationForwardFailures=0
-local populationNextForwardAttempt=0
-local populationNextInsideAttempt=0
-local populationInsideFailures=0
 -- Low-frequency admission scheduling, not per-vehicle or physics work.
 local populationMovementBias=0
 local populationWorkCycle=0
@@ -189,14 +184,14 @@ function M.onVluaDamageContacts(carrierId,rows,soundRows)
           (car._populationEpoch or 0)==epoch and
           vluaBridge.ownsDamageJob(carrierId,id) then
         local source=tonumber(row[10]) or 0
-        if source~=0 and source~=1 and source~=2 then
+        if source~=0 and source~=1 and source~=2 and source~=3 then
           damageContactsRejected=damageContactsRejected+1
         elseif source==2 and not (car._playerInteracted and
             (car._playerInteractedUntil or 0)>backendClock) then
           damageContactsRejected=damageContactsRejected+1
         else
-        if source==1 then
-          directDamageContacts=directDamageContacts+1
+        if source==1 or source==3 then
+          if source==1 then directDamageContacts=directDamageContacts+1 end
           car._playerInteracted=true
           if not car._playerInteractedPermanent then
             car._playerInteractedUntil=backendClock+5
@@ -207,11 +202,13 @@ function M.onVluaDamageContacts(carrierId,rows,soundRows)
         elseif source==0 then
           ambientPairDamageContacts=ambientPairDamageContacts+1
         end
-        local batch=grouped[id]
-        if not batch then batch={car=car,rows={}};grouped[id]=batch end
-        batch.rows[#batch.rows+1]={row[3],row[4],row[5],row[6],row[7],row[8],row[9],nil,nil,
-          source==1 and 1 or source==0 and 3 or 0}
-        damageContactsReceived=damageContactsReceived+1
+        if source~=3 then
+          local batch=grouped[id]
+          if not batch then batch={car=car,rows={}};grouped[id]=batch end
+          batch.rows[#batch.rows+1]={row[3],row[4],row[5],row[6],row[7],row[8],row[9],nil,nil,
+            source==1 and 1 or source==0 and 3 or 0}
+          damageContactsReceived=damageContactsReceived+1
+        end
         end
       else
         damageContactsRejected=damageContactsRejected+1
@@ -441,12 +438,10 @@ local function makeCar(id,path,isRoad,spawnDistance,assets,opts)
     local legal,reason=roadPolicy.validatePath(def.roadClass,path,data and data.nodes,nil)
     if not legal then error('Vehicle '..def.model..' refused prohibited spawn route: '..tostring(reason)) end
   end
-  -- Catalog manual cars are not road agents. Their local dummy path supplies
-  -- a valid initial physics/worker shape without querying the nav graph.
-  if not opts.catalogManual and not opts.parked then path=ai.selectLanePath(path,id,def.halfWidth) end
+  if not opts.spawnPos then path=ai.selectLanePath(path,id,def.halfWidth) end
   if isRoad then ai.markJunctions(path) end
   local pos,f,pathIndex
-  if opts.catalogManual or opts.parked then
+  if opts.spawnPos then
     pos=V.new(opts.spawnPos.x,opts.spawnPos.y,opts.spawnPos.z)
     f=V.new(opts.spawnForward.x,opts.spawnForward.y,0)
     pathIndex=2
@@ -474,7 +469,7 @@ local function makeCar(id,path,isRoad,spawnDistance,assets,opts)
     bodyVisualZOffset=def.originDrop,assets=assets,selectedExtras=selected.extraSelection,
     contacts={},controls={drive=0,brake=0,steer=0,handbrake=false},wheelSpin={0,0,0,0},wheelTreadSpeeds={0,0,0,0},renderPose=nil,
     _ambientPlateCache=opts.ambientPlateCache,
-    _catalogManual=opts.catalogManual==true, manualControlled=opts.catalogManual==true,
+    manualControlled=false,
   }
   car.isTank=def.tankRoadwheels or (def.ide and
     (def.ide.animations=='tank' or def.ide.vehicle_type=='tank')) or false
@@ -517,6 +512,7 @@ end
 
 
 function M.destroy(preserveCollisionCarrier)
+  local wasAmbient=populationMode
   missionStash=nil
   damageContactsReceived=0;damageContactsRejected=0
   directDamageContacts=0;ambientPairDamageContacts=0;worldDamageContacts=0
@@ -525,16 +521,16 @@ function M.destroy(preserveCollisionCarrier)
   routeSchedule.cursor=0
   populationProtectedCarId=nil
   populationForceRecycle=false
-  populationClock=0;populationForwardFailures=0;populationNextForwardAttempt=0
-  populationNextInsideAttempt=0;populationInsideFailures=0
+  populationClock=0
   populationMovementBias=0;populationWorkCycle=0;reserveSelectionCursor=0;reserveRetryAfter=0
   population.reset()
-  movingCars={};parkedCars={};parkedAccumulator=0;parkedCursor=0
+  movingCars={};parkedCars={};parkedAccumulator=0
   for i=#activeCars,1,-1 do activeCars[i]=nil end
   manualCarId=nil
   nextCarId=1
   clearManualInputs()
   signalCompliance.reset()
+  intelligenceEligibleCars=0
   spotlights.clearFleet()
   handoffTimeline.reset()
   if preserveCollisionCarrier then
@@ -555,6 +551,7 @@ function M.destroy(preserveCollisionCarrier)
   fleetVisuals.reset()
   backendMode="vlua"
   backendClock=0
+  if wasAmbient then guihooks.trigger('EnvTrafficTrafficChanged') end
 end
 
 -- Evaluate convoy route geometry BEFORE creating any PMs or VLUA jobs.
@@ -665,7 +662,7 @@ function M.spawnVlua(count)
     fleetVisuals.queueFleetWarmup(cars)
     -- The render loop publishes the first camera-validated pose. Do not reveal
     -- an initial out-of-frustum model at the origin or flash its wheel PMs.
-    vluaBridge.start(cars,nil,false,true)
+    vluaBridge.start(cars,nil,false)
   end)
   if not ok then
     lastError=tostring(err)
@@ -680,7 +677,14 @@ end
 
 -- V164 ambient population: fleet objects, PMs and worker assignments remain
 -- persistent for this run. Every active car has an independent road route.
-function M.spawnAmbient(pool)
+local function startFleetWorker()
+  fleetVisuals.prepareReveal()
+  local warming=fleetVisuals.queueFleetWarmup(cars)
+  if ambientStartup.active then ambientStartup.expect(cars,fleetVisuals.getVisualExperimentMode(),warming) end
+  vluaBridge.start(cars,nil,false)
+end
+
+function M.spawnAmbient(pool, onlyPath, startDisabled)
   pool=clamp(math.floor(tonumber(pool) or population.getSettings().pool),1,MAX_CARS)
   M.destroy()
   reserveSelectionCursor=0;reserveRetryAfter=0
@@ -688,11 +692,13 @@ function M.spawnAmbient(pool)
   local started,reason=population.begin(pool)
   if not started then lastError=reason;return false,reason end
   local ok,err=pcall(function()
-    local usable,aerr=vehicleResources.buildSelectedPool(fleetVisuals.getVisualExperimentMode()=="hybrid")
+    local usable,aerr=vehicleResources.buildSelectedPool(fleetVisuals.getVisualExperimentMode()=="hybrid",onlyPath)
     if not usable then error(aerr) end
     -- Production cars are initialized exclusively from their catalog descriptor.
     -- An optional explicit test handling override is not a fleet-wide seed.
-    local p=playerPopulationFocus()
+    local primary=playerPopulationFocus()
+    local p=primary
+    if not population.refreshSafety() then error('Player or camera references unavailable for ambient placement') end
     population.setFocus(p)
     local reserves={}
     local graphData=map and map.getMap and map.getMap()
@@ -703,7 +709,9 @@ function M.spawnAmbient(pool)
     end
     local desired=population.target()
     local initialPressure=population.forwardPressure()/100
+    ambientStartup.call("fleet.initialRoadAllocation",function()
     for i=1,pool do
+      p=population.distributionFocus(primary,i)
       local selected=vehicleResources.pickVehicle()
       if not selected then error('No eligible vehicle definition for traffic pool') end
       local def=selected.def
@@ -729,8 +737,9 @@ function M.spawnAmbient(pool)
         end
         if not reserve then
           -- Bounded independent search for a legal dormant slot for this model.
-          for attempt=1,(#reserves==0 and 5 or 1) do
-            local candidate=population.findSlot(p,cars,i,def.halfWidth,true,nil,nil,def.roadClass)
+          for attempt=1,(#reserves==0 and math.max(5,population.regionCount()) or 1) do
+            local reserveFocus=population.distributionFocus(primary,i+attempt-1)
+            local candidate=population.findSlot(reserveFocus,cars,i,def.halfWidth,true,nil,nil,def.roadClass)
             if candidate and compatibleRoute(candidate,def) then
               reserve={slot=candidate,selected=selected}
               reserves[#reserves+1]=reserve
@@ -757,6 +766,7 @@ function M.spawnAmbient(pool)
       end
       local car=makeCar(i,route.path,true,route.spawnDistance,nil,{selectedVehicle=selected,ambientPlateCache=true})
       car._populationEpoch=0
+      if startDisabled then car._manualDisabled=true;car.disabled=true end
       car.dormant=slot==nil
       if slot then population.note('initialPlaced',i) end
       spawnTrace.initialOutcome(slot~=nil,i>desired)
@@ -770,11 +780,14 @@ function M.spawnAmbient(pool)
       cars[#cars+1]=car
       movingCars[#movingCars+1]=car
     end
+    end)
     nextCarId=pool+1
+    ambientStartup.call("fleet.initialParkingAllocation",function()
     if population.parkedBudget()>0 and parking.refresh() and parking.hasModels() then
-      local nearby=parking.nearby(p)
       local occupied={}
       for i=1,population.parkedBudget() do
+        p=population.distributionFocus(primary,i,true)
+        local nearby=parking.nearby(p)
         local template=parking.pickTemplate()
         local def=template.def
         local slot
@@ -782,7 +795,9 @@ function M.spawnAmbient(pool)
           if not occupied[candidate] and parking.fits(candidate,def) then
             local dx,dy,dz=candidate.pos.x-p.x,candidate.pos.y-p.y,candidate.pos.z-p.z
             local dist=dx*dx+dy*dy+dz*dz
-            if dist>25 and dist<=parking.placementRadiusSq and parking.isClear(candidate,cars) then slot=candidate;break end
+            if dist>25 and dist<=parking.placementRadiusSq
+              and not population.destinationBlocked(candidate.pos,p,5,true,true)
+              and parking.isClear(candidate,cars) then slot=candidate;break end
           end
         end
         local selected,why=vehicleResources.selectCatalogVehicle(def.path,fleetVisuals.getVisualExperimentMode()=='hybrid')
@@ -801,19 +816,15 @@ function M.spawnAmbient(pool)
         nextCarId=nextCarId+1
       end
     end
+    end)
     routeIsRoad=true;routeError=nil
     enabled=true;populationMode=true
     accumulator=0;totalTicks=0;droppedTicks=0
     local placed=0
     for _,c in ipairs(movingCars) do if not c.dormant then placed=placed+1 end end
     population.setCounts(placed,#movingCars)
-    population.forwardStatus(movingCars,p)
-    fleetVisuals.prepareReveal()
-    -- First camera-visible render warms every fleet PM at once for one frame.
-    -- No underground staging, simulation teleport or recurring PM work.
-    local warming=fleetVisuals.queueFleetWarmup(cars)
-    if ambientStartup.active then ambientStartup.expect(cars,fleetVisuals.getVisualExperimentMode(),warming) end
-    vluaBridge.start(cars,nil,false,true)
+    population.forwardStatus(movingCars,population.distributionFocus(primary,1))
+    startFleetWorker()
   end)
   if not ok then
     local message=tostring(err)
@@ -825,11 +836,67 @@ function M.spawnAmbient(pool)
   return true
 end
 
+-- A catalogue placement is a persistent world object, not a road-population reservation.
+local function cataloguePlacement(def,ignore)
+  local p,f=playerBasis()
+  if commands.isFreeCamera() then
+    local cam=presentationLod.camera()
+    if cam then
+      p=cam.pos
+      local horizontal=V.norm(V.new(cam.forward.x,cam.forward.y,0))
+      if V.lenSq(horizontal)>0.5 then f=horizontal end
+    end
+  end
+  local radius=math.sqrt(math.max(def.frontExtent,def.rearExtent)^2+def.halfWidth^2)
+  local gap=2*radius+2
+  for i=0,11 do
+    local distance=math.max(8,radius+5)+i*gap
+    local pos=V.new(p.x+f.x*distance,p.y+f.y*distance,p.z)
+    local clear=true
+    for _,other in ipairs(cars) do
+      if other~=ignore and not other.dormant then
+        local q=other.state.pos
+        local dx,dy=pos.x-q.x,pos.y-q.y
+        local separation=radius+math.sqrt(math.max(other.frontExtent,other.rearExtent)^2+other.halfWidth^2)+1
+        if dx*dx+dy*dy<separation*separation then clear=false;break end
+      end
+    end
+    if clear then return pos,f end
+  end
+  return nil,'No clear traffic placement ahead'
+end
+
+function M.addCatalogueVehicle(path)
+  if #cars-#parkedCars>=MAX_CARS then return false,'Fleet vehicle cap reached' end
+  local car
+  local ok,err=pcall(function()
+    local selected,why=vehicleResources.selectCatalogVehicle(path,fleetVisuals.getVisualExperimentMode()=='hybrid')
+    if not selected then error(why) end
+    local pos,f=cataloguePlacement(selected.def)
+    if not pos then error(f) end
+    car=makeCar(nextCarId,{},false,0,nil,{selectedVehicle=selected,ambientPlateCache=true,
+      spawnPos=pos,spawnForward=f})
+  end)
+  if not ok then return false,tostring(err) end
+  car.catalogueOwned=true
+  car._populationEpoch=0
+  car._manualDisabled=true;car.disabled=true
+  car.externalLastSeen=backendClock
+  if #cars==0 then routeIsRoad=false;routeError=nil;lastError=nil end
+  cars[#cars+1]=car
+  nextCarId=nextCarId+1
+  enabled=true;populationMode=true
+  startFleetWorker()
+  return true,car.id
+end
+
 function M.setAmbientSetting(field,value)
-  if (field=='pool' or field=='parkedBudget') and populationMode then
+  if (field=='pool' or field=='parkedBudget') and population.controls() then
     return false,'Reserve capacity is set when starting ambient traffic; the active target changes live.'
   end
-  return population.setSettings(field,value)
+  local ok,why=population.setSettings(field,value)
+  guihooks.trigger('EnvTrafficTrafficChanged')
+  return ok,why
 end
 local function parkedCounts(skipRefresh)
   if not skipRefresh then parking.refresh() end
@@ -841,7 +908,7 @@ local function parkedCounts(skipRefresh)
       if c.parkedStatus==32 then disturbed=disturbed+1 end
     end
   end
-  if populationMode and target>0 and #parkedCars==0 and not status then
+  if population.controls() and target>0 and #parkedCars==0 and not status then
     status='No parked pool allocated for this session; restart traffic to reserve vehicles.'
   end
   return target,visible,disturbed,status,#parkedCars
@@ -856,15 +923,28 @@ function M.getAmbientControls()
   local running,pool,target,range,allocated=population.controls()
   return running,pool,target,range,allocated,parkedCounts()
 end
--- Read-only menu snapshot: do not initialize parking sites from UI polling.
-function M.getAmbientMenuState()
+-- Menu-only projection. Live reads omit static settings and avoid parking work
+-- when only the startup badge is visible.
+function M.getAmbientMenuState(liveOnly,counts)
   local running,pool,target,range,allocated,active,reserved=population.controls()
-  local parkedTarget,parkedActive,parkedDisturbed,status,parkedPool=parkedCounts(true)
-  if missionStash then active,reserved=0,allocated end
-  return {running=running,pool=running and allocated or pool,activeTarget=target,range=range,
-    parkedBudget=parkedTarget,active=active,reserved=reserved,allocated=allocated,
-    parkedActive=parkedActive,parkedDisturbed=parkedDisturbed,parkedPool=parkedPool,
-    parkedStatus=running and status or nil,settingsError=population.getSettingsError(),stashed=missionStash~=nil}
+  local out={running=running,allocated=allocated,pool=running and allocated or pool,stashed=missionStash~=nil}
+  if not liveOnly or counts then
+    local parkedTarget,parkedActive,parkedDisturbed,status,parkedPool=parkedCounts(true)
+    if missionStash then active,reserved=0,allocated end
+    out.active,out.reserved=active,reserved
+    out.parkedActive,out.parkedDisturbed,out.parkedPool=parkedActive,parkedDisturbed,parkedPool
+    out.parkedStatus=running and status or nil
+    if not liveOnly then out.parkedBudget=parkedTarget end
+  end
+  if not liveOnly then
+    out.activeTarget,out.range=target,range
+    out.settingsError=population.getSettingsError()
+  end
+  return out
+end
+function M.getAmbientMenuAdmission()
+  local running,pool,_,_,allocated=population.controls()
+  return running,running and allocated or pool
 end
 -- Live global behavioral-clock scalar (100% restores exact SR15 thresholds).
 function M.setSimulationSpeed(value) return vluaBridge.setSimulationSpeed(value) end
@@ -906,7 +986,7 @@ local function installAmbientSlot(car,slot,reason)
   car.state=new
   local cruise=car.ai and car.ai.cruiseMps or cruiseForCar(car.id)
   car.ai=ai.newAgent(slot.path,math.max(2,slot.index),{
-    cruiseMps=cruise,routeIsRoad=not car.parkedStatus})
+    cruiseMps=cruise,routeIsRoad=#slot.path>=2 and not car.parkedStatus})
   car._roadPolicyRetryAt=nil;car._roadPolicyFailures=nil
   routeRecovery.reset(car)
   car.paused=false;car._pauseAnchor=nil;car.dormant=false
@@ -917,7 +997,7 @@ local function installAmbientSlot(car,slot,reason)
   car.kind='traffic'
   vehicleHealth.init(car)
   for id in pairs(car._hybridDamage or {}) do fleetVisuals.setHybridDamage(car,id,false) end
-  car.disabled=false;car._manualDisabled=false;car.waterDisabled=false
+  car._manualDisabled=car.catalogueOwned==true;car.disabled=car._manualDisabled;car.waterDisabled=false
   car._playerInteracted=false;car._playerInteractedUntil=nil
   car._playerInteractedPermanent=false;car._waterPacketAt=nil
   car._rollRecoveryLocked=false
@@ -1035,7 +1115,7 @@ end
 local function updateAmbientPopulation(dt,budget)
   local allCars=cars
   local cars=movingCars
-  if not populationMode then return end
+  if not populationMode or #cars==0 then return end
   populationClock=populationClock+dt
   populationAccumulator=populationAccumulator+dt
   local emergency=nil
@@ -1080,6 +1160,9 @@ local function updateAmbientPopulation(dt,budget)
   if populationAccumulator<interval then return end
   populationAccumulator=populationAccumulator%interval
   local center=playerPopulationFocus()
+  if not population.refreshSafety() then return end
+  center=population.distributionFocus(center)
+  local schedule=population.schedule(center)
   populationMovementBias=0
   populationWorkCycle=(populationWorkCycle+1)%3
   population.setFocus(center)
@@ -1090,18 +1173,17 @@ local function updateAmbientPopulation(dt,budget)
     population.setCounts(activeCount,#cars)
     population.updateInsideStatus(cars,center)
     local state=population.snapshot()
-    state.nextInsideDelay=math.max(0,populationNextInsideAttempt-populationClock)
-    state.nextForwardDelay=math.max(0,populationNextForwardAttempt-populationClock)
+    state.nextInsideDelay=math.max(0,schedule.nextInside-populationClock)
+    state.nextForwardDelay=math.max(0,schedule.nextForward-populationClock)
     spawnTrace.sample(cars,populationClock,state)
   end
-  local cam=presentationLod.camera()
   -- Priority compulsory rear sweep. One off-frustum donor per management
   -- cycle, regardless of current population target or forward deficit.
   -- If no safe road destination exists, release the donor to the dormant pool
   -- so it no longer occupies active capacity behind the player.
   local rear,rearDistSq,rearCount=nil,-1,0
   for _,c in ipairs(cars) do
-    if population.mandatoryRearCandidate(c,center,cam,populationProtectedCarId) then
+    if population.mandatoryRearCandidate(c,center,populationProtectedCarId) then
       rearCount=rearCount+1
       local p=c.state.pos
       local dx,dy=p.x-center.x,p.y-center.y
@@ -1140,7 +1222,7 @@ local function updateAmbientPopulation(dt,budget)
   -- A visible/nearby car waits for a legal path; never blindly accelerates.
   for _,stalled in ipairs(cars) do
     if routeRecovery.ready(stalled)
-        and population.recyclable(stalled,center,cam,populationProtectedCarId,false,true)
+        and population.recyclable(stalled,center,populationProtectedCarId,false,true)
         and (not stalled._ambientNextRecycleAt or populationClock>=stalled._ambientNextRecycleAt) then
       spawnTrace.decision('route_recovery_priority')
       if rotateAmbientReserve(stalled,center,nil,'route',budget) then return end
@@ -1159,13 +1241,10 @@ local function updateAmbientPopulation(dt,budget)
   for _,car in ipairs(cars) do if not car.dormant then count=count+1 end end
   population.setCounts(count,#cars)
   local insideNow,insideTarget=population.updateInsideStatus(cars,center)
-  -- Recycle remote vehicles using normal population bounds.
-  -- No frustum veto here: distant cars occupying the pool are wasted capacity.
-  -- Never teleport a manual/player-hit or GELua-owned car. Search at most one
-  -- far car's destination per management cycle and keep its PM/worker ID.
+  -- Long-range donors must be outside every player radius and offscreen to every view.
   local remote,remoteDistSq,remoteCount=nil,-1,0
   for _,c in ipairs(cars) do
-    if population.isLongRangeRecycleCandidate(c,center,populationProtectedCarId,cam) then
+    if population.isLongRangeRecycleCandidate(c,center,populationProtectedCarId) then
       remoteCount=remoteCount+1
         local p=c.state.pos
         local dx,dy,dz=p.x-center.x,p.y-center.y,(p.z or 0)-(center.z or 0)
@@ -1206,7 +1285,8 @@ local function updateAmbientPopulation(dt,budget)
   end
   local target=math.min(#cars,population.target())
   local forwardCount,forwardTarget=population.forwardStatus(cars,center)
-  local forwardNeeded=forwardCount<forwardTarget
+  local otherDeficit=population.regionCount()>1 and population.otherRegionDeficit(center)
+  local forwardNeeded=forwardCount<forwardTarget and not (insideNow>=insideTarget and otherDeficit and count<target)
   if forwardNeeded then populationMovementBias=center.directionBias end
   if not forwardNeeded then population.forwardSourceStats(0,0) end
   -- Density reductions retire off-camera cars but never forcibly delete a
@@ -1214,15 +1294,7 @@ local function updateAmbientPopulation(dt,budget)
   if count>target then
     spawnTrace.decision('density_target_exceeded')
     for _,car in ipairs(cars) do
-      local p=car.state and car.state.pos
-      local far=p and ((p.x-center.x)^2+(p.y-center.y)^2)>math.max(90,population.range()*.4)^2
-      local ahead,approaching=false,false
-      if target>0 then ahead,approaching=population.forwardRegion(p,center) end
-      if far and not ahead and not approaching and not car.dormant and not car.manualControlled
-        and not car._playerInteracted and not car._ambientAwaitingPose
-        and not car._ambientEmergencyPending
-        and car.id~=populationProtectedCarId
-        and population.sourceOffscreen(car,cam) then
+      if population.densitySourceCandidate(car,center,populationProtectedCarId,target) then
         if retireAmbient(car,'density_retirement') then population.setCounts(count-1,#cars) end
         return
       end
@@ -1243,8 +1315,8 @@ local function updateAmbientPopulation(dt,budget)
   local forwardTurn=forwardNeeded and population.forwardSpawningActive(center)
     and (severelyDepleted and populationWorkCycle==2 or
       not severelyDepleted and populationWorkCycle~=0)
-    and populationClock>=populationNextForwardAttempt
-  if insideDeficit>0 and populationClock>=populationNextInsideAttempt and not forwardTurn then
+    and populationClock>=schedule.nextForward
+  if insideDeficit>0 and populationClock>=schedule.nextInside and not forwardTurn then
     spawnTrace.decision('inside_refill_pass')
     -- At most two bounded route searches on severely depleted maps. Stop
     -- immediately on a failed slot and back off so roadless regions don't hitch.
@@ -1256,13 +1328,13 @@ local function updateAmbientPopulation(dt,budget)
       local chosen=nil
       -- If there's spare active capacity, activate a reserve first. Otherwise
       -- move an off-camera donor from outside the desired distribution region.
-      if count<insideTarget then chosen=nextDormantReserve() end
+      if count<target then chosen=nextDormantReserve() end
       if not chosen then
         local best=-math.huge
         local _,normalRing=population.recycleRadii()
         for _,c in ipairs(cars) do
           if (not c._ambientNextRecycleAt or populationClock>=c._ambientNextRecycleAt)
-            and population.radiusSourceCandidate(c,center,cam,populationProtectedCarId) then
+            and population.radiusSourceCandidate(c,center,populationProtectedCarId) then
             local p=c.state.pos
             local dx,dy=p.x-center.x,p.y-center.y
             local dist=math.sqrt(dx*dx+dy*dy)
@@ -1279,7 +1351,7 @@ local function updateAmbientPopulation(dt,budget)
       -- ordinary radius-refill searches into a tiny visible forward band.
       -- The separate forward-demand pass continues independently.
       local useForward=not severelyDepleted and forwardNeeded and population.forwardSpawningActive(center)
-        and populationInsideFailures%3~=2
+        and schedule.insideFailures%3~=2
       attemptedSearch=true
       local wasDormant=chosen.dormant
       -- An off-camera donor may retire in favor of a different reserve model.
@@ -1301,7 +1373,7 @@ local function updateAmbientPopulation(dt,budget)
         population.note('radiusRefill',chosen.id)
         if useForward then population.note('forwardMove',chosen.id) end
         changed=changed+1
-        populationInsideFailures=0
+        schedule.insideFailures=0
         population.setCounts(count,#cars)
         insideNow,insideTarget=population.updateInsideStatus(cars,center)
         if insideNow>=insideTarget then break end
@@ -1309,15 +1381,15 @@ local function updateAmbientPopulation(dt,budget)
         spawnTrace.decision('inside_refill_slot_or_worker_failed')
         spawnTrace.failedDormant(chosen,slot and 'inside_worker_reject' or 'inside_no_safe_slot')
         population.note('radiusSearchFailed',chosen.id)
-        populationInsideFailures=math.min(8,populationInsideFailures+1)
-        local delay=severelyDepleted and math.min(1.20,.25+.15*populationInsideFailures)
-          or math.min(2.0,.45+.25*populationInsideFailures)
-        populationNextInsideAttempt=populationClock+delay
+        schedule.insideFailures=math.min(8,schedule.insideFailures+1)
+        local delay=severelyDepleted and math.min(1.20,.25+.15*schedule.insideFailures)
+          or math.min(2.0,.45+.25*schedule.insideFailures)
+        schedule.nextInside=populationClock+delay
         break
       end
     end
     if changed>0 then
-      if populationInsideFailures==0 then populationNextInsideAttempt=populationClock+.1 end
+      if schedule.insideFailures==0 then schedule.nextInside=populationClock+.1 end
       population.forwardStatus(cars,center)
       return
     end
@@ -1329,7 +1401,7 @@ local function updateAmbientPopulation(dt,budget)
   -- current road ahead. Destinations may be camera-visible beyond the
   -- configured forward minimum; donor/source protection is unchanged.
   local forwardSearched=false
-  if forwardNeeded and populationClock>=populationNextForwardAttempt then
+  if forwardNeeded and populationClock>=schedule.nextForward then
     spawnTrace.decision('forward_refill_pass')
     population.forwardAttempt()
     local eligible=nil
@@ -1344,7 +1416,7 @@ local function updateAmbientPopulation(dt,budget)
           if near or upstream then protected=protected+1 end
         end
         if (not c._ambientNextRecycleAt or c._ambientNextRecycleAt<=populationClock)
-          and population.recyclable(c,center,cam,populationProtectedCarId,false,true) then
+          and population.recyclable(c,center,populationProtectedCarId,false,true) then
           available=available+1
           local p=c.state.pos
           local dx,dy=p.x-center.x,p.y-center.y
@@ -1359,7 +1431,7 @@ local function updateAmbientPopulation(dt,budget)
     if eligible then
       forwardSearched=true
       local wasDormant=eligible.dormant
-      local yieldGeneral=populationForwardFailures%4==3 and count<target
+      local yieldGeneral=schedule.forwardFailures%4==3 and count<target
       local rotated=not wasDormant and not yieldGeneral and rotateAmbientReserve(eligible,center,'forward','forward',budget)
       local slot
       if not rotated then
@@ -1375,31 +1447,32 @@ local function updateAmbientPopulation(dt,budget)
             population.note('visibleFarArrival',eligible.id)
           end
           if not rotated then eligible._ambientNextRecycleAt=populationClock+6 end
-          populationForwardFailures=0
-          populationNextForwardAttempt=populationClock+0.10
+          schedule.forwardFailures=0
+          schedule.nextForward=populationClock+0.10
           population.setCounts(count+(wasDormant and 1 or 0),#cars)
           population.forwardStatus(cars,center)
           return
         end
       end
       spawnTrace.failedDormant(eligible,slot and 'forward_worker_reject' or 'forward_no_safe_slot')
-      populationForwardFailures=populationForwardFailures+1
+      schedule.forwardFailures=schedule.forwardFailures+1
       population.forwardSearchFailed()
       -- Repeatedly searching the same unusable street is counterproductive.
       -- A short delay also gives existing traffic time to approach.
-      populationNextForwardAttempt=populationClock+math.min(1.4,.45+.20*populationForwardFailures)
+      schedule.nextForward=populationClock+math.min(1.4,.45+.20*schedule.forwardFailures)
     else
       spawnTrace.decision('forward_no_dormant_or_recyclable_donor')
-      populationNextForwardAttempt=populationClock+.5
+      schedule.nextForward=populationClock+.5
     end
   end
   -- One placement search per 2 Hz cycle normally: preserve the expensive
   -- route-build budget. Every fourth unsuccessful forward attempt yields to
   -- general population filling so impossible corridors cannot starve roads.
-  if budget.remaining==0 or (forwardSearched and populationForwardFailures%4~=0) then return end
+  if budget.remaining==0 or (forwardSearched and schedule.forwardFailures%4~=0) then return end
   -- Desired extra traffic: wake one existing dormant logical job at a time.
   if count<target then
-    if populationClock<populationNextInsideAttempt then return end
+    if insideDeficit==0 and otherDeficit then return end
+    if populationClock<schedule.nextInside then return end
     spawnTrace.decision('general_dormant_refill_pass')
     local car=nextDormantReserve()
     if car then
@@ -1408,32 +1481,33 @@ local function updateAmbientPopulation(dt,budget)
         car._ambientNextRecycleAt=populationClock+6
         population.note('activated',car.id)
         population.setCounts(count+1,#cars)
-        populationInsideFailures=0
-        populationNextInsideAttempt=populationClock+.1
+        schedule.insideFailures=0
+        schedule.nextInside=populationClock+.1
       else
         spawnTrace.failedDormant(car,slot and 'general_worker_reject' or 'general_no_safe_slot')
-        populationInsideFailures=math.min(8,populationInsideFailures+1)
-        populationNextInsideAttempt=populationClock+math.min(2,.45+.25*populationInsideFailures)
+        schedule.insideFailures=math.min(8,schedule.insideFailures+1)
+        schedule.nextInside=populationClock+math.min(2,.45+.25*schedule.insideFailures)
       end
       return
     end
   end
   -- Balanced population: move only truly remote, unseen, unprotected traffic.
   local force=populationForceRecycle
-  if not force and populationClock<populationNextInsideAttempt then return end
+  if not force and insideDeficit==0 and otherDeficit then return end
+  if not force and populationClock<schedule.nextInside then return end
   populationForceRecycle=false
   for _,car in ipairs(cars) do
-    if population.recyclable(car,center,cam,populationProtectedCarId,force) then
+    if population.recyclable(car,center,populationProtectedCarId,force) then
       spawnTrace.decision('balance_recycle_pass')
       if rotateAmbientReserve(car,center,nil,'balance',budget) then return end
       local slot=population.findSlot(center,allCars,car.id,car.halfWidth,false,nil,nil,car.roadProfile,budget)
       if slot and installAmbientSlot(car,slot,force and 'forced_manual_recycle' or 'population_balancing_recycle') then
         car._ambientNextRecycleAt=populationClock+6
         population.note('recycled',car.id)
-        populationInsideFailures=0
+        schedule.insideFailures=0
       else
-        populationInsideFailures=math.min(8,populationInsideFailures+1)
-        populationNextInsideAttempt=populationClock+math.min(2,.45+.25*populationInsideFailures)
+        schedule.insideFailures=math.min(8,schedule.insideFailures+1)
+        schedule.nextInside=populationClock+math.min(2,.45+.25*schedule.insideFailures)
       end
       return
     end
@@ -1492,7 +1566,7 @@ end
 -- cleanup, including damaged panels, detached bodies, sound and fire epoch.
 -- Repositioning resets the worker's manual flag, so restore that explicitly.
 local function inspectorReposition(car,slot,reason)
-  if not slot or not slot.path or #slot.path<3 or not slot.forward or not slot.pos then
+  if not slot or not slot.path or (#slot.path<3 and not car.catalogueOwned) or not slot.forward or not slot.pos then
     return false,'No valid destination route for inspector recovery'
   end
   local manuallyOwned=car.manualControlled==true
@@ -1504,6 +1578,7 @@ local function inspectorReposition(car,slot,reason)
     car.controls={drive=0,brake=0,steer=0,handbrake=false}
     if manualCarId==car.id then clearManualInputs() end
     vluaBridge.setManualControls(car,true,car.controls)
+    if car.catalogueOwned then M.setDisabled(car.id,false) end
   end
   if manualCarId==car.id then populationProtectedCarId=car.id end
   return true
@@ -1522,28 +1597,19 @@ function M.recycleInspectorCar(id)
   local car=findCar(tonumber(id))
   if not car then return false,'Traffic vehicle no longer exists' end
   local slot,err
-  if car.parkedStatus then
+  if car.catalogueOwned then
+    local pos,f=cataloguePlacement(car.vehicleDef,car)
+    if pos then slot={pos=pos,forward=f,path={},index=2} else err=f end
+  elseif car.parkedStatus then
     if not car._parkingSlot then return false,'Parked reserve has no active parking space' end
     slot=parking.placement(car._parkingSlot,car.vehicleDef)
-  elseif populationMode and not car._catalogManual then
+  elseif populationMode then
     local focus=playerPopulationFocus()
+    if not population.refreshSafety() then return false,'Player or camera references unavailable for recycling' end
     -- Exclude the car being moved from occupancy checks, not other traffic.
     local others={}
     for _,c in ipairs(cars) do if c~=car then others[#others+1]=c end end
     slot,err=population.findSlot(focus,others,car.id,car.halfWidth,false,nil,nil,car.roadProfile)
-  elseif car._catalogManual then
-    -- Catalog manual cars intentionally have no road-routing authority.
-    local p,f=playerBasis()
-    local side=((car.id%5)-2)*4.5
-    local px=p.x+f.x*13+f.y*side
-    local py=p.y+f.y*13-f.x*side
-    local pz=p.z
-    local path={
-      {pos=V.new(px,py,pz),radius=5},
-      {pos=V.new(px+f.x*35,py+f.y*35,pz),radius=5},
-      {pos=V.new(px+f.x*70,py+f.y*70,pz),radius=5},
-    }
-    slot={pos=V.new(px,py,pz),forward=f,path=path,index=2}
   else
     -- Convoy traffic must still be placed on a genuine drivable road;
     -- using a catalog-style dummy route would send the AI off-road.
@@ -1565,67 +1631,10 @@ function M.recycleInspectorCar(id)
     car._inspectorFirstControlPath=nil
     if manualCarId==car.id then
       car._inspectorFirstControlPose=pausePose(car.state)
-      car._inspectorFirstControlPath=car.ai and car.ai.path
+      car._inspectorFirstControlPath=slot.path
     end
   end
   return ok,why
-end
-
--- Catalog "Traffic" is real carrier-backed physics with manual authority,
--- independent of the BeamNG road graph, spawner index and ambient pool.
-function M.spawnCatalogManual(path)
-  if type(path)~='string' or path=='' then return false,'Invalid catalog path' end
-  if #cars-#parkedCars>=MAX_CARS then return false,'Fleet vehicle cap reached' end
-  local result,reason
-  local car
-  local ok,err=pcall(function()
-    local selected,why=vehicleResources.selectCatalogVehicle(path,
-      fleetVisuals.getVisualExperimentMode()=='hybrid')
-    if not selected then error(why) end
-    local p,f=playerBasis()
-    local count=0
-    for i=1,#cars do if cars[i]._catalogManual then count=count+1 end end
-    -- Place the new car ahead and slightly to the right of the previous
-    -- manually spawned cars. No nav sampling or road classification.
-    local dist=7+math.floor(count/3)*8
-    local side=({0,4.5,-4.5})[(count%3)+1]
-    local px=p.x+f.x*dist+f.y*side
-    local py=p.y+f.y*dist-f.x*side
-    local pz=p.z
-    local spawn=V.new(px,py,pz)
-    local pathPoints={
-      {pos=V.new(px,py,pz),radius=5},
-      {pos=V.new(px+f.x*35,py+f.y*35,pz),radius=5},
-      {pos=V.new(px+f.x*70,py+f.y*70,pz),radius=5},
-    }
-    local id=nextCarId
-    car=makeCar(id,pathPoints,false,0,nil,{
-      selectedVehicle=selected,catalogManual=true,spawnPos=spawn,spawnForward=f,
-      cruiseMps=0,routeError='Manual catalog car: navigation disabled'})
-    -- Manual status must exist BEFORE the carrier is configured, including
-    -- first-spawn startup and deferred VLUA initialization.
-    local admitted,why=vluaBridge.addCar(car)
-    if not admitted then error(why or 'Carrier admission failed') end
-    cars[#cars+1]=car
-    nextCarId=id+1
-    enabled=true
-    -- A second spawn never calls bridge.start and therefore reuses the worker.
-    fleetVisuals.queueFleetWarmup(cars)
-    result=id
-  end)
-  if not ok then
-    if car then
-      spotlights.releaseFleetCar(car.id)
-      fleetVisuals.deleteCarVisual(car,true)
-      sceneFolders.destroyVehicle(car.sceneFolder)
-      hybridNative.sweepCustomSkins()
-    end
-    lastError=tostring(err)
-    return false,lastError
-  end
-  -- Switching driver selection leaves earlier catalog cars MANUAL and idle.
-  M.setManualControl(result,true)
-  return true,result
 end
 
 local function deleteTrafficJob(car)
@@ -1647,6 +1656,11 @@ local function deleteTrafficJob(car)
   if #cars==0 then M.destroy() end
   return true
 end
+function M.deleteCatalogueVehicle(id)
+  local car=findCar(tonumber(id))
+  if not car or not car.catalogueOwned then return false,'Not a catalogue traffic vehicle' end
+  return deleteTrafficJob(car)
+end
 -- The parked pool is allocated with the road pool. Runtime placement only
 -- uses the shared pause/reposition lifecycle; no admission or deletion of jobs.
 local function updateParkedPopulation(dt)
@@ -1654,24 +1668,30 @@ local function updateParkedPopulation(dt)
   parkedAccumulator=parkedAccumulator+dt
   if parkedAccumulator<.5 then return end
   parkedAccumulator=parkedAccumulator%.5
-  if fleetVisuals.fleetWarmupSnapshot().state=='visible' then return end
+  if fleetVisuals.isFleetWarmupVisible() then return end
   if not parking.refresh() then return end
   local center=playerPopulationFocus()
+  if not population.refreshSafety() then return end
+  center=population.distributionFocus(center,nil,true)
   local function distance2(p)
     local x,y,z=p.x-center.x,p.y-center.y,p.z-center.z
     return x*x+y*y+z*z
   end
-  local cam=presentationLod.camera()
+  local multi=population.regionCount()>1
+  local target=#parkedCars
+  local deficit=0
   local donors
   for _,car in ipairs(parkedCars) do
     if not car.dormant then
       local old=car._parkingSlot
       local slot=old and parking.current(old)
-      local keep=slot and parking.isEligible(car.vehicleConfig) and parking.fits(slot,car.vehicleDef)
-        and distance2(car.state.pos)<=550*550
+      local slotValid=slot and parking.isEligible(car.vehicleConfig) and parking.fits(slot,car.vehicleDef)
+      local keep=slotValid and not population.outsidePlayerRadius(car.state.pos,center,550,true)
       local protected=car.manualControlled or car.paused or car._playerInteracted
         or car._ambientAwaitingPose or car.id==populationProtectedCarId
-      if not keep and not protected and population.sourceOffscreen(car,cam) and retireAmbient(car,'parking_reserve') then
+      if not keep and not protected
+        and (slotValid or population.outsidePlayerRadius(car.state.pos,center,nil,true,550))
+        and population.sourceOffscreen(car) and retireAmbient(car,'parking_reserve') then
         car._parkingSlot=nil
       elseif slot then
         car._parkingSlot=slot
@@ -1682,25 +1702,41 @@ local function updateParkedPopulation(dt)
       donors[#donors+1]=car
     end
   end
+  if multi then
+    population.measureCoverage(parkedCars,target,parking.placementRadius,true)
+    deficit=population.regionDeficit(center)
+    if deficit==0 and population.otherRegionDeficit(center) then return end
+  end
+  -- No spare job: a safely hidden surplus car may move directly to a legal
+  -- destination. Do not retire it first if the destination search fails.
+  if not donors and multi and deficit>0 then
+    for _,car in ipairs(parkedCars) do
+      if not car.dormant and not car.manualControlled and not car.paused and not car._playerInteracted
+        and not car._ambientAwaitingPose and car.id~=populationProtectedCarId
+        and parking.isEligible(car.vehicleConfig)
+        and population.surplusSource(car.state.pos,center,math.max(100,population.forwardSpawnMinimum()))
+        and population.sourceOffscreen(car) then
+        donors={car};break
+      end
+    end
+  end
   if not donors then return end
-  local slots,changed=parking.nearby(center)
+  local slots,query=parking.nearby(center)
   if #slots==0 then return end
-  if changed then parkedCursor=0 end
   local occupied={}
   for _,car in ipairs(parkedCars) do
     if not car.dormant and car._parkingSlot then occupied[car._parkingSlot]=true end
   end
-  local visibleMin=population.forwardSpawnMinimum()
-  local visibleSq=visibleMin*visibleMin
   local active
-  local budget=4
+  local budget=multi and deficit>0 and math.min(4,deficit) or 4
   local n=#slots
   for step=1,n do
     if budget==0 or #donors==0 then break end
-    parkedCursor=parkedCursor%n+1
-    local slot=slots[parkedCursor]
+    query.cursor=query.cursor%n+1
+    local slot=slots[query.cursor]
     local dist=distance2(slot.pos)
-    if not occupied[slot] and dist>25 and dist<=parking.placementRadiusSq and (dist>=visibleSq or not population.cameraSees(slot.pos,cam)) then
+    if not occupied[slot] and dist>25 and dist<=parking.placementRadiusSq
+      and not population.destinationBlocked(slot.pos,center,5,true) then
       local index
       for j,car in ipairs(donors) do
         if parking.fits(slot,car.vehicleDef) then index=j;break end
@@ -1712,21 +1748,18 @@ local function updateParkedPopulation(dt)
           for _,car in ipairs(cars) do if not car.dormant then active[#active+1]=car end end
         end
         local donor=donors[index]
+        local wasDormant=donor.dormant
         if parking.isClear(slot,active) and installAmbientSlot(donor,parking.placement(slot,donor.vehicleDef),'parking_recycle') then
           donor._parkingSlot=slot
-          active[#active+1]=donor
+          occupied[slot]=true
+          if wasDormant then active[#active+1]=donor end
           donors[index]=donors[#donors];donors[#donors]=nil
         end
       end
     end
   end
 end
-function M.deleteCatalogManual(id)
-  local car=findCar(tonumber(id))
-  if not car or not car._catalogManual then return false,'Not a catalog manual traffic car' end
-  return deleteTrafficJob(car)
-end
--- The selector can retire a formerly controlled ambient or catalog car after
+-- The selector can retire a formerly controlled traffic car after
 -- the replacement GELua vehicle has successfully taken control.
 function M.deleteSelectorReplacedTraffic(id)
   local car=findCar(tonumber(id))
@@ -1739,29 +1772,6 @@ function M.deleteSelectorReplacedTraffic(id)
     return true
   end
   return deleteTrafficJob(car)
-end
-
-function M.deleteCatalogManualByPath(path)
-  -- Most recently spawned matching car first; no ambiguity if duplicates.
-  for i=#cars,1,-1 do
-    local car=cars[i]
-    if car._catalogManual and car.vehicleConfig==path then
-      return M.deleteCatalogManual(car.id)
-    end
-  end
-  return false,'No manually spawned traffic of this model'
-end
-
-function M.getCatalogManualCounts()
-  local counts={}
-  for i=1,#cars do
-    local car=cars[i]
-    if car._catalogManual then
-      local key=car.vehicleConfig
-      counts[key]=(counts[key] or 0)+1
-    end
-  end
-  return counts
 end
 
 -- The camera-attached manual fleet car is already an indexed traffic body.
@@ -1868,7 +1878,11 @@ function M.setPaused(id,value)
   return true
 end
 local function handBackToAI(car)
-  if not car then return end
+  if not car then return true end
+  if car.catalogueOwned then
+    local ok,why=M.setDisabled(car.id,true)
+    if not ok then return false,why end
+  end
   if car._tankTurret then
     require('envTraffic/presentation/tankTurret').stopAim(car._tankTurret)
   end
@@ -1884,17 +1898,9 @@ local function handBackToAI(car)
   car.controls={drive=0,brake=0,steer=0,handbrake=false}
   clearManualInputs()
   manualCarId=nil
-  -- Catalog-created cars remain MANUAL even when no longer the selected
-  -- driver. Idle cars retain physics and contacts, not an AI route.
-  if car._catalogManual then
-    car.manualControlled=true
-    car.controls={drive=0,brake=0,steer=0,handbrake=false}
-    vluaBridge.setManualControls(car,true,car.controls)
-    return
-  end
-  if car.parkedStatus then
+  if car.parkedStatus or car.catalogueOwned then
     vluaBridge.setManualControls(car,false,car.controls)
-    return
+    return true
   end
   -- Reproject onto the graph from the driver's ACTUAL position, instead of
   -- resuming a potentially stale route/waypoint from before manual steering.
@@ -1911,6 +1917,7 @@ local function handBackToAI(car)
   car._previewNextAt=0
   car.routeRequestPending=nil
   vluaBridge.setManualControls(car,false,{drive=0,brake=0,steer=0,handbrake=false})
+  return true
 end
 function M.setManualControl(id,value)
   id=tonumber(id)
@@ -1919,11 +1926,17 @@ function M.setManualControl(id,value)
   if car.dormant then return false,'Dormant ambient vehicle cannot be manually controlled' end
   value=value==true
   if not value then
-    if manualCarId==id then handBackToAI(car) end
+    if manualCarId==id then return handBackToAI(car) end
     return true
   end
   if manualCarId==id then return true end
-  if manualCarId then handBackToAI(findCar(manualCarId)) end
+  if car.catalogueOwned and (car.healthDisabled or car.waterLocked or car.explosionLocked or car.waterDisabled) then
+    return false,'Repair or respawn this vehicle before taking control'
+  end
+  if manualCarId then
+    local ok,why=handBackToAI(findCar(manualCarId))
+    if not ok then return false,why end
+  end
   if not car._inspectorFirstControlPose then
     car._inspectorFirstControlPose=pausePose(car.state)
     car._inspectorFirstControlPath=car.ai and car.ai.path
@@ -1945,7 +1958,15 @@ function M.setManualControl(id,value)
   car.controls=manualControls(car.controls)
   manualCarId=id
   -- Worker receives inputs only on ownership/input changes, not per frame.
-  vluaBridge.setManualControls(car,true,car.controls)
+  local accepted=vluaBridge.setManualControls(car,true,car.controls)
+  if car.catalogueOwned then
+    if not accepted then
+      car.manualControlled=false;manualCarId=nil;clearManualInputs()
+      return false,'Worker unavailable'
+    end
+    local ok,why=M.setDisabled(car.id,false)
+    if not ok then handBackToAI(car);return false,why end
+  end
   return true
 end
 manualSignalFrame=function()
@@ -2105,12 +2126,6 @@ function M.toggleDebug()
   return debugEnabled
 end
 
-
-local function buildPlayerProxy()
-  local manual,kind=driverFocus.active()
-  if manual then return manual end
-  return nil
-end
 
 -- Preserve numeric pose ABI slots (22 route end, 31/32 parking).
 local WORKER_STATUS_LABELS={'DRIVE','FOLLOW','OBSTACLE',false,
@@ -2525,6 +2540,7 @@ function M.stashForMission()
       customSfx.resetAmbient(car.id)
     end
   end
+  guihooks.trigger('EnvTrafficTrafficChanged')
 end
 
 function M.restoreMissionTraffic()
@@ -2537,6 +2553,7 @@ function M.restoreMissionTraffic()
     end
   end
   missionStash=nil
+  guihooks.trigger('EnvTrafficTrafficChanged')
 end
 
 function M.onUpdate(dt,realDt,playerCollision,allManualBodies,trafficBodyCount,geLuaVehicleCount)
@@ -2586,21 +2603,13 @@ function M.onUpdate(dt,realDt,playerCollision,allManualBodies,trafficBodyCount,g
   end
   profiler.finish('fleet.update.activeList',phaseT,nil,#activeCars)
   phaseT=profiler.begin(false)
-  local playerProxy=buildPlayerProxy()
-  -- Sample the camera once for AI admission and the worker's simulation LOD.
-  -- The worker may use the player as a fallback on headless builds.
-  profiler.finish('fleet.update.freeFlow',phaseT,nil,#activeCars)
-  phaseT=profiler.begin(false)
-  local cameraReference=presentationLod.distanceReference()
-  intelligenceEligibleCars=intelligenceZone.update(activeCars,playerProxy,cameraReference)
-  profiler.finish('fleet.update.intelligence',phaseT,nil,#activeCars)
-  phaseT=profiler.begin(false)
-  signalCompliance.update(activeCars,playerProxy,EMPTY_NATIVE_SIGNALS,backendClock)
+  local eligible=signalCompliance.update(activeCars,backendClock)
+  if eligible~=nil then intelligenceEligibleCars=eligible end
   profiler.finish('fleet.update.signals',phaseT,nil,#activeCars)
   phaseT=profiler.begin(false)
   -- Recycling can restore detached fragments. Collect their live rows only after population mutations.
   registeredDebris.appendCollisionBodies(allManualBodies)
-  vluaBridge.onUpdate(dt,cars,playerProxy,cameraReference,realDt or dt,playerCollision,allManualBodies,trafficBodyCount,geLuaVehicleCount,registeredDebris.getPreparedCollisionRows(),
+  vluaBridge.onUpdate(dt,cars,realDt or dt,playerCollision,allManualBodies,trafficBodyCount,geLuaVehicleCount,registeredDebris.getPreparedCollisionRows(),
     populationMode and retireAmbient or nil,populationProtectedCarId,manualCarId)
   profiler.finish('fleet.update.workerBridge',phaseT,nil,#cars)
   phaseT=profiler.begin(false)
@@ -2693,6 +2702,9 @@ function M.setHandlingLine(line)
   return false,"ambient handling is owned by each vehicle.json; use a per-vehicle manual override instead"
 end
 
+M.getStallWatchEnabled=vluaBridge.getStallWatchEnabled
+M.setStallWatchEnabled=vluaBridge.setStallWatchEnabled
+
 function M.setProfilerEnabled(value)
   vluaBridge.setProfilerEnabled(value)
   return true
@@ -2711,6 +2723,7 @@ end
 -- V229 one-shot context corresponding to an autonomous VLUA stall report.
 -- Diagnostic only; do not force route creation or wake dormant population.
 function M.onVluaStallDump(carrierId,carId,epoch,episode)
+  if not vluaBridge.getStallWatchEnabled() then return false end
   carId=tonumber(carId)
   if not carId then return false end
   local car
@@ -2825,6 +2838,9 @@ function M.setDisabled(id,value)
   for i=1,#cars do
     local car=cars[i]
     if car.id==id then
+      if not value and car.catalogueOwned and not car.manualControlled then
+        return false,'Catalogue traffic can only be enabled by taking manual control'
+      end
       if not value and (car.healthDisabled or car.waterLocked or car.explosionLocked) then
         return false,'Vehicle must be reset or recycled after health damage, flooding, or self-explosion'
       end
@@ -2856,6 +2872,11 @@ end
 -- enumerate scene objects, or change worker/physics state.
 -- Collision profiling visualization is independent of ambient audio/population.
 -- This iterator is called only while the skin debug checkbox is enabled.
+-- Prewarm sound pairs against the actual allocated fleet, including dormant reserves.
+function M.forEachEngineAudioCar(fn)
+  if not populationMode then return end
+  for i=1,#cars do fn(cars[i]) end
+end
 function M.forEachAudioCar(fn)
   if not enabled or not populationMode or type(fn)~='function' then return end
   for i=1,#cars do if not cars[i].parkedStatus or cars[i].manualControlled then fn(cars[i]) end end
@@ -3011,6 +3032,10 @@ function M.hasCarId(id) return fleetTelemetry.hasCarId(cars,id) end
 function M.getLabTrafficControls()
   return enabled and #cars>0,#cars,backendMode,MAX_CARS
 end
+function M.getVehicleMix(out)
+  fleetTelemetry.fillVehicleMix(cars,out)
+  return lastError
+end
 function M.getSnapshot()
   return fleetTelemetry.getSnapshot({
     cars=cars,backendMode=backendMode,enabled=enabled,maxCars=MAX_CARS,physicsHz=PHYSICS_HZ,
@@ -3076,6 +3101,13 @@ end
 
 function M._installStartupTiming(C)
   C.wrap(M,'spawnAmbient','fleet.core.spawnAmbient',false)
+  C.wrap(M,'addCatalogueVehicle','fleet.core.addCatalogueVehicle',false)
+  C.wrap(M,'onPreRender','GE.wait.fleetPreRender',ambientStartup.primaryPending)
+  C.wrap(M,'onVluaPoseFlatBatch','GE.wait.poseBatch',ambientStartup.primaryPending)
+  C.bind('fleet.core.startFleetWorker',startFleetWorker,function(f) startFleetWorker=f end)
+  C.wrap(core,'newState','GE.physics.newState',false)
+  C.wrap(core,'parseHandlingLine','GE.physics.parseHandlingLine',false)
+  C.wrap(core,'convertHandlingToGameUnits','GE.physics.convertHandling',false)
   C.wrap(M,'onUpdate','GE.wait.fleetUpdate',ambientStartup.primaryPending)
   C.bind('fleet.core.updateAmbientPopulation',updateAmbientPopulation,function(f) updateAmbientPopulation=f end)
   C.bind('fleet.core.updateParkedPopulation',updateParkedPopulation,function(f) updateParkedPopulation=f end)

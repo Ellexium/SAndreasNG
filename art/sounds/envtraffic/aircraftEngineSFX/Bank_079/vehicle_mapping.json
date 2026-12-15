@@ -1,0 +1,38 @@
+{
+  "bank_id": 85,
+  "bank_name": "MAVERICK",
+  "genrl_bank_index_zero_based": 78,
+  "genrl_bank_number_one_based": 79,
+  "source_folder": "Bank_079",
+  "source_numbering_offset": 6,
+  "bank_scope": "vehicle_table",
+  "vehicles": [
+    {
+      "model_id": 487,
+      "model": "maverick",
+      "audio_type": "AE_AIRCRAFT_HELICOPTER",
+      "player_bank": "MAVERICK",
+      "dummy_bank": null,
+      "bank_role": "player_bank"
+    },
+    {
+      "model_id": 488,
+      "model": "vcnmav",
+      "audio_type": "AE_AIRCRAFT_HELICOPTER",
+      "player_bank": "MAVERICK",
+      "dummy_bank": null,
+      "bank_role": "player_bank"
+    },
+    {
+      "model_id": 497,
+      "model": "polmav",
+      "audio_type": "AE_AIRCRAFT_HELICOPTER",
+      "player_bank": "MAVERICK",
+      "dummy_bank": null,
+      "bank_role": "player_bank"
+    }
+  ],
+  "source": "https://github.com/gta-reversed/gta-reversed/blob/master/source/game_sa/Audio/Entities/AEVehicleAudioEntity.VehicleAudioSettings.h",
+  "runtime_source": "https://github.com/gta-reversed/gta-reversed/blob/master/source/game_sa/Audio/Entities/AEVehicleAudioEntity.cpp",
+  "notes": ""
+}

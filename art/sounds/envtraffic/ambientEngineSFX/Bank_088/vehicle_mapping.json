@@ -1,0 +1,108 @@
+{
+  "bank_id": 94,
+  "bank_name": "PACARD_D",
+  "genrl_bank_index_zero_based": 87,
+  "genrl_bank_number_one_based": 88,
+  "source_folder": "Bank_088",
+  "source_numbering_offset": 6,
+  "vehicles": [
+    {
+      "model_id": 404,
+      "model": "peren",
+      "audio_type": "AE_CAR",
+      "player_bank": "PACARD_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 410,
+      "model": "manana",
+      "audio_type": "AE_CAR",
+      "player_bank": "PACARD_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 418,
+      "model": "moonbeam",
+      "audio_type": "AE_CAR",
+      "player_bank": "PACARD_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 421,
+      "model": "washing",
+      "audio_type": "AE_CAR",
+      "player_bank": "PACARD_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 422,
+      "model": "bobcat",
+      "audio_type": "AE_CAR",
+      "player_bank": "PACARD_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 442,
+      "model": "romero",
+      "audio_type": "AE_CAR",
+      "player_bank": "PACARD_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 479,
+      "model": "regina",
+      "audio_type": "AE_CAR",
+      "player_bank": "PACARD_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 491,
+      "model": "virgo",
+      "audio_type": "AE_CAR",
+      "player_bank": "PACARD_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 492,
+      "model": "greenwoo",
+      "audio_type": "AE_CAR",
+      "player_bank": "PACARD_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 543,
+      "model": "sadler",
+      "audio_type": "AE_CAR",
+      "player_bank": "PACARD_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 549,
+      "model": "tampa",
+      "audio_type": "AE_CAR",
+      "player_bank": "PACARD_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 605,
+      "model": "sadlshit",
+      "audio_type": "AE_CAR",
+      "player_bank": "PACARD_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    }
+  ],
+  "source": "https://raw.githubusercontent.com/gta-reversed/gta-reversed/master/source/game_sa/Audio/Entities/AEVehicleAudioEntity.VehicleAudioSettings.h",
+  "notes": ""
+}

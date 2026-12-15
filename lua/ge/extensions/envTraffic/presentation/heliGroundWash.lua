@@ -9,6 +9,8 @@ local scene=require('envTraffic/presentation/sceneFolders')
 local lod=require('envTraffic/presentation/lod')
 local sin,cos,pi,max,min,sqrt,floor=math.sin,math.cos,math.pi,math.max,math.min,math.sqrt,math.floor
 local owners={}
+local views={}
+function M.beginFrame() views.count=nil end
 local resources,nodeData={},nil
 local generation,serial,revision=0,0,-1
 local failedRevision=-1
@@ -118,10 +120,15 @@ local function ensureResources()
   return true
 end
 local function stop(o)
+  if o.activeCount==0 then return end
   for i,node in ipairs(o.nodes) do
     if o.active[i] then node:setActive(false);o.active[i]=false end
   end
   o.activeCount=0
+end
+function M.suspend(id)
+  local o=owners[id]
+  if o then stop(o) end
 end
 function M.release(id)
   local o=owners[id]
@@ -200,12 +207,14 @@ local function classify(cache,x,y,z,tick)
   end
   return nil
 end
-function M.present(id,pose,dt,rotorRPM)
+function M.present(id,pose,dt,washResponse)
   local o=owners[id]
   if not o or not pose then return end
   if dt<=0 then stop(o);return end
   local c=settings.get()
-  if not c.enabled then stop(o);return end
+  if not c.enabled or washResponse<=0 or c.strength<=0 or c.count==0 then
+    stop(o);o.centerNext=0;return
+  end
   if failedRevision==settings.revision() then stop(o);return end
   if not nodeData then
     if not ensureResources() then return end
@@ -233,13 +242,8 @@ function M.present(id,pose,dt,rotorRPM)
   end
   if failedRevision==settings.revision() then stop(o);return end
   local p=pose.pos
-  local ref=lod.distanceReference()
-  if ref then
-    local dx,dy,dz=p.x-ref.x,p.y-ref.y,p.z-ref.z
-    if dx*dx+dy*dy+dz*dz>c.distanceM*c.distanceM then stop(o);return end
-  end
-  local rotor=max(0,min(1,rotorRPM or 0))
-  if rotor<.08 or c.strength<=0 or c.count==0 then stop(o);return end
+  if views.count==nil then lod.collectCameras(views) end
+  if not lod.withinCameraDistance(views,p.x,p.y,p.z,c.distanceM*c.distanceM) then stop(o);return end
   local radius=o.radius*c.radiusScale
   o.clock=o.clock+min(.2,dt)
   if o.clock>=o.centerNext then
@@ -251,10 +255,10 @@ function M.present(id,pose,dt,rotorRPM)
   local altitude=p.z-center
   if altitude<-.2 or altitude>radius*c.heightScale then stop(o);return end
   local falloff=max(0,1-altitude/(radius*c.heightScale))
-  local power=max(0,min(1,rotor*c.strength*falloff))
-  if power<=.03 then stop(o);return end
+  local power=washResponse*min(1,c.strength*falloff)
   local count=#o.nodes
-  local desired=min(count,max(1,floor(count*power+.5)))
+  local desired=min(count,floor(count*power+.5))
+  if desired==0 then stop(o);return end
   o.phase=(o.phase+dt*max(1,radius*.8))%max(.1,radius)
   local active=0
   local tick=floor(o.clock*60)

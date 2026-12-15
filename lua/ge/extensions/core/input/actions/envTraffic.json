@@ -14,7 +14,7 @@
     "title": "Pitch Forward (Heli)",
     "desc": "Proportional directional flight input; also supports keys and buttons.",
     "actionMap": "EnvTrafficHeli",
-    "onChange": "envTraffic.saHeliSetKey('pitchForward',VALUE)"
+    "onChange": "envTraffic.saHeliSetKey('pitchForward',VALUE,PLAYER)"
   },
   "envTraffic_saHeliPitchBack": {
     "cat": "vehicle_specific",
@@ -23,7 +23,7 @@
     "title": "Pitch Back (Heli)",
     "desc": "Proportional directional flight input; also supports keys and buttons.",
     "actionMap": "EnvTrafficHeli",
-    "onChange": "envTraffic.saHeliSetKey('pitchBack',VALUE)"
+    "onChange": "envTraffic.saHeliSetKey('pitchBack',VALUE,PLAYER)"
   },
   "envTraffic_saHeliRollLeft": {
     "cat": "vehicle_specific",
@@ -32,7 +32,7 @@
     "title": "Roll Left (Heli)",
     "desc": "Proportional directional flight input; also supports keys and buttons.",
     "actionMap": "EnvTrafficHeli",
-    "onChange": "envTraffic.saHeliSetKey('rollLeft',VALUE)"
+    "onChange": "envTraffic.saHeliSetKey('rollLeft',VALUE,PLAYER)"
   },
   "envTraffic_saHeliRollRight": {
     "cat": "vehicle_specific",
@@ -41,7 +41,7 @@
     "title": "Roll Right (Heli)",
     "desc": "Proportional directional flight input; also supports keys and buttons.",
     "actionMap": "EnvTrafficHeli",
-    "onChange": "envTraffic.saHeliSetKey('rollRight',VALUE)"
+    "onChange": "envTraffic.saHeliSetKey('rollRight',VALUE,PLAYER)"
   },
   "envTraffic_saHeliLiftUp": {
     "cat": "vehicle_specific",
@@ -50,7 +50,7 @@
     "title": "Lift Up (Heli)",
     "desc": "Proportional directional flight input; also supports keys and buttons.",
     "actionMap": "EnvTrafficHeli",
-    "onChange": "envTraffic.saHeliSetKey('liftUp',VALUE)"
+    "onChange": "envTraffic.saHeliSetKey('liftUp',VALUE,PLAYER)"
   },
   "envTraffic_saHeliLiftDown": {
     "cat": "vehicle_specific",
@@ -59,7 +59,7 @@
     "title": "Lift Down (Heli)",
     "desc": "Proportional directional flight input; also supports keys and buttons.",
     "actionMap": "EnvTrafficHeli",
-    "onChange": "envTraffic.saHeliSetKey('liftDown',VALUE)"
+    "onChange": "envTraffic.saHeliSetKey('liftDown',VALUE,PLAYER)"
   },
   "envTraffic_saHeliYawLeft": {
     "cat": "vehicle_specific",
@@ -68,7 +68,7 @@
     "title": "Yaw Left (Heli)",
     "desc": "Proportional directional flight input; also supports keys and buttons.",
     "actionMap": "EnvTrafficHeli",
-    "onChange": "envTraffic.saHeliSetKey('yawLeft',VALUE)"
+    "onChange": "envTraffic.saHeliSetKey('yawLeft',VALUE,PLAYER)"
   },
   "envTraffic_saHeliYawRight": {
     "cat": "vehicle_specific",
@@ -77,14 +77,14 @@
     "title": "Yaw Right (Heli)",
     "desc": "Proportional directional flight input; also supports keys and buttons.",
     "actionMap": "EnvTrafficHeli",
-    "onChange": "envTraffic.saHeliSetKey('yawRight',VALUE)"
+    "onChange": "envTraffic.saHeliSetKey('yawRight',VALUE,PLAYER)"
   },
   "envTraffic_cycleVehicleNext": {
     "cat": "vehicle",
     "order": 400,
     "ctx": "tlua",
     "actionMap": "EnvTrafficVehicleCycle",
-    "onDown": "envTraffic.cycleVehicle(1)",
+    "onDown": "envTraffic.cycleVehicle(1,PLAYER)",
     "title": "EnvTraffic: Next Playable Vehicle",
     "desc": "Cycle native BeamNG and manually spawned GELua vehicles; exclude VLua traffic"
   },
@@ -93,7 +93,7 @@
     "order": 401,
     "ctx": "tlua",
     "actionMap": "EnvTrafficVehicleCycle",
-    "onDown": "envTraffic.cycleVehicle(-1)",
+    "onDown": "envTraffic.cycleVehicle(-1,PLAYER)",
     "title": "EnvTraffic: Previous Playable Vehicle",
     "desc": "Reverse-cycle native BeamNG and manually spawned GELua vehicles"
   },
@@ -104,7 +104,7 @@
     "title": "Throttle (Plane)",
     "desc": "Analog-capable aircraft control; bindable in Options > Controls",
     "actionMap": "EnvTrafficPlane",
-    "onChange": "envTraffic.saPlaneSetKey('throttleUp',VALUE)"
+    "onChange": "envTraffic.saPlaneSetKey('throttleUp',VALUE,PLAYER)"
   },
   "envTraffic_saPlaneThrottleDown": {
     "cat": "vehicle_specific",
@@ -113,7 +113,7 @@
     "title": "Brake / Reverse (Plane)",
     "desc": "Analog-capable aircraft control; bindable in Options > Controls",
     "actionMap": "EnvTrafficPlane",
-    "onChange": "envTraffic.saPlaneSetKey('throttleDown',VALUE)"
+    "onChange": "envTraffic.saPlaneSetKey('throttleDown',VALUE,PLAYER)"
   },
   "envTraffic_saPlaneYawLeft": {
     "cat": "vehicle_specific",
@@ -122,7 +122,7 @@
     "title": "Rudder Left (Plane)",
     "desc": "Analog-capable aircraft control; bindable in Options > Controls",
     "actionMap": "EnvTrafficPlane",
-    "onChange": "envTraffic.saPlaneSetKey('yawLeft',VALUE)"
+    "onChange": "envTraffic.saPlaneSetKey('yawLeft',VALUE,PLAYER)"
   },
   "envTraffic_saPlaneYawRight": {
     "cat": "vehicle_specific",
@@ -131,14 +131,14 @@
     "title": "Rudder Right (Plane)",
     "desc": "Analog-capable aircraft control; bindable in Options > Controls",
     "actionMap": "EnvTrafficPlane",
-    "onChange": "envTraffic.saPlaneSetKey('yawRight',VALUE)"
+    "onChange": "envTraffic.saPlaneSetKey('yawRight',VALUE,PLAYER)"
   },
   "envTraffic_saPlanePitchForward": {
     "cat": "vehicle_specific",
     "order": 1704,
     "ctx": "tlua",
     "actionMap": "EnvTrafficPlane",
-    "onChange": "envTraffic.saPlaneSetKey('pitchForward',VALUE)",
+    "onChange": "envTraffic.saPlaneSetKey('pitchForward',VALUE,PLAYER)",
     "title": "Pitch Forward (Plane)",
     "desc": "Analog-capable aircraft control; bindable in Options > Controls"
   },
@@ -147,7 +147,7 @@
     "order": 1705,
     "ctx": "tlua",
     "actionMap": "EnvTrafficPlane",
-    "onChange": "envTraffic.saPlaneSetKey('pitchBack',VALUE)",
+    "onChange": "envTraffic.saPlaneSetKey('pitchBack',VALUE,PLAYER)",
     "title": "Pitch Back (Plane)",
     "desc": "Analog-capable aircraft control; bindable in Options > Controls"
   },
@@ -156,7 +156,7 @@
     "order": 1706,
     "ctx": "tlua",
     "actionMap": "EnvTrafficPlane",
-    "onChange": "envTraffic.saPlaneSetKey('rollLeft',VALUE)",
+    "onChange": "envTraffic.saPlaneSetKey('rollLeft',VALUE,PLAYER)",
     "title": "Roll Left (Plane)",
     "desc": "Analog-capable aircraft control; bindable in Options > Controls"
   },
@@ -165,16 +165,35 @@
     "order": 1707,
     "ctx": "tlua",
     "actionMap": "EnvTrafficPlane",
-    "onChange": "envTraffic.saPlaneSetKey('rollRight',VALUE)",
+    "onChange": "envTraffic.saPlaneSetKey('rollRight',VALUE,PLAYER)",
     "title": "Roll Right (Plane)",
     "desc": "Analog-capable aircraft control; bindable in Options > Controls"
+  },
+  "envTraffic_saTankControllerAim": {
+    "cat": "vehicle",
+    "order": 1090,
+    "ctx": "tlua",
+    "actionMap": "EnvTrafficTank",
+    "onDown": "envTraffic.saTankCameraAimHold(1,PLAYER)",
+    "onUp": "envTraffic.saTankCameraAimHold(0,PLAYER)",
+    "title": "Tank: Aim with Camera (Hold)",
+    "desc": "Hold while moving your own camera to aim the tank turret."
+  },
+  "envTraffic_saTankControllerFire": {
+    "cat": "vehicle",
+    "order": 1091,
+    "ctx": "tlua",
+    "actionMap": "EnvTrafficTank",
+    "onDown": "envTraffic.saPrimaryFire(false,PLAYER)",
+    "title": "Tank: Fire Cannon",
+    "desc": "Fire the controlled tank once per press."
   },
   "envTraffic_saTankCameraAimHold": {
     "cat": "vehicle",
     "order": 1090,
     "ctx": "tlua",
-    "onDown": "envTraffic.saTankCameraAimHold(1)",
-    "onUp": "envTraffic.saTankCameraAimHold(0)",
+    "onDown": "envTraffic.saTankCameraAimHold(1,PLAYER)",
+    "onUp": "envTraffic.saTankCameraAimHold(0,PLAYER)",
     "title": "Aim with Camera (Hold)",
     "desc": "Hold Left Ctrl while moving the camera to aim the tank turret. Release to hold its orientation."
   },
@@ -182,8 +201,8 @@
     "cat": "vehicle",
     "order": 1091,
     "ctx": "tlua",
-    "onDown": "envTraffic.saPrimaryFire()",
-    "onUp": "envTraffic.saPrimaryFireRelease()",
+    "onDown": "envTraffic.saPrimaryFire(false,PLAYER)",
+    "onUp": "envTraffic.saPrimaryFireRelease(PLAYER)",
     "title": "Primary Weapon",
     "desc": "Fire the selected GELua aircraft missile or selected tank cannon with Left Mouse Button."
   },
@@ -191,8 +210,8 @@
     "cat": "vehicle",
     "order": 1092,
     "ctx": "tlua",
-    "onDown": "envTraffic.saSecondaryFire()",
-    "onUp": "envTraffic.saSecondaryFireRelease()",
+    "onDown": "envTraffic.saSecondaryFire(false,PLAYER)",
+    "onUp": "envTraffic.saSecondaryFireRelease(PLAYER)",
     "title": "Secondary Weapon",
     "desc": "Hold Z to fire aircraft machine guns when missiles are the primary weapon."
   },
@@ -201,7 +220,7 @@
     "order": 402,
     "ctx": "tlua",
     "actionMap": "EnvTrafficVehicleCycle",
-    "onDown": "envTraffic.toggleControlledVehicleDisabled()",
+    "onDown": "if PLAYER==0 then envTraffic.toggleControlledVehicleDisabled() end",
     "title": "EnvTraffic: Toggle controlled vehicle disabled",
     "desc": "Toggle engine and driving for the currently attached GELua or manually controlled VLua vehicle"
   },
@@ -210,7 +229,7 @@
     "order": 403,
     "ctx": "tlua",
     "actionMap": "EnvTrafficVehicleCycle",
-    "onDown": "envTraffic.saCycleDebugShortcut()",
+    "onDown": "if PLAYER==0 then envTraffic.saCycleDebugShortcut() end",
     "title": "EnvTraffic: Cycle debug modes",
     "desc": "Cycle EnvTraffic debug modes (Ctrl+,)"
   },
@@ -219,10 +238,10 @@
     "order": 404,
     "ctx": "tlua",
     "actionMap": "Normal",
-    "onDown": "envTraffic.walkingEnterKey()",
-    "onUp": "envTraffic.walkingEnterKeyUp()",
-    "title": "EnvTraffic: Enter nearby GELua vehicle",
-    "desc": "Walk up to a GELua vehicle and press F. Native BeamNG entry remains active."
+    "onDown": "envTraffic.walkingEnterKey(PLAYER)",
+    "onUp": "envTraffic.walkingEnterKeyUp(PLAYER)",
+    "title": "Enter Vehicle",
+    "desc": "Enter a nearby unoccupied GELua vehicle. Native BeamNG entry takes priority."
   },
   "envTraffic_gizmoMove": {
     "cat": "menuExtra",
@@ -251,15 +270,6 @@
     "title": "Cosmetics Gizmo: Scale",
     "desc": "Use scale handles while Cosmetics Adjustment is open"
   },
-  "envTraffic_insertRecovery": {
-    "cat": "gameplay",
-    "order": 405,
-    "ctx": "tlua",
-    "actionMap": "EnvTrafficRecovery",
-    "onDown": "envTraffic.groundInsertRecovery()",
-    "title": "EnvTraffic: Recover and Save Recovery Point",
-    "desc": "Recover the selected GELua vehicle in place and save its independent recovery point"
-  },
   "envTraffic_saHeliPitchAxis": {
     "cat": "vehicle_specific",
     "order": 1040,
@@ -267,7 +277,7 @@
     "actionMap": "EnvTrafficHeli",
     "title": "Pitch Axis (Heli)",
     "desc": "Centered proportional flight axis.",
-    "onChange": "envTraffic.saHeliSetKey('pitchAxis',VALUE)",
+    "onChange": "envTraffic.saHeliSetKey('pitchAxis',VALUE,PLAYER)",
     "isCentered": true
   },
   "envTraffic_saHeliRollAxis": {
@@ -277,7 +287,7 @@
     "actionMap": "EnvTrafficHeli",
     "title": "Roll Axis (Heli)",
     "desc": "Centered proportional flight axis.",
-    "onChange": "envTraffic.saHeliSetKey('rollAxis',VALUE)",
+    "onChange": "envTraffic.saHeliSetKey('rollAxis',VALUE,PLAYER)",
     "isCentered": true
   },
   "envTraffic_saHeliYawAxis": {
@@ -287,7 +297,7 @@
     "actionMap": "EnvTrafficHeli",
     "title": "Yaw Axis (Heli)",
     "desc": "Centered proportional flight axis.",
-    "onChange": "envTraffic.saHeliSetKey('yawAxis',VALUE)",
+    "onChange": "envTraffic.saHeliSetKey('yawAxis',VALUE,PLAYER)",
     "isCentered": true
   },
   "envTraffic_saHeliPowerUpAxis": {
@@ -297,7 +307,7 @@
     "actionMap": "EnvTrafficHeli",
     "title": "Lift Up Axis (Heli)",
     "desc": "Proportional directional input, independent of the existing directional action.",
-    "onChange": "envTraffic.saHeliSetKey('powerUpAxis',VALUE)"
+    "onChange": "envTraffic.saHeliSetKey('powerUpAxis',VALUE,PLAYER)"
   },
   "envTraffic_saHeliPowerDownAxis": {
     "cat": "vehicle_specific",
@@ -306,7 +316,7 @@
     "actionMap": "EnvTrafficHeli",
     "title": "Lift Down Axis (Heli)",
     "desc": "Proportional directional input, independent of the existing directional action.",
-    "onChange": "envTraffic.saHeliSetKey('powerDownAxis',VALUE)"
+    "onChange": "envTraffic.saHeliSetKey('powerDownAxis',VALUE,PLAYER)"
   },
   "envTraffic_saHeliYawLeftAxis": {
     "cat": "vehicle_specific",
@@ -315,7 +325,7 @@
     "actionMap": "EnvTrafficHeli",
     "title": "Yaw Left Axis (Heli)",
     "desc": "Proportional directional input, independent of the existing directional action.",
-    "onChange": "envTraffic.saHeliSetKey('yawLeftAxis',VALUE)"
+    "onChange": "envTraffic.saHeliSetKey('yawLeftAxis',VALUE,PLAYER)"
   },
   "envTraffic_saHeliYawRightAxis": {
     "cat": "vehicle_specific",
@@ -324,27 +334,27 @@
     "actionMap": "EnvTrafficHeli",
     "title": "Yaw Right Axis (Heli)",
     "desc": "Proportional directional input, independent of the existing directional action.",
-    "onChange": "envTraffic.saHeliSetKey('yawRightAxis',VALUE)"
+    "onChange": "envTraffic.saHeliSetKey('yawRightAxis',VALUE,PLAYER)"
   },
   "envTraffic_saHeliPrimaryFire": {
     "cat": "vehicle",
     "order": 1047,
     "ctx": "tlua",
-    "actionMap": "EnvTrafficHeli",
+    "actionMap": "EnvTrafficHeliWeapons",
     "title": "Primary Weapon (Heli)",
     "desc": "Aircraft-specific weapon button.",
-    "onDown": "envTraffic.saAircraftWeaponButton('primary',true)",
-    "onUp": "envTraffic.saAircraftWeaponButton('primary',false)"
+    "onDown": "envTraffic.saAircraftWeaponButton('primary',true,PLAYER)",
+    "onUp": "envTraffic.saAircraftWeaponButton('primary',false,PLAYER)"
   },
   "envTraffic_saHeliSecondaryFire": {
     "cat": "vehicle",
     "order": 1048,
     "ctx": "tlua",
-    "actionMap": "EnvTrafficHeli",
+    "actionMap": "EnvTrafficHeliWeapons",
     "title": "Secondary Weapon (Heli)",
     "desc": "Aircraft-specific weapon button.",
-    "onDown": "envTraffic.saAircraftWeaponButton('secondary',true)",
-    "onUp": "envTraffic.saAircraftWeaponButton('secondary',false)"
+    "onDown": "envTraffic.saAircraftWeaponButton('secondary',true,PLAYER)",
+    "onUp": "envTraffic.saAircraftWeaponButton('secondary',false,PLAYER)"
   },
   "envTraffic_saPlanePitchAxis": {
     "cat": "vehicle_specific",
@@ -353,7 +363,7 @@
     "actionMap": "EnvTrafficPlaneController",
     "title": "Pitch Axis (Plane)",
     "desc": "Centered proportional flight axis.",
-    "onChange": "envTraffic.saPlaneSetKey('pitchAxis',VALUE)",
+    "onChange": "envTraffic.saPlaneSetKey('pitchAxis',VALUE,PLAYER)",
     "isCentered": true
   },
   "envTraffic_saPlaneRollAxis": {
@@ -363,7 +373,7 @@
     "actionMap": "EnvTrafficPlaneController",
     "title": "Roll Axis (Plane)",
     "desc": "Centered proportional flight axis.",
-    "onChange": "envTraffic.saPlaneSetKey('rollAxis',VALUE)",
+    "onChange": "envTraffic.saPlaneSetKey('rollAxis',VALUE,PLAYER)",
     "isCentered": true
   },
   "envTraffic_saPlaneYawAxis": {
@@ -373,7 +383,7 @@
     "actionMap": "EnvTrafficPlaneController",
     "title": "Rudder Axis (Plane)",
     "desc": "Centered proportional flight axis.",
-    "onChange": "envTraffic.saPlaneSetKey('yawAxis',VALUE)",
+    "onChange": "envTraffic.saPlaneSetKey('yawAxis',VALUE,PLAYER)",
     "isCentered": true
   },
   "envTraffic_saPlanePowerUpAxis": {
@@ -383,7 +393,7 @@
     "actionMap": "EnvTrafficPlaneController",
     "title": "Throttle Axis (Plane)",
     "desc": "Proportional directional input, independent of the existing directional action.",
-    "onChange": "envTraffic.saPlaneSetKey('powerUpAxis',VALUE)"
+    "onChange": "envTraffic.saPlaneSetKey('powerUpAxis',VALUE,PLAYER)"
   },
   "envTraffic_saPlanePowerDownAxis": {
     "cat": "vehicle_specific",
@@ -392,7 +402,7 @@
     "actionMap": "EnvTrafficPlaneController",
     "title": "Brake / Reverse Axis (Plane)",
     "desc": "Proportional directional input, independent of the existing directional action.",
-    "onChange": "envTraffic.saPlaneSetKey('powerDownAxis',VALUE)"
+    "onChange": "envTraffic.saPlaneSetKey('powerDownAxis',VALUE,PLAYER)"
   },
   "envTraffic_saPlaneYawLeftAxis": {
     "cat": "vehicle_specific",
@@ -401,7 +411,7 @@
     "actionMap": "EnvTrafficPlaneController",
     "title": "Rudder Left Axis (Plane)",
     "desc": "Proportional directional input, independent of the existing directional action.",
-    "onChange": "envTraffic.saPlaneSetKey('yawLeftAxis',VALUE)"
+    "onChange": "envTraffic.saPlaneSetKey('yawLeftAxis',VALUE,PLAYER)"
   },
   "envTraffic_saPlaneYawRightAxis": {
     "cat": "vehicle_specific",
@@ -410,27 +420,27 @@
     "actionMap": "EnvTrafficPlaneController",
     "title": "Rudder Right Axis (Plane)",
     "desc": "Proportional directional input, independent of the existing directional action.",
-    "onChange": "envTraffic.saPlaneSetKey('yawRightAxis',VALUE)"
+    "onChange": "envTraffic.saPlaneSetKey('yawRightAxis',VALUE,PLAYER)"
   },
   "envTraffic_saPlanePrimaryFire": {
     "cat": "vehicle",
     "order": 1717,
     "ctx": "tlua",
-    "actionMap": "EnvTrafficPlaneController",
+    "actionMap": "EnvTrafficPlaneWeapons",
     "title": "Primary Weapon (Plane)",
     "desc": "Aircraft-specific weapon button.",
-    "onDown": "envTraffic.saAircraftWeaponButton('primary',true)",
-    "onUp": "envTraffic.saAircraftWeaponButton('primary',false)"
+    "onDown": "envTraffic.saAircraftWeaponButton('primary',true,PLAYER)",
+    "onUp": "envTraffic.saAircraftWeaponButton('primary',false,PLAYER)"
   },
   "envTraffic_saPlaneSecondaryFire": {
     "cat": "vehicle",
     "order": 1718,
     "ctx": "tlua",
-    "actionMap": "EnvTrafficPlaneController",
+    "actionMap": "EnvTrafficPlaneWeapons",
     "title": "Secondary Weapon (Plane)",
     "desc": "Aircraft-specific weapon button.",
-    "onDown": "envTraffic.saAircraftWeaponButton('secondary',true)",
-    "onUp": "envTraffic.saAircraftWeaponButton('secondary',false)"
+    "onDown": "envTraffic.saAircraftWeaponButton('secondary',true,PLAYER)",
+    "onUp": "envTraffic.saAircraftWeaponButton('secondary',false,PLAYER)"
   },
   "envTraffic_saPlaneToggleGear": {
     "cat": "vehicle",
@@ -439,6 +449,24 @@
     "actionMap": "EnvTrafficPlaneController",
     "title": "Toggle Landing Gear (Plane)",
     "desc": "Switch retractable landing gear to manual control and toggle its requested position.",
-    "onDown": "envTraffic.saPlaneToggleGear()"
+    "onDown": "envTraffic.saPlaneToggleGear(PLAYER)"
+  },
+  "envTraffic_configUndo": {
+    "cat": "menuExtra",
+    "order": 1053,
+    "ctx": "tlua",
+    "actionMap": "EnvTrafficCarConfigHistory",
+    "onDown": "envTraffic.carConfigHistoryShortcut('undo')",
+    "title": "SAndreasNG Configuration: Undo",
+    "desc": "Undo customization while the SAndreasNG configuration page is open"
+  },
+  "envTraffic_configRedo": {
+    "cat": "menuExtra",
+    "order": 1054,
+    "ctx": "tlua",
+    "actionMap": "EnvTrafficCarConfigHistory",
+    "onDown": "envTraffic.carConfigHistoryShortcut('redo')",
+    "title": "SAndreasNG Configuration: Redo",
+    "desc": "Redo customization while the SAndreasNG configuration page is open"
   }
 }

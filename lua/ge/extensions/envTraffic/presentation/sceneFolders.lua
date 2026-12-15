@@ -95,6 +95,35 @@ function M.addToVehicle(owner,obj)
   owner.group:addObject(obj.obj)
 end
 
+local function hideMeshes(group,visible)
+  group=Sim.upcast(group)
+  for i=0,group:getCount()-1 do
+    local obj=group:getObject(i)
+    local class=obj:getClassName()
+    if class=='SimGroup' then hideMeshes(obj,visible)
+    elseif class=='ProceduralMesh' or class=='StaticShape' or class=='TSStatic' then
+      if not obj:isHidden() then
+        visible[#visible+1]=obj:getName()
+        obj:setHidden(true)
+      end
+    end
+  end
+end
+function M.setMissionDormant(owner,value)
+  if not owner then return end
+  if value then
+    local visible={}
+    hideMeshes(owner.group,visible)
+    owner.missionVisible=visible
+  else
+    for _,name in ipairs(owner.missionVisible) do
+      local obj=scenetree.findObject(name)
+      if obj then obj:setHidden(false) end
+    end
+    owner.missionVisible=nil
+  end
+end
+
 function M.destroyVehicle(owner)
   if not owner then return end
   if owner.group then

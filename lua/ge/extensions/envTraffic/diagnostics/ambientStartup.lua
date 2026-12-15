@@ -3,7 +3,7 @@
 local M={enabled=false,active=false,autoNative=false}
 local timing=require('envTraffic/startupTiming')
 local storage=require('envTraffic/config/storage')
-local C,report,expected,remaining,workerAttempt,serial,audioExpected,audioRemaining,cancelWorker
+local C,report,expected,remaining,workerAttempt,serial,cancelWorker
 local lastPath,lastError,lastStatus
 local modules={
   'fleet/core','fleet/vehicleResources','fleet/ambientDamage','catalog/catalog',
@@ -12,22 +12,42 @@ local modules={
   'presentation/hybridNative','presentation/materials','presentation/customCarSkin',
   'presentation/carLicensePlates','presentation/closureProcedural','presentation/sceneFolders',
   'presentation/spotlights','presentation/wheels','presentation/source2DFXLights','physics/fleetGroundContacts',
-  'bridge/workerBridge','audio/ambientCarrierPool','audio/voiceCatalog',
+  'bridge/workerBridge','audio/preparedEmitters','audio/ambientEngineSfx',
 }
 local function write(status,reason)
   report.status=status;report.reason=reason;report.wallMs=C.now()
   if report.syncStartMs then report.wallMsFromStartAmbient=report.wallMs-report.syncStartMs end
+  if report.primaryReadyMs then report.deferredReadyMs=report.primaryReadyMs-report.syncFinishedMs end
   if report.nativeBenchmarkPreludeMs then report.wallMsIncludingBenchmark=report.wallMs+report.nativeBenchmarkPreludeMs end
   report.ge=C.export()
   report.ge.unattributedWallMs=math.max(0,report.wallMs-report.ge.rootTotalMs)
+  report.ge.attributedPercent=report.wallMs>0 and 100*report.ge.rootTotalMs/report.wallMs or 0
+  report.ge.wallByPhase={setup=report.syncStartMs or report.wallMs,
+    sync=report.syncDurationMs or 0,deferred=report.syncFinishedMs and math.max(0,report.wallMs-report.syncFinishedMs) or 0}
+  report.ge.unattributedByPhase={}
+  for phase,ms in pairs(report.ge.wallByPhase) do
+    report.ge.unattributedByPhase[phase]=math.max(0,ms-(C.rootByPhase[phase] or 0))
+  end
+  if report.queuedBeforeCaptureMs then
+    local prelude=report.queuedBeforeCaptureMs+(report.nativeBenchmarkPreludeMs or 0)
+    report.wallMsFromGERequest=report.wallMs+prelude
+    if report.primaryReadyMs then report.readyMsFromGERequest=report.primaryReadyMs+prelude end
+  end
+  report.milestoneIntervals={}
+  local prev=0
+  for _,event in ipairs(C.timeline) do
+    report.milestoneIntervals[#report.milestoneIntervals+1]={endingAt=event.name,atMs=event.atMs,elapsedSincePriorMs=event.atMs-prev}
+    prev=event.atMs
+  end
   report.remainingActivePoses=remaining
-  report.remainingAudioCarriers=audioRemaining
   report.pendingActiveIds={}
   for id in pairs(expected) do report.pendingActiveIds[#report.pendingActiveIds+1]=id end
   table.sort(report.pendingActiveIds)
   local t=C.now()
-  local ok,err=pcall(jsonWriteFile,lastPath,report,true)
-  report.previousReportWriteMs=C.now()-t
+  local ok,err
+  if M.active then ok,err=pcall(C.call,'GE.profiler.checkpointIO',jsonWriteFile,lastPath,report,true)
+  else ok,err=pcall(jsonWriteFile,lastPath,report,true) end
+  if M.active then report.checkpointWriteMs=C.now()-t end
   if not ok or err==false or not FS:fileExists(lastPath) then
     lastError=ok and 'Startup JSON write failed or file missing' or tostring(err)
     log('E','EnvTraffic.AmbientStartup',lastError)
@@ -43,7 +63,7 @@ function M.finish(reason)
   C.uninstall()
   if cancelWorker and not report.workerDone then cancelWorker(serial,workerAttempt) end
   write(reason=='complete' and 'complete' or 'partial',reason)
-  C=nil;report=nil;expected=nil;remaining=nil;workerAttempt=nil;audioExpected=nil;audioRemaining=nil;cancelWorker=nil
+  C=nil;report=nil;expected=nil;remaining=nil;workerAttempt=nil;cancelWorker=nil
 end
 function M.setEnabled(value)
   M.enabled=value==true
@@ -98,11 +118,17 @@ end
 function M.workerBegin(cancel)
   if not M.active then return nil end
   workerAttempt=workerAttempt+1;report.workerDone=false;report.workerInstrumentationError=nil;cancelWorker=cancel
+  report.workerWindows[workerAttempt]={queueBeginMs=C.now()}
   C.mark('worker.configureQueued.begin',workerAttempt)
   return serial,workerAttempt
 end
 function M.workerReport(token,attempt,data)
   if not M.active or token~=serial then return end
+  local row=report.workerWindows[attempt]
+  if row then row.reportReceivedMs=C.now();row.beginToReportMs=row.reportReceivedMs-row.queueBeginMs
+    if row.queueEndMs then row.queueEndToReportMs=row.reportReceivedMs-row.queueEndMs end
+    if row.enteredReceivedMs then row.enteredToReportMs=row.reportReceivedMs-row.enteredReceivedMs end
+  end
   report.workerAttempts[#report.workerAttempts+1]={attempt=attempt,receivedAtMs=C.now(),data=data}
   if attempt==workerAttempt then
     report.workerDone=true;cancelWorker=nil
@@ -110,28 +136,25 @@ function M.workerReport(token,attempt,data)
   end
   C.mark('worker.configured.ack',attempt)
 end
-function M.audioRoster(slots,enabled,configured)
+function M.workerQueued(token,attempt)
+  if not M.active or token~=serial then return end
+  local row=report.workerWindows[attempt]
+  row.queueEndMs=C.now();row.queueSubmissionMs=row.queueEndMs-row.queueBeginMs
+  C.mark('worker.configureQueued.end',attempt)
+end
+function M.workerEntered(token,attempt)
+  if not M.active or token~=serial then return end
+  local row=report.workerWindows[attempt]
+  row.enteredReceivedMs=C.now();row.beginToEnteredAckMs=row.enteredReceivedMs-row.queueBeginMs
+  C.mark('worker.begin.ack',attempt)
+end
+function M.audioBank(bank,demand,target,before,after,ms)
+  report.audioBanks[#report.audioBanks+1]={bank=bank,demand=demand,targetPairs=target,existingPairs=before,preparedPairs=after,newPairs=after-before,allocationMs=ms}
+end
+function M.audioEmittersReady(pairs,mapped,unmapped,enabled,configured,newPairs)
   if not M.active then return end
-  local info={enabled=enabled,configured=configured,capacity=#slots,alreadySpawned=0,previousFailures=0,spawned=0,failed=0}
-  for _,slot in ipairs(slots) do
-    if slot.id then info.alreadySpawned=info.alreadySpawned+1
-    elseif slot.failed then info.previousFailures=info.previousFailures+1
-    elseif enabled and configured then audioExpected[slot.index]=true;audioRemaining=audioRemaining+1 end
-  end
-  report.audio=info;report.audioDone=audioRemaining==0
-  C.mark('audio.roster',{capacity=info.capacity,alreadySpawned=info.alreadySpawned,previousFailures=info.previousFailures,remaining=audioRemaining,enabled=enabled,configured=configured})
-  if report.audioDone then C.mark('audio.roster.terminal') end
-end
-function M.audioResult(slot)
-  if not M.active or not audioExpected[slot.index] or not (slot.id or slot.failed) then return end
-  audioExpected[slot.index]=nil;audioRemaining=audioRemaining-1
-  local info=report.audio
-  if slot.id then info.spawned=info.spawned+1 else info.failed=info.failed+1 end
-  C.mark('audio.carrier.terminal',{preset=slot.preset,spawned=slot.id~=nil})
-  if audioRemaining==0 then report.audioDone=true;C.mark('audio.roster.terminal') end
-end
-function M.audioDisabled()
-  if M.active and not report.audioDone then report.audioDone=true;C.mark('audio.disabled_during_startup') end
+  report.audio={enabled=enabled,configured=configured,preparedPairs=pairs,emitters=pairs*2,mapped=mapped,unmapped=unmapped,newPairs=newPairs,newEmitters=newPairs and newPairs*2}
+  C.mark('audio.emitters.ready',report.audio)
 end
 function M.renderFrame(dtReal)
   if not M.active or report.primaryReadyMs then return end
@@ -161,7 +184,32 @@ end
 function M.renderPhase(phase)
   if M.active and not report.primaryReadyMs then report.lastWarmupPhase=phase end
 end
-function M.run(fn,pool,benchmark)
+-- Called by stable extension entry points, not replaced engine hook references.
+function M.observe(key,original,...)
+  local capture,rec=C,report
+  if capture.observing or #capture.stack>0 then return original(...) end
+  capture.observing=true
+  if key=='onPreRender' then M.renderFrame(...) end
+  local start,prior=capture.now(),capture.rootMs
+  local function done(ok,...)
+    capture.observing=false
+    if C==capture and M.active then
+      local elapsed=capture.now()-start
+      local measured=capture.rootMs-prior
+      local residual=math.max(0,elapsed-measured)
+      capture.account('GE.callback.'..key..'.other',residual)
+      local row=rec.callbackTotals[key]
+      if not row then row={calls=0,totalMs=0,instrumentedChildMs=0,residualMs=0,maxMs=0};rec.callbackTotals[key]=row end
+      row.calls=row.calls+1;row.totalMs=row.totalMs+elapsed;row.instrumentedChildMs=row.instrumentedChildMs+measured
+      row.residualMs=row.residualMs+residual;row.maxMs=math.max(row.maxMs,elapsed)
+      if key=='onUpdate' then M.poll() end
+    end
+    if not ok then error((...),0) end
+    return ...
+  end
+  return done(pcall(original,...))
+end
+function M.run(fn,pool,benchmark,queuedMs)
   if not M.enabled then return fn(pool) end
   M.finish('superseded')
   local nativeBenchmark,benchmarkMs
@@ -172,17 +220,21 @@ function M.run(fn,pool,benchmark)
     nativeBenchmark=ok and result or {status='partial',error=tostring(result),unsafeCleanup=true}
   end
   serial=(serial or 0)+1;workerAttempt=0
-  C=timing.new();expected={};remaining=0;audioExpected={};audioRemaining=0
-  report={version=1,build='V1239',nativeActorFactory='direct-staticshape',requestedPool=pool or false,startedAt=os.date('!%Y-%m-%dT%H:%M:%SZ'),
-    mission=getMissionFilename(),workerAttempts={},meshDone=false,warmupDone=false,workerDone=false,audioDone=true,
+  C=timing.new();expected={};remaining=0
+  report={version=3,build='V1484',nativeActorFactory='direct-staticshape',requestedPool=pool or false,startedAt=os.date('!%Y-%m-%dT%H:%M:%SZ'),
+    mission=getMissionFilename(),workerAttempts={},workerWindows={},audioBanks={},callbackTotals={},queuedBeforeCaptureMs=queuedMs,meshDone=false,warmupDone=false,workerDone=false,
     renderFrames={},renderGapByPriorPhase={},renderFrameCount=0,maxRenderFrameDeltaMs=0,
     notes={'Wall clock milliseconds from hptimer:stop(); inclusive scopes overlap their children, selfMs is exclusive of measured children.',
       'GE uses hptimer wall milliseconds; VLUA uses platform-dependent os.clock milliseconds. Never add worker time to GE elapsed wall time.',
       'Engine calls include blocking native work. Native asynchronous resource loading, GPU execution and IPC compilation are not directly instrumented.',
       'Deferred mesh batch may also contain unrelated PMs; see object-name categories. Dormant jobs do not send poses.',
-      'Primary readiness and audio-carrier roster terminal time are separate milestones; the latter includes staggered pacing and failures, not proof of audible playback.',
+      'Engine emitter preparation is synchronous; the audio result records allocation, not proof of audible playback.',
       'GE update/presentation scopes after the synchronous call include ordinary traffic work during the readiness wait; they are not pure setup cost.',
-      'Capture adds timer, scope bookkeeping and checkpoint IO overhead. Unattributed wall time includes callback gaps, other engine work and concurrent activity.'}}
+      'Capture adds timer, scope bookkeeping and checkpoint IO overhead. Unattributed wall time includes callback gaps, other engine work and concurrent activity.',
+      'Callback residuals are exclusive of already measured child roots. Callbacks interrupted by capture termination and the initiating callback tail are not fully covered.',
+      'Worker begin acknowledgement is a GE round trip, not isolated one-way queue latency. Worker CPU clock and GE wall clock are not subtracted from one another.',
+      'GE request latency starts when the Lua queue request arrives; UI/IPC before that point is not measured. Final export time is outside readiness.',
+      'Mission-load resource preparation completed before Start Ambient is outside this capture. Other GE extensions and asynchronous native work are not attributed individually.'}}
   report.nativeBenchmark=nativeBenchmark
   report.nativeBenchmarkPreludeMs=benchmarkMs
   report.settings=require('envTraffic/traffic/populationManager').getSettings()
@@ -208,9 +260,9 @@ function M.run(fn,pool,benchmark)
     report.error=tostring(installError);M.finish('instrumentation_install_failed')
     return fn(pool)
   end
-  report.syncStartMs=C.now()
+  report.syncStartMs=C.now();C.phase="sync"
   local ok,a,b=pcall(C.call,'GE.Start Ambient',fn,pool)
-  report.syncFinishedMs=C.now()
+  report.syncFinishedMs=C.now();C.phase="deferred"
   report.syncDurationMs=report.syncFinishedMs-report.syncStartMs
   report.syncSucceeded=ok and a==true
   C.mark('GE.start.return',{ok=report.syncSucceeded})
@@ -229,9 +281,8 @@ function M.poll()
   if not M.active or not report.syncFinishedMs then return end
   if not report.primaryReadyMs and report.meshDone and report.warmupDone and report.workerDone and remaining==0 then
     report.primaryReadyMs=C.now();report.primaryReadyDurationMs=report.primaryReadyMs-report.syncStartMs;C.mark('primary.ready')
-    if not report.audioDone then write('waiting','audio_roster_pending') end
   end
-  if report.primaryReadyMs and report.audioDone then M.finish(report.workerInstrumentationError and 'worker_instrumentation_failed' or 'complete')
+  if report.primaryReadyMs then M.finish(report.workerInstrumentationError and 'worker_instrumentation_failed' or 'complete')
   elseif C.now()-report.syncFinishedMs>=120000 then M.finish('readiness_timeout') end
 end
 return M

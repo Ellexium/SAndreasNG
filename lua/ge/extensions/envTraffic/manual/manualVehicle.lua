@@ -143,7 +143,7 @@ function M.setIgnitionEnabled(value)
     M.engineStartRemaining=0
     M.engineStopRemaining=0
   elseif not M.disabled and state and not state.waterDisabled then
-    M.engineStartRemaining=require('envTraffic/audio/customSfxSettings').get().carStartSeconds
+    M.engineStartRemaining=require('envTraffic/config/vehicleRuntimeSettings').getPower().carStartSeconds
   end
   return true
 end
@@ -156,13 +156,13 @@ function M.setDisabled(value)
     if lighting.emergencyEnabled then M.setEmergencyLights(false) end
     M.engineStartRemaining=0
     if not wasDisabled then
-      M.engineStopDuration=require('envTraffic/audio/customSfxSettings').get().carStopRPMSeconds
+      M.engineStopDuration=require('envTraffic/config/vehicleRuntimeSettings').getPower().carStopRPMSeconds
       M.engineStopRemaining=M.engineStopDuration
       M.engineStopRPM=M.lastEngineAudioRPM
     end
   elseif wasDisabled and M.ignitionEnabled then
     M.engineStopRemaining=0
-    M.engineStartRemaining=require('envTraffic/audio/customSfxSettings').get().carStartSeconds
+    M.engineStartRemaining=require('envTraffic/config/vehicleRuntimeSettings').getPower().carStartSeconds
   end
   return true
 end
@@ -244,7 +244,7 @@ local function physicsTick(grab)
     or (inputs.handbrake or 0)>.5
     or (not (M.disabled or not M.ignitionEnabled or state.waterDisabled or M.engineStartRemaining>0) and ((inputs.throttle or 0)>.04
       or (inputs.reverse or 0)>.04 or (inputs.brake or 0)>.04))
-  if stableRest.keep(state,controlActive,terraEnvironment.waterSurfaceAt,PHYSICS_DT) then
+  if stableRest.keep(state,controlActive,terraEnvironment.waterWaveSurfaceAt,PHYSICS_DT) then
     -- Sleeping chassis physics stays suspended. Independent hinges and bumper
     -- springs still finish their own motion, without a chassis wake-up.
     if damageClosures.needsSleepAdvance() then damageClosures.advance(PHYSICS_DT) end
@@ -537,6 +537,7 @@ local function configureRoadwheelState()
       state.wheelBurnoutSpeed[i]=0
       state.wheelTreadSpeeds[i]=0
       state.springLimits[i]=0
+      state.surfaceSinkDepths[i]=0
     end
   end
 end
@@ -591,6 +592,7 @@ function M.spawn(placement,base)
     M.destroy(true)
     return false,lastError
   end
+  M.originalPaintColors=paintColors
   local smokeReady,smokeError=tireSmoke.prepareOwner(instanceId)
   if not smokeReady then
     -- A broken particle effect must not destroy a fully constructed car.
@@ -795,13 +797,6 @@ function M.rebuildProceduralVisuals()
   return true,count
 end
 
-function M.rebindCollisionMeshes(replacements)
-  visual=replacements[visual] or visual
-  scene.rebindCollisionMeshes(replacements)
-  presentation.rebindMeshes(replacements)
-  upgradeVisuals:rebindCollisionMeshes(replacements)
-  damageClosures.rebindCollisionMeshes(replacements)
-end
 
 function M.setLicensePlateText(text,design)
   if not activeModel or not manualHybridCar then return false,'No active GELua car' end
@@ -846,6 +841,25 @@ function M.getLicensePlate()
     maxLength=current.maxLength} or nil
 end
 
+function M.setMissionDormant(value)
+  if value then
+    M.releaseControls()
+    M.onPlayerVehicleSwitched(true)
+    customSfx.stopSiren(instanceId)
+    customSfx.resetSuspension('manualCar'..instanceSuffix)
+    skidSfx.remove('manual'..instanceSuffix)
+    terrainSfx.removeWheel('manual'..instanceSuffix)
+    scrapeSfx.remove('manual-body'..instanceSuffix)
+    skidmarks.resetAnchors(instanceId)
+    tireSmoke.reset(instanceId,true)
+    surfaceDust.reset(instanceId,true)
+    waterEffects.suspend('car',instanceId)
+    collisionBridge.restart(false)
+  end
+  lighting.setMissionDormant(value)
+  require('envTraffic/presentation/sceneFolders').setMissionDormant(scene.folder,value)
+end
+
 function M.destroy(preserveLamps,preserveDetached)
   customSfx.stopSiren(instanceId)
   M.engineStartRemaining=0;M.engineStopRemaining=0
@@ -875,6 +889,7 @@ function M.destroy(preserveLamps,preserveDetached)
   activeVariantIndex=nil
   activeExtras=nil
   paintColors=nil
+  M.originalPaintColors=nil
   paintFinish=nil
   selectedPaintJob=nil
   activeVisualOffset=nil
@@ -1127,7 +1142,7 @@ function M.getHandlingEditSnapshot()
     flags[flag.id]=bit.band(handlingSource.handlingFlags,bit.lshift(1,flag.bit))~=0
   end
   return {handlingId=handlingSource.name,values=values,original=original,
-    driveType=handlingSource.driveType,handlingFlags=handlingSource.handlingFlags,flags=flags}
+    driveType=handlingSource.driveType,originalDriveType=handlingOriginal.driveType,handlingFlags=handlingSource.handlingFlags,flags=flags}
 end
 local function installHandlingEdit(source)
   local converted=core.convertHandlingToGameUnits(source)
@@ -1174,6 +1189,20 @@ function M.setHandlingEdit(id,value)
   if source.suspensionUpperLimit<=source.suspensionLowerLimit then
     return false,'Suspension upper travel must exceed lower travel'
   end
+  installHandlingEdit(source)
+  return true
+end
+-- Restore one authored numeric field, including originals outside editor extrema.
+function M.resetHandlingEditField(id)
+  if not state or not handlingOriginal or not carHandlingFields.fieldById[id] then return false,'Unknown handling field' end
+  local source={}
+  for key,value in pairs(handlingSource) do source[key]=value end
+  if id=='centreOfMass.y' or id=='centreOfMass.z' then
+    local com=handlingSource.centreOfMass
+    source.centreOfMass={x=com.x,y=com.y,z=com.z}
+    source.centreOfMass[id:sub(-1)]=editValue(handlingOriginal,id)
+  else source[id]=handlingOriginal[id] end
+  if source.suspensionUpperLimit<=source.suspensionLowerLimit then return false,'Suspension upper travel must exceed lower travel' end
   installHandlingEdit(source)
   return true
 end
@@ -1394,6 +1423,10 @@ function M.onPreRender(dtReal,dtSim,showFleetCollision,showPoseComparison,showDu
   debugDrawer:drawLine(vec3(p.x,p.y,p.z),vec3(p.x+state.forward.x*1.6,p.y+state.forward.y*1.6,p.z+state.forward.z*1.6),ColorF(0.1,0.8,1,1),3)
 end
 
+function M.getPauseHighlightGeometry()
+  return presentation.renderPose or state,activeVehicle and activeVehicle.visualBounds
+end
+
 function M.getCameraTarget(viewOnly)
   if not state or (not viewOnly and not camera.enabled) then return nil end
   return carCamera.target(camera,presentation.renderPose or presentation.buildRenderPose(state,accumulator,rawPhysicsPresentation),chassisData,instanceId,viewOnly)
@@ -1467,13 +1500,24 @@ function M.getPaintSelection()
     paintJob=selectedPaintJob and selectedPaintJob.id,
     paintJobs=activeVehicle and activeVehicle.paintJobs and activeVehicle.paintJobs.options}
 end
-function M.applyPaintSelection(colors,finish)
+function M.applyPaintSelection(colors,finish,clearPaintJob)
   if not state or not activeVehicle or not manualHybridCar then return false,'No active car visuals' end
+  -- A persona repaint replaces the livery in the same native skin transaction.
+  local previousJob=clearPaintJob and selectedPaintJob
+  if previousJob then manualHybridCar.paintJob=nil end
   local nativeOK,reason=hybridNative.applyPaint(manualHybridCar,colors,finish,scene.replaceObject)
-  if not nativeOK then return false,reason end
+  if not nativeOK then
+    if previousJob then manualHybridCar.paintJob=previousJob end
+    return false,reason
+  end
   materialsOwner.applyPaint(colors,finish)
   upgradeVisuals:applyPaint(colors,finish)
   wheelUpgrades:applyPaint(colors,finish)
+  if previousJob then
+    selectedPaintJob=nil
+    materialsOwner.applyPaintJob(nil)
+    upgradeVisuals:applyPaintJob(nil)
+  end
   paintColors,paintFinish=colors,finish
   M.requestedPaintColors=colors
   M.requestedPaintFinish=finish
@@ -1580,10 +1624,11 @@ function M.getUpgradeChoices() return upgradeVisuals:choices() end
 function M.setAllowAllUpgrades(value) upgradeVisuals:setAllowAll(value);return true end
 function M.getAllowAllUpgrades() return upgradeVisuals:getAllowAll() end
 function M.getInstalledUpgrades() return upgradeVisuals:installed() end
+function M.getUpgradeInstallMode(category) return upgradeVisuals:installMode(category) end
 function M.getWheelChoices() return wheelUpgrades:choices() end
 function M.setWheelUpgrade(id,name) return wheelUpgrades:set(id,name) end
-function M.setUpgrade(category,name)
-  local ok,reason=upgradeVisuals:set(category,name)
+function M.setUpgrade(category,name,installMode)
+  local ok,reason=upgradeVisuals:set(category,name,installMode)
   if ok then
     local replacement=(category=='FrontBumpers' and 'bump_front') or
       (category=='RearBumpers' and 'bump_rear')
@@ -1706,8 +1751,10 @@ function M.estimateStraightLinePerformance()
   return core.estimateStraightLinePerformance(state)
 end
 
+function M.getModel() return activeModel or chosenVehicleModel or 'none' end
+
 function M.getManagerStatus()
-  return {model=activeModel or chosenVehicleModel or 'none',
+  return {model=M.getModel(),
     active=enabled and state~=nil,waterDisabled=state and state.waterDisabled==true,disabled=M.disabled,cameraEnabled=camera.enabled,
     visualMode=presentation.visualMode,visualObjects=#scene.objects,visualError=visualError}
 end

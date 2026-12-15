@@ -5,6 +5,7 @@ local settings=require('envTraffic/config/surfaceDustSettings')
 local particleTime=require('envTraffic/presentation/particleTime')
 local terra=require('envTraffic/bridge/terraEnvironment')
 local lod=require('envTraffic/presentation/lod')
+local views={}
 local sqrt,abs,min,max=math.sqrt,math.abs,math.min,math.max
 local prefix='EnvTrafficTerrainDustV1076_'
 local texture='art/shapes/particles/smoke.png'
@@ -542,7 +543,7 @@ local function updateLayer(node,rows,rates,scale,id,strength,enabled,x,y,z)
   if not node.active then node.object:setActive(true);node.active=true end
   return 1
 end
-local function process(group,cfg,camera,rangeSq,dustPreview,debrisPreview)
+local function process(group,cfg,rangeSq,dustPreview,debrisPreview)
   local dustCount,debrisCount=0,0
   for i=1,6 do
     local w=group.wheels[i]
@@ -557,12 +558,7 @@ local function process(group,cfg,camera,rangeSq,dustPreview,debrisPreview)
     if debrisPreview and i==1 and lastContact then
       debrisId=debrisPreviewId;debris=1;px,py,pz=lastContact.x,lastContact.y,lastContact.z+.08
     end
-    local within=false
-    if dust>.01 or debris>.01 then
-      local dx,dy,dz=0,0,0
-      if camera then dx,dy,dz=px-camera.x,py-camera.y,pz-camera.z end
-      within=dx*dx+dy*dy+dz*dz<=rangeSq
-    end
+    local within=(dust>.01 or debris>.01) and lod.withinCameraDistance(views,px,py,pz,rangeSq)
     local dry=within and (dustPreview or debrisPreview or not wet(w))
     dustCount=dustCount+updateLayer(group.nodes[i],profileData,dustRates,7,id,dust,dry and (cfg.enabled or dustPreview),px,py,pz)
     debrisCount=debrisCount+updateLayer(group.debrisNodes[i],debrisData,debrisRates,6,debrisId,debris,dry and (cfg.debrisEnabled or debrisPreview),px,py,pz)
@@ -614,14 +610,14 @@ function M.tick(dt)
     for _,group in pairs(groups) do if group.pending then pending=true;break end end
     if not pending then return end
   end
-  local camera=lod.distanceReference()
+  lod.collectCameras(views)
   local rangeSq=cfg.drawDistanceM*cfg.drawDistanceM
   local count,debrisCount=0,0
   for id,group in pairs(groups) do
     local showPreview=id=='preview' and (preview or debrisPreview)
     if group.pending and clock-group.seen>.2 then clearObservation(group);stop(group) end
     if group.pending or group.emitting or showPreview then
-      local dustNow,debrisNow=process(group,cfg,camera,rangeSq,preview and id=='preview',debrisPreview and id=='preview')
+      local dustNow,debrisNow=process(group,cfg,rangeSq,preview and id=='preview',debrisPreview and id=='preview')
       count=count+dustNow;debrisCount=debrisCount+debrisNow
     end
   end

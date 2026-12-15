@@ -119,6 +119,13 @@ function M.new(instanceId,materialsOwner)
   function L.noState()
     spotlights.updateManual(nil,nil,false,nil,nil,nil,instanceId)
   end
+  function L.setMissionDormant(value)
+    emergencyLights.setMissionDormant(L.controller,value)
+    if value then
+      spotlights.updateManual(nil,nil,false,nil,nil,nil,instanceId)
+      source2DFX.hide(sourceKey)
+    end
+  end
   function L.destroy(car,preserveSwitches)
     if L.controller then emergencyLights.destroy(L.controller,car) end
     L.controller=nil

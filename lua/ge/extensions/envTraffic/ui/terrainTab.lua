@@ -161,6 +161,13 @@ local function drawTerrainTab(snapshot,manualCar)
         if w.class=='River' then
           im.TextUnformatted('Spline-flow direction estimation: '..(w.flowDirectionReadable and 'available' or 'unavailable'))
         end
+        if w.waveStatus then
+          im.TextUnformatted(string.format('Displacement waves: %s | authored maximum offset %.3f m',w.waveStatus,w.waveAmplitudeBoundM))
+          local coeff=w.waveCoefficients
+          for i=1,#coeff,4 do
+            im.TextUnformatted(string.format('  Wave: amplitude %.3f m | speed %.3f rad/s | direction %.3f %.3f',coeff[i],coeff[i+1],-coeff[i+2],-coeff[i+3]))
+          end
+        end
         local keys={}
         for key in pairs(w.properties or {}) do keys[#keys+1]=key end
         table.sort(keys)
@@ -180,7 +187,7 @@ local function drawTerrainTab(snapshot,manualCar)
     'the raw terrain height as support. Real road/bridge meshes can still be used via the static-ray fallback.')
   im.TextWrapped('Terra owns detection and scene rescans; EnvTraffic owns this checkbox and physics response. ' ..
     'The exclusion toggle saves under /settings/envtraffic/terrain_settings.json. ' ..
-    'Changes to hole painting in World Editor require saving the terrain and rescanning. ' ..
+    'Terrain and water are rescanned on World Editor open and close; save terrain edits before closing. ' ..
     'Unknown .ter versions and unavailable transforms are not guessed.')
   if terrainSection('blocks','Active TerrainBlocks') then
     for i,b in ipairs(t.terrains or {}) do

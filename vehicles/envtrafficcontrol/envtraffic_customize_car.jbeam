@@ -1,0 +1,6 @@
+{
+  "envtraffic_customize_car_open": {
+    "information": {"authors": "EnvTraffic", "name": "Open Menu", "description": "Open Menu"},
+    "slotType": "envtraffic_customize_car"
+  }
+}

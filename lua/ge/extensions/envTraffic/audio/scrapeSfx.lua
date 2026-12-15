@@ -212,8 +212,7 @@ function M.observe(key,x,y,z,speed,supportCount,resting)
   if key=='' or not (finite(x) and finite(y) and finite(z) and finite(speed)) then return false end
   local cfg=settings.get()
   local v=owned[key]
-  if not cfg.enabled or not cfg.scrapeEnabled or resting or (supportCount or 0)<1
-      or not inRange(x,y,z,cfg.scrapeMaxDistance) then
+  if not cfg.enabled or not cfg.scrapeEnabled or resting or (supportCount or 0)<1 then
     if v then v.seen=clock-1 end
     return false
   end

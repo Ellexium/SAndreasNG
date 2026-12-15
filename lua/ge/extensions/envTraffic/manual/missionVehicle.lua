@@ -14,14 +14,28 @@ function M.trace(event,fmt,...)
 end
 
 function M.begin(mission,settings,control)
-  if mission.background or session then return end
+  if mission.background or (session and session.phase~='outro' and session.phase~='exit') then return end
   local traffic=mission.setupModules and mission.setupModules.traffic
   local useTraffic=settings and settings.setupModuleTraffic
   if useTraffic==nil and traffic then useTraffic=traffic.useTraffic end
   serial=serial+1
-  session={serial=serial,missionId=mission.id,hosts={},phase='starting',keepTraffic=traffic and traffic.usePrevTraffic and useTraffic}
+  local keepTraffic=not not (traffic and traffic.usePrevTraffic and useTraffic)
+  if session then
+    session.previousKeepTraffic=session.keepTraffic
+    session.serial=serial;session.missionId=mission.id;session.mission=mission
+    session.phase='starting';session.keepTraffic=keepTraffic
+    session.startCarrierId=session.carrierId
+    session.actorsResolved=nil;session.retainedId=nil;session.rebind=nil
+    session.actorSetupKnown=nil;session.cleanupModule=nil;session.actorsFinal=nil;session.pendingActorId=nil
+    session.activationIssued=nil;session.warned=nil
+    for _,host in pairs(session.hosts) do host.sent=nil;host.ack=nil end
+    return session
+  end
+  session={serial=serial,missionId=mission.id,mission=mission,hosts={},heldHosts={},phase='starting',keepTraffic=keepTraffic}
+  guihooks.trigger('EnvTrafficTrafficChanged')
   if control.selected and control.targetKind=='gelua' and control.targetId then
     session.carrierId=control.id
+    session.startCarrierId=control.id
     session.id=control.targetId
     session.initialFree=commands.isFreeCamera()
     session.initialCamera=not session.initialFree and core_camera.getActiveCamName() or nil
@@ -35,6 +49,65 @@ function M.begin(mission,settings,control)
   return session
 end
 
+-- A flowgraph Mission Cleanup node may override the manager's initial stash
+-- after onAnyMissionChanged. Discover it once, then observe its own completion.
+function M.resolveActors(started,missionId)
+  if not session or session.actorsFinal or (session.phase~='starting' and session.phase~='running') or (missionId and missionId~=session.missionId) then return end
+  local mission=session.mission
+  local setup=mission.setupData
+  local starting=mission._startingInfo
+  if not starting or not setup or not setup._hasStashedVehicles or setup._stashVehicleIds then return end
+  if not session.actorSetupKnown and (started or session.phase=='running') then
+    session.actorSetupKnown=true
+    if session.id and mission.mgr then
+      for node in mission.mgr:allNodes() do
+        if node.nodeType=='mission/preClean' then
+          session.cleanupModule=mission.mgr.modules.mission
+          break
+        end
+      end
+    end
+  end
+  local waiting=not session.actorSetupKnown or (session.cleanupModule and not session.cleanupModule.processed)
+  local retained,pending
+  local id=session.startCarrierId
+  if session.id and id and starting.vehId==id then
+    local stashed=setup.stashedVehicles[id]
+    if stashed~=true then
+      retained=session.id
+    elseif waiting and be:getPlayerVehicleID(0)==id then
+      -- A temporary native deactivation is not permission to release the actor.
+      retained=session.id
+      pending=session.id
+    elseif not waiting and not session.cleanupModule and not mission.setupModules.vehicles.enabled then
+      local v=be:getObjectByID(id)
+      if v and v:getActive() and be:getPlayerVehicleID(0)==id then retained=session.id end
+    end
+  end
+  local first=not session.actorsResolved
+  local changed=first or session.retainedId~=retained
+  local resumed=session.pendingActorId~=nil and pending==nil and retained~=nil
+  session.retainedId=retained
+  session.pendingActorId=pending
+  session.actorsResolved=true
+  session.actorsFinal=not waiting or not session.id
+  if changed or resumed then return session,first,changed,resumed end
+end
+function M.pendingActorId() return session and session.pendingActorId end
+function M.holdActorHost(id)
+  local host=id and session.hosts[id]
+  if host then session.heldHosts[id]=host;session.hosts[id]=nil end
+end
+function M.releaseActorHost(id)
+  local host=id and session.heldHosts[id]
+  if host then
+    session.heldHosts[id]=nil;session.hosts[id]=host
+    session.hostsParked=true;session.activationIssued=nil
+  end
+end
+function M.discardsPlacement(id)
+  return session and id~=nil and session.actorsResolved and session.id==id and (session.retainedId~=id or session.pendingActorId==id)
+end
 function M.parkHosts()
   local player=be:getPlayerVehicle(0)
   local playerId=player and player:getID()
@@ -144,7 +217,7 @@ end
 function M.beginOutro(missionId)
   if not session or session.phase=='outro' or session.phase=='exit' or session.missionId~=missionId then return end
   session.phase='outro'
-  if logging then M.trace('outro.begin','player=%s camera=%s free=%s',tostring(be:getPlayerVehicleID(0)),tostring(core_camera.getActiveCamName()),tostring(commands.isFreeCamera())) end
+  if logging then M.trace('outro.begin','player=%s camera=%s free=%s',tostring(be:getPlayerVehicleID(0)),tostring((core_camera.getActiveCamName())),tostring((commands.isFreeCamera()))) end
   return session
 end
 
@@ -168,6 +241,7 @@ end
 
 function M.requestRebind(id)
   if not session or not session.id or not id or be:getPlayerVehicleID(0)~=id then return false end
+  if session.phase~='exit' and (M.discardsPlacement(session.id) or (not session.actorsResolved and id~=session.startCarrierId)) then return false end
   local carrier=be:getObjectByID(id)
   if not carrier or carrier:getJBeamFilename()~='envtrafficcontrol' then return false end
   if session.carrierId~=id then
@@ -209,9 +283,8 @@ function M.poll(dt,control)
   if not session then return end
   local manager=gameplay_missions_missionManager
   local busy=manager.getForegroundMissionId() or manager.getCurrentTaskdataTypeOrNil()
-  if session.phase=='starting' and busy then return end
   if busy then
-    if session.phase=='running' and advanceHosts(dt) and session.rebind and core_camera.getActiveCamName()~='path' then
+    if session.phase=='running' and not session.pendingActorId and advanceHosts(dt) and session.rebind and core_camera.getActiveCamName()~='path' then
       session.rebind=nil
       return session,'rebind'
     end
@@ -220,6 +293,11 @@ function M.poll(dt,control)
   if session.phase~='exit' then
     session.phase='exit'
     session.exitStep=0
+    if next(session.heldHosts) then
+      for id,host in pairs(session.heldHosts) do session.hosts[id]=host end
+      session.heldHosts={}
+      session.hostsParked=true;session.activationIssued=nil;session.warned=nil
+    end
     if logging then M.trace('exit.idle') end
     return
   end
@@ -296,6 +374,7 @@ function M.clear()
     carrier.playerUsable=session.playerUsable
   end
   session=nil
+  guihooks.trigger('EnvTrafficTrafficChanged')
 end
 
 return M

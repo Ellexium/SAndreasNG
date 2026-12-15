@@ -34,6 +34,8 @@ local MUZZLE_SMOKE_SECONDS=0.22
 local MUZZLE_SMOKE_POOL=3
 local clock,lastShot,serial=0,-1000,0
 local lastMissileShot=-1000
+local cannonLastShotByOwner=setmetatable({}, {__mode='k'})
+local unownedCannon={}
 local missileLastShotByOwner=setmetatable({}, {__mode='k'})
 local gunLastShotByOwner=setmetatable({}, {__mode='k'})
 local projectileById={}
@@ -499,7 +501,7 @@ local function gunWorkerPoint(b,hit,kind,targetId)
   if dot(delta,b.initialForward)<0.12 then return end
   return p
 end
-local function impactEffect(b,kind,where,target)
+local function impactEffect(b,kind,where,target,impacts)
   if b.gun then
     -- Water entry owns all subsequent impact presentation for this bullet.
     if b.waterImpactPlayed then return end
@@ -514,7 +516,14 @@ local function impactEffect(b,kind,where,target)
   else
     local pos=where or visualCenter(b)
     if b.missile then
-      explosionBody.spawn(pos,false,'Missile')
+      local directAircraft
+      for _,hit in ipairs(impacts or {}) do
+        if hit[10]==2 and hit[12]~=0 then
+          directAircraft=directAircraft or {}
+          directAircraft[hit[9]]=true
+        end
+      end
+      explosionBody.spawn(pos,false,'Missile',nil,nil,directAircraft)
       if kind=='water' then explosionBody.waterSplash(pos) end
     else destructionVfx.impact(pos,target) end
   end
@@ -529,7 +538,7 @@ function M.appendCollisionBodies(rows)
       b.serial=b.serial+1
       rows[#rows+1]={entityId=b.entityId,generation=b.generation,serial=b.serial,
         definition=b.definition,state=st,visualPose=st,
-        ownerEntityId=b.ownerEntityId,projectile=true,
+        ownerEntityId=b.ownerEntityId,projectile=b.gun and 2 or b.missile and 1 or 3,
         isHelicopter=true,wheelSupport=0}
     end
   end
@@ -568,7 +577,7 @@ function M.applyCollisionResponse(id,generation,seq,dvx,dvy,dvz,dtx,dty,dtz,dpx,
     (type(source)=='table' and v(tonumber(source[1]) or st.pos.x,
       tonumber(source[2]) or st.pos.y,tonumber(source[3]) or st.pos.z) or visualCenter(b))
   if not b.impactTriggered then
-    impactEffect(b,'worker',contact,target and target>0 and kind and {kind=kind,id=target} or nil)
+    impactEffect(b,'worker',contact,target and target>0 and kind and {kind=kind,id=target} or nil,impacts)
     if b.gun and target and contact and healthSettings.get().gunEnabled>=0.5 then
       if kind=='gelua' then
         local entity=geLuaRegistry.get(target)
@@ -586,10 +595,6 @@ function M.applyCollisionResponse(id,generation,seq,dvx,dvy,dvz,dtx,dty,dtz,dpx,
     end
     if kind=='gelua' and target then
       local entity=geLuaRegistry.get(target)
-      if b.missile and entity and (entity.kind=='plane' or entity.kind=='helicopter') then
-        require('envTraffic/diagnostics/aircraftComponents').onImpact(entity.instance,entity.kind,
-          {point=contact,speed=length(incomingVelocity),impulse=length(incomingVelocity)*b.mass,mass=b.mass})
-      end
       if not b.gun and entity and entity.kind=='car' and entity.instance.onTankProjectileImpact then
         entity.instance.onTankProjectileImpact(contact,incomingVelocity)
       end
@@ -616,14 +621,17 @@ local function ownerCannotFire(owner)
   local status=owner.getManagerStatus()
   return status.disabled or status.waterDisabled
 end
-function M.fire(pos,dir,owner)
+function M.fire(pos,dir,owner,reloadOwner)
   if ownerCannotFire(owner) then return false,'Vehicle disabled or submerged' end
   if not pos or not dir then return false,'No articulated tank muzzle available' end
-  if clock-lastShot<cfg.get().shellReload then return false,'Cannon reloading' end
+  local key=reloadOwner or owner or unownedCannon
+  local previous=cannonLastShotByOwner[key]
+  if previous and clock-previous<cfg.get().shellReload then return false,'Cannon reloading' end
   local body=makeBody(v(pos.x,pos.y,pos.z),v(dir.x,dir.y,dir.z),owner)
   if not body then return false,'Invalid muzzle direction' end
   active[#active+1]=body
   burstMuzzleSmoke(pos)
+  cannonLastShotByOwner[key]=clock
   lastShot=clock
   return true
 end
@@ -968,6 +976,7 @@ function M.clear()
   missileSfx.clear()
   removeSmokeObjects()
   active={};projectileById={};clock=0;lastShot=-1000;lastMissileShot=-1000
+  cannonLastShotByOwner=setmetatable({}, {__mode='k'})
   missileLastShotByOwner=setmetatable({}, {__mode='k'})
   gunLastShotByOwner=setmetatable({}, {__mode='k'})
 end

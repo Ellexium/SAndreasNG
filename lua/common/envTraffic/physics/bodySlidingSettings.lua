@@ -2,6 +2,7 @@
 local M={}
 local defaults={
   carRoof=0.50999999, carSide=0.379999995, carUnderside=0.00999999978,
+  carUndersideSoftGround=0.5, -- GE terrain material contribution; not a VLua tuning field.
   aircraftFactor=0.5, aircraftGearless=0.7, aircraftGearIntact=0.449999988,
   boatFactor=0.55, heliSkidSlide=1, heliSkidYaw=0,
   massExponent=0.35, referenceMassKg=1500,

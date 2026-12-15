@@ -1,4 +1,4 @@
--- GELua instance authority: ID, lifecycle, selection and collision reply routing.
+-- GELua actor inventory, UI selection, lifecycle and collision reply routing.
 -- Vehicle-type adapters own their own physics and resource implementation.
 local M={}
 local grabber=require('envTraffic/ui/vehicleGrabber')
@@ -8,6 +8,7 @@ local fuel=require('envTraffic/physics/vehicleFuel')
 local healthSettings=require('envTraffic/config/healthSettings')
 local entities={}
 local order={}
+local dormant={}
 local kinds={}
 local nextId=1
 local selected=nil
@@ -41,6 +42,7 @@ function M.getTypes()
   return out
 end
 function M.get(id) return entry(id) end
+function M.isDormant(id) return dormant[id]~=nil end
 function M.selected() return entities[selected] end
 function M.selectedId() return selected end
 function M.setDisabled(id,value)
@@ -68,8 +70,9 @@ function M.collisionDamage(id,speed,mass,observedBefore,observedAfter)
   -- Collision qualification is independent from HP damage and its cooldown.
   if (e.kind=='plane' or e.kind=='helicopter') and not e.aircraftSecondaryExploded then
     if not e.explosionLocked then
-      if not e.aircraftImpactAge then
-        e.aircraftImpactSpeed=math.max(speed,e.aircraftTickStartSpeed or 0)
+      if observedBefore and not e.aircraftImpactAge then
+        e.aircraftImpactSpeed=observedBefore
+        e.aircraftImpactAfter=observedAfter
         e.aircraftImpactAge=0
       end
     elseif e.aircraftSecondaryReady and observedBefore and observedBefore>observedAfter then
@@ -111,7 +114,6 @@ end
 local function resetAircraftCrash(e)
   e.aircraftImpactSpeed=nil
   e.aircraftImpactAge=nil
-  e.aircraftTickStartSpeed=nil
   e.aircraftImpactAfter=nil
   e.aircraftSecondaryExploded=nil
   e.aircraftSecondaryReady=nil
@@ -160,6 +162,10 @@ function M.each(fn,arg)
     if e then fn(e,arg) end
   end
 end
+function M.eachAll(fn,arg)
+  M.each(fn,arg)
+  for _,e in pairs(dormant) do fn(e,arg) end
+end
 function M.list()
   local rows={}
   M.each(function(e)
@@ -176,40 +182,66 @@ function M.list()
   end)
   return rows
 end
-function M.deselect(nativeOwnsCamera)
-  local current=entry(selected)
-  if current then
-    current.instance.releaseControls()
-    if nativeOwnsCamera then current.instance.onPlayerVehicleSwitched(true)
-    else current.instance.setCameraEnabled(false) end
+-- Selection is an inventory/UI fact. Player entry and camera transitions are
+-- explicitly orchestrated by envTraffic, not by actor creation or selection.
+local function setSelection(id)
+  if selected~=id then
+    log('I','EnvTraffic.OwnershipTrace','SELECTION_CHANGED old='..tostring(selected)..' new='..tostring(id))
+    selected=id
+    guihooks.trigger('EnvTrafficManageRosterChanged')
   end
-  selected=nil
-  return true
 end
-function M.select(id,deferCamera)
+function M.deselect() setSelection(nil);return true end
+function M.select(id)
   local target=entry(id)
   if not target then return false,'unknown GELua vehicle ID '..tostring(id) end
   if not target.playerSelectable then return false,'Pursuit Manager helicopter is not player-selectable' end
-  if lifecycle and lifecycle.beforeSelect then
-    local ok,reason=lifecycle.beforeSelect(target)
-    if not ok then return false,reason end
-  end
-  if selected and entities[selected] and selected~=target.id then
-    entities[selected].instance.releaseControls()
-    if deferCamera then entities[selected].instance.onPlayerVehicleSwitched(true)
-    else entities[selected].instance.setCameraEnabled(false) end
-  end
-  selected=target.id
-  if deferCamera then return true end
-  return target.instance.setCameraEnabled(true)
+  setSelection(target.id)
+  return true
 end
-function M.spawn(kind,selection,placement,audioCarriers,playerSelectable)
+function M.stashForMission(retainId,onlyId)
+  local count=0
+  for i=#order,1,-1 do
+    local id=order[i]
+    if id~=retainId and (not onlyId or id==onlyId) then
+      local e=entities[id]
+      grabber.cancel(e)
+      if selected==id then setSelection(nil) end
+      if lifecycle and lifecycle.onDormant then lifecycle.onDormant(e) end
+      e.instance.setMissionDormant(true)
+      dormant[id]=e
+      entities[id]=nil
+      table.remove(order,i)
+      count=count+1
+    end
+  end
+  return count
+end
+function M.restoreMissionActor(id)
+  local e=dormant[id]
+  if not e then return false end
+  dormant[id]=nil
+  entities[id]=e
+  order[#order+1]=id
+  table.sort(order)
+  e.instance.setMissionDormant(false)
+  if lifecycle and lifecycle.onWake then lifecycle.onWake(e) end
+  return true
+end
+function M.restoreMissionActors()
+  local ids={}
+  for id in pairs(dormant) do ids[#ids+1]=id end
+  table.sort(ids)
+  for _,id in ipairs(ids) do M.restoreMissionActor(id) end
+  return #ids
+end
+function M.spawn(kind,selection,placement,audioCarriers,playerSelectable,skipPrimaryCarrier)
   local adapter=kinds[kind]
   if not adapter then return false,'GELua '..tostring(kind)..' has no registered vehicle implementation' end
   local id=nextId
   local rig=adapter.create(id)
   assert(type(rig)=='table' and type(rig.getManagerStatus)=='function' and
-    type(rig.getCollisionBridgeState)=='function' and type(rig.setCameraEnabled)=='function' and
+    type(rig.getModel)=='function' and type(rig.getCollisionBridgeState)=='function' and type(rig.setCameraEnabled)=='function' and
     type(rig.releaseControls)=='function' and
     type(rig.getResetPose)=='function' and type(rig.resetPhysics)=='function' and
     type(rig.getHudTelemetry)=='function' and type(rig.isWaterDisabled)=='function' and
@@ -221,7 +253,7 @@ function M.spawn(kind,selection,placement,audioCarriers,playerSelectable)
   local home=rig.getResetPose()
   assert(home,'GELua vehicle must publish a spawn pose')
   entities[id]={id=id,kind=kind,instance=rig,spawn=pose.copy(home),
-    home=pose.copy(home),recovery=nil,disabled=false,playerSelectable=playerSelectable~=false,
+    home=pose.copy(home),disabled=false,playerSelectable=playerSelectable~=false,
     audioCarrierDisabled=kind=='car' and audioCarriers==false or nil}
   local e=entities[id]
   if kind=='car' then
@@ -239,22 +271,17 @@ function M.spawn(kind,selection,placement,audioCarriers,playerSelectable)
   updateAircraftPower(e)
   order[#order+1]=id
   if lifecycle and lifecycle.afterSpawn then
-    local prepared,why=lifecycle.afterSpawn(entities[id])
+    local prepared,why=lifecycle.afterSpawn(entities[id],skipPrimaryCarrier)
     if not prepared then
       entities[id]=nil;order[#order]=nil;rig.destroy()
-      if lifecycle.onEmpty and #order==0 then lifecycle.onEmpty() end
+      if lifecycle.onEmpty and #order==0 and next(dormant)==nil then lifecycle.onEmpty() end
       return false,why
     end
   end
-  if placement then return true,id end
-  local cameraOk,cameraWhy=M.select(id)
-  return true,id,cameraOk and nil or cameraWhy
+  if e.playerSelectable then guihooks.trigger('EnvTrafficManageRosterChanged') end
+  log('I','EnvTraffic.OwnershipTrace','ACTOR_CREATED id='..id..' class='..kind..' selectable='..tostring(e.playerSelectable))
+  return true,id
 end
-function M.spawnCar(path) return M.spawn('car',path) end
-function M.spawnHelicopter(model) return M.spawn('helicopter',model) end
-function M.spawnPlane(model) return M.spawn('plane',model) end
-function M.spawnHovercraft(model) return M.spawn('hovercraft',model) end
-function M.spawnBoat(model) return M.spawn('boat',model) end
 -- Final selector placement is the initial spawn anchor, before any recovery or Home save.
 function M.placeAt(id,targetPose)
   local e=entry(id)
@@ -265,7 +292,7 @@ function M.placeAt(id,targetPose)
   local initial=pose.copy(e.instance.getResetPose())
   e.spawn=initial
   e.home=pose.copy(initial)
-  e.recovery=nil
+  e.nativeResetAnchor=nil
   return true
 end
 function M.saveHome(id)
@@ -275,17 +302,6 @@ function M.saveHome(id)
   if not current then return false,'GELua vehicle has no active transform' end
   e.home=pose.copy(current)
   return true
-end
--- A recovery is independent of both the native Home and the immutable spawn pose.
-function M.saveRecovery(id)
-  local e=entry(id)
-  if not e then return false,'unknown GELua vehicle ID '..tostring(id) end
-  e.recovery=pose.copy(e.instance.getResetPose())
-  return true
-end
-function M.hasRecovery(id)
-  local e=entry(id)
-  return e and e.recovery~=nil or false
 end
 function M.reset(id,destination)
   local e=entry(id)
@@ -303,11 +319,6 @@ function M.reset(id,destination)
   if lifecycle and lifecycle.onReset then lifecycle.onReset(e) end
   e.instance.setDisabled(false)
   return e.instance.resetPhysics(pose.copy(destination or e.home))
-end
-function M.resetToRecovery(id)
-  local e=entry(id)
-  if not e then return false,'unknown GELua vehicle ID '..tostring(id) end
-  return M.reset(id,e.recovery or e.home)
 end
 function M.recoverInPlace(id)
   local e=entry(id)
@@ -351,40 +362,40 @@ end
 function M.remove(id)
   local e=entry(id)
   if not e then return false,'unknown GELua vehicle ID '..tostring(id) end
-  if selected==e.id then
-    e.instance.setCameraEnabled(false)
-    selected=nil
-  end
-  if lifecycle and lifecycle.beforeRemove then lifecycle.beforeRemove(e) end
+  local wasSelected=selected==e.id
+  if wasSelected then setSelection(nil) end
+  if lifecycle and lifecycle.beforeRemove then lifecycle.beforeRemove(e,wasSelected) end
   grabber.cancel(e)
   e.instance.destroy()
   entities[e.id]=nil
+  log('I','EnvTraffic.OwnershipTrace','ACTOR_REMOVED id='..e.id..' class='..e.kind)
   for i=#order,1,-1 do
     if order[i]==e.id then table.remove(order,i);break end
   end
-  if lifecycle and lifecycle.onEmpty and #order==0 then lifecycle.onEmpty() end
+  if lifecycle and lifecycle.onEmpty and #order==0 and next(dormant)==nil then lifecycle.onEmpty() end
+  if e.playerSelectable then guihooks.trigger('EnvTrafficManageRosterChanged') end
   return true
 end
-function M.clear() for i=#order,1,-1 do M.remove(order[i]) end end
+function M.clear()
+  -- Teardown owns both inventories. Do not wake actors just to destroy them.
+  for id,e in pairs(dormant) do
+    entities[id]=e;order[#order+1]=id;dormant[id]=nil
+  end
+  for i=#order,1,-1 do M.remove(order[i]) end
+end
 function M.cancelGrab() grabber.cancel() end
 function M.grabOwnsMouse() return grabber.ownsMouse() end
-function M.update(dt,grabs,frozenId)
+function M.update(dt,grabs,frozenId,additionalFrozenIds)
   collisionClock=collisionClock+math.max(0,dt or 0)
   local checkWater=collisionClock>=nextWaterCheck
   if checkWater then nextWaterCheck=collisionClock+0.2 end
   for i=1,#order do
     local e=entities[order[i]]
-    if e and e.id~=frozenId then
+    if e and e.id~=frozenId and not (additionalFrozenIds and additionalFrozenIds[e.id]) then
       local aircraft=e.kind=='plane' or e.kind=='helicopter'
-      local before
-      if aircraft and not e.explosionLocked then
-        before=e.instance.getHudTelemetry()
-      end
-      e.aircraftTickStartSpeed=before
       if aircraft then updateAircraftPower(e) end
       e.instance.onUpdate(dt,aircraft and e.explosionLocked and not e.aircraftSecondaryExploded,
         e.aircraftSecondaryReady,grabs[e])
-      e.aircraftTickStartSpeed=nil
       if aircraft and e.aircraftImpactAge and not e.aircraftSecondaryExploded then
         local cfg=healthSettings.get()
         local incoming=e.aircraftImpactSpeed
@@ -404,25 +415,27 @@ function M.update(dt,grabs,frozenId)
           end
         end
       end
+      local waterDisabled=e.instance.isWaterDisabled()
       if aircraft then
-        if e.disabled then
+        local rotorLost=e.kind=='helicopter' and e.instance.getGrabPhysicsState().mainRotorDetached
+        if e.disabled or waterDisabled or rotorLost then
           e.aircraftSmokeDisabledAt=e.aircraftSmokeDisabledAt or collisionClock
         else
           e.aircraftSmokeDisabledAt=nil
         end
-      end
-      if aircraft and collisionClock>=e.nextAircraftSmokeAt then
-        e.nextAircraftSmokeAt=collisionClock+1
-        local cfg=healthSettings.get()
-        if cfg.aircraftSmokeEnabled>=0.5 and e.health<=cfg.maximum*cfg.aircraftSmokeBelowHp/100
-            and not e.waterLocked and not e.explosionLocked
-            and (not e.aircraftSmokeDisabledAt or collisionClock-e.aircraftSmokeDisabledAt<5) then
-          if lifecycle and lifecycle.onAircraftSmoke then
-            e.aircraftSmoking=lifecycle.onAircraftSmoke(e)==true
+        if collisionClock>=e.nextAircraftSmokeAt then
+          e.nextAircraftSmokeAt=collisionClock+1
+          local cfg=healthSettings.get()
+          if cfg.aircraftSmokeEnabled>=0.5 and (rotorLost or e.health<=cfg.maximum*cfg.aircraftSmokeBelowHp/100)
+              and not waterDisabled and not e.waterLocked and not e.explosionLocked
+              and (not e.aircraftSmokeDisabledAt or collisionClock-e.aircraftSmokeDisabledAt<5) then
+            if lifecycle and lifecycle.onAircraftSmoke then
+              e.aircraftSmoking=lifecycle.onAircraftSmoke(e)==true
+            end
+          elseif e.aircraftSmoking then
+            if lifecycle and lifecycle.onAircraftSmokeStop then lifecycle.onAircraftSmokeStop(e) end
+            e.aircraftSmoking=false
           end
-        elseif e.aircraftSmoking then
-          if lifecycle and lifecycle.onAircraftSmokeStop then lifecycle.onAircraftSmokeStop(e) end
-          e.aircraftSmoking=false
         end
       end
       if e.kind=='car' and collisionClock>=e.nextCarSmokeAt then
@@ -439,30 +452,32 @@ function M.update(dt,grabs,frozenId)
         end
         if smoking and lifecycle and lifecycle.onCarSmoke then lifecycle.onCarSmoke(e) end
       end
-      local waterDisabled=e.instance.isWaterDisabled()
       if fuel.update(e,dt,e.instance.getFuelLoad(),not (e.disabled or waterDisabled)) then
         e.fuelWasDisabled=e.disabled
         e.disabled=true
         e.instance.setDisabled(true)
       end
-      if checkWater and not e.waterLocked and waterDisabled then
+      -- Amphibious aircraft already own reversible flooding in aircraftWater.
+      -- Only ordinary vehicles acquire the permanent registry lock.
+      if checkWater and not e.waterLocked and waterDisabled
+          and not (aircraft and e.instance.getGrabPhysicsState().waterAmphibious) then
         e.waterLocked=true
         M.setDisabled(e.id,true)
       end
     end
   end
 end
-function M.render(realDt,simDt,showCollision,showPoseComparison,showDummies,frozenId)
+function M.render(realDt,simDt,showCollision,showPoseComparison,showDummies,frozenId,additionalFrozenIds)
   for i=1,#order do
     local e=entities[order[i]]
-    if e then e.instance.onPreRender(realDt,e.id==frozenId and 0 or simDt,showCollision,showPoseComparison,showDummies) end
+    if e then e.instance.onPreRender(realDt,(e.id==frozenId or (additionalFrozenIds and additionalFrozenIds[e.id])) and 0 or simDt,showCollision,showPoseComparison,showDummies) end
   end
 end
-function M.collisionBodies()
+function M.collisionBodies(excludedId)
   local count=0
   for i=1,#order do
     local e=entities[order[i]]
-    if e then
+    if e and e.id~=excludedId then
       local b=e.instance.getCollisionBridgeState()
       if b then
         b.entityId=e.id
@@ -476,7 +491,35 @@ end
 function M.response(id,generation,serial,...)
   local e=entry(id)
   if not e then return false end
-  return e.instance.applyTrafficCollisionResponse(generation,serial,...)
+  local accepted=e.instance.applyTrafficCollisionResponse(generation,serial,...)
+  if accepted and (e.kind=='plane' or e.kind=='helicopter') and not e.explosionLocked then
+    local impacts=select(11,...)
+    if impacts then
+      -- One authoritative contact per explosive projectile, not one per manifold point.
+      local bestByProjectile
+      for _,hit in ipairs(impacts) do
+        if (hit[12] or 0)~=0 then
+          bestByProjectile=bestByProjectile or {}
+          local best=bestByProjectile[hit[9]]
+          local strength=hit[4]^2+hit[5]^2+hit[6]^2
+          if not best or strength>best[4]^2+best[5]^2+best[6]^2 then
+            bestByProjectile[hit[9]]=hit
+          end
+        end
+      end
+      if bestByProjectile then
+        local components=require('envTraffic/diagnostics/aircraftComponents')
+        for _,hit in pairs(bestByProjectile) do
+          local ok,kind=components.onExplosiveProjectileImpact(e.instance,e.kind,hit[12])
+          if ok and kind=='body' then
+            if lifecycle and lifecycle.onAircraftCrash then lifecycle.onAircraftCrash(e,false) end
+            break
+          end
+        end
+      end
+    end
+  end
+  return accepted
 end
 
 local carFactory=require('envTraffic/manual/manualVehicle')

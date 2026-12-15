@@ -5,7 +5,7 @@
 -- and SI/Game unit mapping remain calibrated, NOT a byte-identical port.
 local M={}
 local towAssist=require("envTraffic/physics/towAssist")
-local powerSettings=require('envTraffic/audio/customSfxSettings')
+local powerSettings=require('envTraffic/config/vehicleRuntimeSettings')
 local nativeAero=require('envTraffic/physics/heliNativeAero')
 local controlForces=require('envTraffic/config/helicopterControlForces')
 local ballistic=require('envTraffic/physics/aircraftBallisticWreck')
@@ -212,13 +212,13 @@ local function updatePowerRamp(s,dt)
     if s.damageTailRotorLost then s.tailSpinRearm=true;s.tailSpinFullSeconds=0 end
     return
   end
-  local duration=powerSettings.get().heliPowerRampSeconds
+  local duration=powerSettings.getPower().heliPowerRampSeconds
   s.powerRampElapsed=(s.powerRampElapsed or 0)+dt
   s.powerFactor=duration==0 and 1 or math.min(1,s.powerRampElapsed/duration)
   if s.rotorObstructed then s.powerFactor=0;s.powerRampElapsed=0 end
   if s.tailSpinRearm and s.powerFactor>=1 then
     s.tailSpinFullSeconds=s.tailSpinFullSeconds+dt
-    if s.tailSpinFullSeconds>=powerSettings.get().heliTailSpinDelay then s.tailSpinRearm=false end
+    if s.tailSpinFullSeconds>=powerSettings.getPower().heliTailSpinDelay then s.tailSpinRearm=false end
   end
 end
 -- The powered RPM remains exclusively an engine/flight input. Free shaft
@@ -297,8 +297,8 @@ local function stepCore(s,dt)
   local target=off and windmill or (obstructed and math.min(.20,availableRPM) or availableRPM)
   -- A rotor obstruction is not an engine startup/shutdown. Decelerate quickly
   -- and independently of the user's normal spin timing configuration.
-  local spinSeconds=off and powerSettings.get().heliSpinDownSeconds
-    or (obstructed and .35 or powerSettings.get().heliSpinUpSeconds)
+  local spinSeconds=off and powerSettings.getPower().heliSpinDownSeconds
+    or (obstructed and .35 or powerSettings.getPower().heliSpinUpSeconds)
   local delta=target-s.rotorRPM
   s.rotorRPM=s.rotorRPM+(spinSeconds==0 and delta or clamp(delta,-dt/spinSeconds,dt/spinSeconds))
   if off and target==0 and s.rotorRPM<.001 then s.rotorRPM=0 end
@@ -425,12 +425,12 @@ local function stepCore(s,dt)
   local bankTurnAccel=-sin(clamp(rollAngle,-PI/2,PI/2))*bankTurnAuthority*clamp(gains.roll,0,3)
   bankTurnAccel=clamp(bankTurnAccel,-1.35,1.35)
   yawAccel=yawAccel+bankTurnAccel
-  if s.damageTailRotorLost and not (s.disabled or s.waterDisabled or s.tailBoomGroundShutdown or s.tailSpinRearm) and powerSettings.get().heliTailSpinEnabled then
+  if s.damageTailRotorLost and not (s.disabled or s.waterDisabled or s.tailBoomGroundShutdown or s.tailSpinRearm) and powerSettings.getPower().heliTailSpinEnabled then
     -- Tail anti-torque is no longer available. Main rotor reaction torque
     -- remains; yaw pedal and tail-rotor damping cannot arrest the spin.
     -- It grows with rotor RPM / collective rather than current airspeed.
     local reaction=clamp((s.rotorRPM or 0),0,1)
-    local tailAudio=powerSettings.get()
+    local tailAudio=powerSettings.getPower()
     yawAccel=reaction*(tailAudio.heliTailSpinBaseTorque*tailAudio.heliTailSpinRotorGain+tailAudio.heliTailSpinCollectiveGain*clamp(s.collective or 0,0,1))
   end
   s.debug.bankTurnAccel=bankTurnAccel

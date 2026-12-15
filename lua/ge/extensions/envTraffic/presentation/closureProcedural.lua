@@ -130,22 +130,6 @@ function M.rebindMeshes(c,replacements)
   if c.exhaust then assembly(c.exhaust) end
 end
 
-function M.rebindCollisionMeshes(c,replacements)
-  local rebind=require('envTraffic/presentation/pmMaterialFirst').rebindFields
-  local function slot(s)
-    rebind(s,replacements)
-    rebind(s.objs,replacements)
-    rebind(s.last,replacements)
-  end
-  local function part(p)
-    slot(p)
-    for _,lamp in ipairs(p.lamps or {}) do slot(lamp) end
-  end
-  for _,p in pairs(c.parts) do part(p) end
-  for _,p in pairs(c.detached) do part(p) end
-  if c.parked then for _,p in pairs(c.parked.parts) do part(p) end end
-  if c.exhaust then part(c.exhaust) end
-end
 
 -- Spawn-time preparation is distinct from the optional renderer selection.
 -- Every eligible closure is prepared once, including attached light states.

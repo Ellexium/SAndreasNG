@@ -181,6 +181,7 @@ end
 function M.new(instanceId,scene,setBasis,plate,applyGlass)
   local owner={}
   local installed={}
+  local choiceProjection
   local vehicle,nativeCar,closures,doubleExhaust
   local anchorsByName={}
   local colors,finish=nil,nil
@@ -657,6 +658,7 @@ function M.new(instanceId,scene,setBasis,plate,applyGlass)
   function owner.clear(self)
     for _,record in pairs(rendered) do free(record.parts) end
     rendered,installed,anchorsByName={},{},{}
+    choiceProjection=nil
     otherCosmetics,otherSerial={},0
     otherChoiceCache=nil
     adjustable,selectedList,lastBasis={},{},nil
@@ -674,12 +676,77 @@ function M.new(instanceId,scene,setBasis,plate,applyGlass)
   function owner.getAllowAll(self) return allowAll end
   function owner.choices(self)
     if not vehicle then return {},0,0,{} end
-    return inventory.forModel(vehicle.model,(vehicle.ide or {}).wheel_upgrade_class,allowAll)
+    local wheelClass=(vehicle.ide or {}).wheel_upgrade_class
+    local groups,count,assets,errors=inventory.forModel(vehicle.model,wheelClass,allowAll)
+    if not next(installed) then return groups,count,assets,errors end
+    if choiceProjection and choiceProjection.source==groups then
+      return choiceProjection.result,count,assets,errors
+    end
+    -- Catalog rows are cached and shared across actors. Project installed state
+    -- into fresh group records; never add an incompatible part to install choices.
+    local result,byCategory={},{}
+    for _,group in ipairs(groups) do
+      local row={name=group.name,options=group.options,unsupported=group.unsupported}
+      result[#result+1]=row
+      byCategory[row.name]=row
+    end
+    local fullGroups=inventory.forModel(vehicle.model,wheelClass,true)
+    local fullByCategory={}
+    for _,group in ipairs(fullGroups) do fullByCategory[group.name]=group end
+    local missing={}
+    for category,id in pairs(installed) do
+      local entry=rendered[category]
+      local row=byCategory[category]
+      if not row then
+        row={name=category,options={},unsupported=true}
+        byCategory[category]=row
+        missing[category]=row
+      end
+      local first=entry and entry.parts[1]
+      row.adjustPart=first and first.part.name
+      for _,option in ipairs(row.options) do
+        if option.id==id then row.installedOption=option;break end
+      end
+      if not row.installedOption then
+        local full=fullByCategory[category]
+        if full then
+          row.labelOptions=full.options
+          for _,option in ipairs(full.options) do
+            if option.id==id then row.installedOption=option;break end
+          end
+        end
+        -- The rendered instance still owns its metadata even after an asset refresh.
+        if not row.installedOption then
+          local part=first and first.part
+          row.installedOption={id=id,label=part and part.displayName or id,
+            compatible=part and part.compatible}
+        end
+      end
+    end
+    -- Preserve catalog category order even for installed-only categories.
+    if next(missing) then
+      result={}
+      for _,group in ipairs(fullGroups) do
+        local row=byCategory[group.name]
+        if row then result[#result+1]=row;byCategory[group.name]=nil end
+      end
+      local remainder={}
+      for category in pairs(byCategory) do remainder[#remainder+1]=category end
+      table.sort(remainder)
+      for _,category in ipairs(remainder) do result[#result+1]=byCategory[category] end
+    end
+    choiceProjection={source=groups,result=result}
+    return result,count,assets,errors
   end
   function owner.installed(self) return installed end
-  function owner.set(self,category,partId)
+  function owner.installMode(self,category)
+    local entry=rendered[category]
+    if entry then return entry.allowAll end
+  end
+  function owner.set(self,category,partId,installMode)
     if not vehicle then return false,'No active GELua car' end
-    local groups=self:choices()
+    if installMode==nil then installMode=allowAll end
+    local groups=inventory.forModel(vehicle.model,(vehicle.ide or {}).wheel_upgrade_class,installMode)
     local option
     for _,group in ipairs(groups) do
       if group.name==category then
@@ -704,7 +771,7 @@ function M.new(instanceId,scene,setBasis,plate,applyGlass)
         local anchorName=anchorFor(part)
         local anchor=anchorName and anchorsByName[anchorName]
         local estimated=false
-        if not anchor and allowAll then
+        if not anchor and installMode then
           anchor=estimatedAnchor(part,anchorsByName,vehicle)
           estimated=anchor~=nil
         end
@@ -715,7 +782,7 @@ function M.new(instanceId,scene,setBasis,plate,applyGlass)
           return false,'Reconvert '..vehicle.model..': upgrade dummy rotations are missing'
         end
         local parent=part.damageParent
-        if allowAll and (estimated or not part.compatible[vehicle.model]) and
+        if installMode and (estimated or not part.compatible[vehicle.model]) and
             (not parent or not (closures and closures.parts[parent])) then
           local suggested=({Spoilers='boot',Bonnets='bonnet',Vents='bonnet',
             FrontBumpers='bump_front',RearBumpers='bump_rear',
@@ -764,8 +831,9 @@ function M.new(instanceId,scene,setBasis,plate,applyGlass)
     end)
     if not ok then free(nextParts);return false,tostring(reason) end
     if old then free(old.parts) end
-    rendered[category]=option and {parts=nextParts} or nil
+    rendered[category]=option and {parts=nextParts,allowAll=installMode} or nil
     installed[category]=partId
+    choiceProjection=nil
     history,historyIndex,activeGesture={},0,nil
     indexAdjustments()
     return true
@@ -1282,23 +1350,6 @@ function M.new(instanceId,scene,setBasis,plate,applyGlass)
           rec.visible=nil
           applyScale(rec)
         end
-      end
-    end
-  end
-  function owner.rebindCollisionMeshes(self,replacements)
-    local rebind=require('envTraffic/presentation/pmMaterialFirst').rebindFields
-    local function record(rec)
-      rebind(rec,replacements)
-      rebind(rec.lightObjects,replacements)
-      rebind(rec.mirrorObjects,replacements)
-      rebind(rec.fragmentOverlay,replacements)
-      rebind(rec.fragmentMirrorOverlay,replacements)
-      for _,lamp in ipairs(rec.lamps) do rebind(lamp.objects,replacements) end
-    end
-    for _,group in pairs(rendered) do
-      for _,rec in ipairs(group.parts) do
-        record(rec)
-        if rec.mirrorCompanion then record(rec.mirrorCompanion) end
       end
     end
   end

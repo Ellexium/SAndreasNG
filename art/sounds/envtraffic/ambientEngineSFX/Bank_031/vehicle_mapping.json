@@ -1,0 +1,52 @@
+{
+  "bank_id": 37,
+  "bank_name": "COBRA_D",
+  "genrl_bank_index_zero_based": 30,
+  "genrl_bank_number_one_based": 31,
+  "source_folder": "Bank_031",
+  "source_numbering_offset": 6,
+  "vehicles": [
+    {
+      "model_id": 402,
+      "model": "buffalo",
+      "audio_type": "AE_CAR",
+      "player_bank": "COBRA_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 411,
+      "model": "infernus",
+      "audio_type": "AE_CAR",
+      "player_bank": "COBRA_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 494,
+      "model": "hotring",
+      "audio_type": "AE_CAR",
+      "player_bank": "COBRA_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 502,
+      "model": "hotrina",
+      "audio_type": "AE_CAR",
+      "player_bank": "COBRA_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 602,
+      "model": "alpha",
+      "audio_type": "AE_CAR",
+      "player_bank": "COBRA_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    }
+  ],
+  "source": "https://raw.githubusercontent.com/gta-reversed/gta-reversed/master/source/game_sa/Audio/Entities/AEVehicleAudioEntity.VehicleAudioSettings.h",
+  "notes": ""
+}

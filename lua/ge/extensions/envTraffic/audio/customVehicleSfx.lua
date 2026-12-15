@@ -2,8 +2,10 @@
 local M={}
 local lod=require('envTraffic/presentation/lod')
 local profiler=require('envTraffic/diagnostics/profiler')
-local settings=require('envTraffic/audio/customSfxSettings')
+local settings=require('envTraffic/config/vehicleRuntimeSettings')
 local prepared=require('envTraffic/audio/preparedEmitters')
+local engineProfiles=require('envTraffic/audio/saEngineProfiles')
+local healthSettings=require('envTraffic/config/healthSettings')
 local loops={}
 local held={}
 local seen={}
@@ -47,10 +49,10 @@ local function audioFile(path)
       or canonical:find('..',1,true) then return nil end
   return '/'..canonical
 end
-local function near(x,y,z)
+local function hornNear(x,y,z)
   local listener=lod.distanceReference()
   if not listener then return true end
-  local cfg=settings.get()
+  local cfg=settings.getAudio()
   local dx,dy,dz=x-listener.x,y-listener.y,z-listener.z
   return dx*dx+dy*dy+dz*dz<=cfg.maxDistance*cfg.maxDistance
 end
@@ -73,12 +75,10 @@ end
 local function stop(v)
   if v then prepared.release(v) end
 end
-local MAX_SHOTS=20
-function M.oneShot(path,x,y,z,volume,pitch,duration,forced)
-  local cfg=settings.get()
-  if not forced and not cfg.enabled then return false end
+function M.oneShot(path,x,y,z,volume,pitch,duration)
+  local cfg=settings.getAudio()
+  if not cfg.enabled then return false end
   if not (finite(x) and finite(y) and finite(z)) then return false end
-  if not near(x,y,z) and not forced then statistics.filtered=statistics.filtered+1;return false end
   local chosen=prepared.shot(path,clock)
   if not chosen then
     statistics.missing=statistics.missing+1
@@ -106,7 +106,29 @@ local function loopStop(key)
   local v=loops[key]
   if v then stop(v);loops[key]=nil end
 end
-local function loopSet(key,path,x,y,z,volume,pitch,deferPosition,forcePosition)
+-- Aircraft pose has an orthonormal right/forward/up basis. Native cone axis
+-- is local +Y; rear uses the same basis rotated 180 degrees about local Z.
+local function placeDirectionalVoice(v,pose)
+  local r,f,u=pose.right,pose.forward,pose.up
+  local m00,m01,m02=r.x,f.x,u.x
+  local m10,m11,m12=r.y,f.y,u.y
+  local m20,m21,m22=r.z,f.z,u.z
+  local x,y,z,w
+  local tr=m00+m11+m22
+  if tr>0 then
+    local t=math.sqrt(tr+1)*2;w=.25*t;x=(m21-m12)/t;y=(m02-m20)/t;z=(m10-m01)/t
+  elseif m00>m11 and m00>m22 then
+    local t=math.sqrt(1+m00-m11-m22)*2;w=(m21-m12)/t;x=.25*t;y=(m01+m10)/t;z=(m02+m20)/t
+  elseif m11>m22 then
+    local t=math.sqrt(1+m11-m00-m22)*2;w=(m02-m20)/t;x=(m01+m10)/t;y=.25*t;z=(m12+m21)/t
+  else
+    local t=math.sqrt(1+m22-m00-m11)*2;w=(m10-m01)/t;x=(m02+m20)/t;y=(m12+m21)/t;z=.25*t
+  end
+  local p=pose.pos
+  if v.coneDirection==1 then v.obj:setPosRot(p.x,p.y,p.z,-x,-y,-z,w)
+  else v.obj:setPosRot(p.x,p.y,p.z,-y,x,-w,-z) end
+end
+local function loopSet(key,path,x,y,z,volume,pitch,deferPosition,forcePosition,aircraftPose)
   if not path or not finite(x) or not finite(y) or not finite(z) or volume<=0.001 then
     loopStop(key);return false
   end
@@ -121,7 +143,8 @@ local function loopSet(key,path,x,y,z,volume,pitch,deferPosition,forcePosition)
     local ok,err=pcall(function()
       local at=v.position
       at.x,at.y,at.z=x,y,z
-      obj:setPosition(at)
+      if v.coneDirection then placeDirectionalVoice(v,aircraftPose)
+      else obj:setPosition(at) end
       gain(obj,volume,pitch)
       obj:play()
     end)
@@ -243,7 +266,7 @@ function M.previewHorn(path)
   hornStop('hornPreview');hornPreviewPath=nil
   if not path or not path:match('^art/sounds/envtraffic/horns/') or not audioFile(path) then return false end
   local at=lod.distanceReference() or zeroPosition
-  if hornSet('hornPreview',path,at.x,at.y,at.z,settings.get().hornGain) then
+  if hornSet('hornPreview',path,at.x,at.y,at.z,settings.getAudio().hornGain) then
     hornPreviewPath=path
     return true
   end
@@ -251,7 +274,7 @@ function M.previewHorn(path)
 end
 function M.isHornPreviewing(path) return hornPreviewPath==path end
 function M.refreshDistance()
-  local cfg=settings.get()
+  local cfg=settings.getAudio()
   local function update(o)
     if o then
       local ok,err=pcall(function()
@@ -270,7 +293,7 @@ function M.toggleHorn(def,pos)
     hornStop('manualHorn')
     return false
   end
-  local cfg=settings.get()
+  local cfg=settings.getAudio()
   local path=source(def).horn
   if not cfg.enabled or not cfg.hornEnabled or not pos or not path then return false end
   if not hornSet('manualHorn',path,pos.x,pos.y,pos.z,cfg.hornGain) then return false end
@@ -279,7 +302,7 @@ function M.toggleHorn(def,pos)
   return true
 end
 function M.hornTick(def,pos)
-  local cfg=settings.get()
+  local cfg=settings.getAudio()
   if not manualHornOn or not cfg.enabled or not cfg.hornEnabled or not pos then
     manualHornOn=false;hornStop('manualHorn');return
   end
@@ -289,12 +312,12 @@ function M.hornTick(def,pos)
   end
 end
 function M.honk(def,pos,forced,timedKey)
-  local cfg=settings.get()
+  local cfg=settings.getAudio()
   if not cfg.enabled or not cfg.hornEnabled then return false end
   local sound=source(def).horn
   if not (pos and sound) then return false end
   if timedKey then
-    if not forced and not near(pos.x,pos.y,pos.z) then
+    if not forced and not hornNear(pos.x,pos.y,pos.z) then
       statistics.filtered=statistics.filtered+1
       return false
     end
@@ -304,7 +327,7 @@ function M.honk(def,pos,forced,timedKey)
     statistics.played=statistics.played+1
     return true
   end
-  if not forced and not near(pos.x,pos.y,pos.z) then
+  if not forced and not hornNear(pos.x,pos.y,pos.z) then
     statistics.filtered=statistics.filtered+1;return false
   end
   serial=serial+1
@@ -315,7 +338,7 @@ function M.honk(def,pos,forced,timedKey)
   return true
 end
 function M.doorClose(def,pos)
-  local cfg=settings.get()
+  local cfg=settings.getAudio()
   if not cfg.enabled or not cfg.doorEnabled or not pos then return false end
   return M.oneShot(source(def).doorClose,pos.x,pos.y,pos.z,cfg.doorGain,1,1.25)
 end
@@ -366,7 +389,6 @@ local function springVoiceUpdate(key,owner,cfg)
   end
 end
 local function springStart(key,owner,pos,point,wheel,initial,first,rate,cfg)
-  if not near(pos.x,pos.y,pos.z) then return end
   local voice=prepared.acquire('spring',SPRING_PATH)
   if not voice then return end
   local at=voice.position
@@ -392,7 +414,7 @@ function M.suspension(contacts,pos,dt,sourceKey)
   sourceKey=sourceKey or 'manualCar'
   assert(type(sourceKey)=='string' and sourceKey~='', 'Suspension SFX source key required')
   local owner=compression[sourceKey]
-  local cfg=settings.get()
+  local cfg=settings.getAudio()
   if not cfg.enabled or not cfg.springEnabled or not pos or not contacts then
     if owner then springStop(sourceKey,owner);compression[sourceKey]=nil end
     return
@@ -469,7 +491,7 @@ local blockedStatus={
 local blockedDecision={[18]=true,[28]=true}
 function M.ambient(carsIterator,dt)
   local tp=profiler.begin(false)
-  local cfg=settings.get()
+  local cfg=settings.getAudio()
   if not cfg.enabled or not cfg.hornEnabled or not cfg.trafficHornEnabled then return end
   if type(carsIterator)~='function' then return end
   ambientScanEpoch=ambientScanEpoch+1
@@ -517,7 +539,7 @@ function M.ambient(carsIterator,dt)
   profiler.finish('audio.trafficHornSelection',tp,nil,1)
 end
 function M.ambientHornPresentation()
-  local cfg=settings.get()
+  local cfg=settings.getAudio()
   for key,car in pairs(ambientHornOwners) do
     if car.dormant or car.paused or car.disabled or not cfg.enabled or not cfg.hornEnabled or not cfg.trafficHornEnabled then
       hornStop(key,true);timedHorns[key]=nil
@@ -532,7 +554,7 @@ end
 function M.driverHorn(key,def,pos,held)
   local id='driverHorn:'..key
   if not held then hornStop(id);return true end
-  local cfg=settings.get()
+  local cfg=settings.getAudio()
   local path=source(def).horn
   if not cfg.enabled or not cfg.hornEnabled or not path or not pos then return false end
   return hornSet(id,path,pos.x,pos.y,pos.z,cfg.hornGain)
@@ -548,7 +570,7 @@ function M.sirenTick(id,def,pos,disabled)
   if not mode then return false end
   if disabled then M.stopSiren(id);return false end
   local key='carSiren:'..id
-  local cfg=settings.get()
+  local cfg=settings.getAudio()
   local path=(source(def).sirens or EMPTY)[mode]
   if not cfg.enabled or not cfg.sirenEnabled or not pos then
     loopStop(key);return false
@@ -580,37 +602,47 @@ local tankAudioConfig=require('envTraffic/audio/tankAudioSettings')
 local TANK_YAW='/art/sounds/envtraffic/tank/turret_rotate.wav'
 local TANK_PITCH='/art/sounds/envtraffic/tank/turret_rotate.wav' -- independent playback layer until a second WAV is supplied
 local TANK_FIRE='/art/sounds/envtraffic/tank/cannon_fire_edited.wav'
-local tankEnvelopes={yaw=0,pitch=0}
-local function tankLayer(axis,path,velocity,maximum,pos,dt)
+local tankEnvelopes={}
+local tankMotorFrame=0
+function M.beginTankMotorFrame() tankMotorFrame=tankMotorFrame+1 end
+local function tankLayer(state,axis,path,velocity,maximum,pos,dt)
   local cfg=tankAudioConfig.get()
-  local volumeKey=axis..'Gain'
-  local desired=math.min(1,math.abs(tonumber(velocity) or 0)/math.max(1,maximum))
-  local old=tankEnvelopes[axis] or 0
+  local desired=math.min(1,math.abs(velocity)/math.max(1,maximum))
+  local old=state[axis]
   local duration=desired>old and cfg[axis..'FadeIn'] or cfg[axis..'FadeOut']
-  local delta=(tonumber(dt) or 0)/math.max(duration,0.01)
+  local delta=dt/math.max(duration,0.01)
   local level=old+math.max(-delta,math.min(delta,desired-old))
-  tankEnvelopes[axis]=level
-  local key='tankMotor_'..axis
+  state[axis]=level
+  local key=state.prefix..axis
   if pos and level>0.001 then
-    loopSet(key,path,pos.x,pos.y,pos.z,cfg[volumeKey]*level,cfg[axis..'Pitch'])
+    loopSet(key,path,pos.x,pos.y,pos.z,cfg[axis..'Gain']*level,cfg[axis..'Pitch'])
   else loopStop(key) end
 end
-function M.tankMotorTick(turret,pos,dt,limits)
-  local enabled=settings.get().enabled
-  tankLayer('yaw',TANK_YAW,enabled and turret and turret.yawVelocity or 0,
-    limits and limits.yawSpeed or 45,pos,dt)
-  tankLayer('pitch',TANK_PITCH,enabled and turret and turret.pitchVelocity or 0,
-    limits and limits.pitchSpeed or 25,pos,dt)
+function M.tankMotorTick(owner,turret,pos,dt,limits)
+  local state=tankEnvelopes[owner]
+  local enabled=settings.getAudio().enabled
+  local yaw=enabled and turret.yawVelocity or 0
+  local pitch=enabled and turret.pitchVelocity or 0
+  if not state then
+    if yaw==0 and pitch==0 then return end
+    state={yaw=0,pitch=0,prefix='tankMotor:'..tostring(owner)..':'}
+    tankEnvelopes[owner]=state
+  end
+  state.frame=tankMotorFrame
+  tankLayer(state,'yaw',TANK_YAW,yaw,limits.yawSpeed,pos,dt)
+  tankLayer(state,'pitch',TANK_PITCH,pitch,limits.pitchSpeed,pos,dt)
+end
+function M.endTankMotorFrame()
+  for owner,state in pairs(tankEnvelopes) do
+    if state.frame~=tankMotorFrame or (state.yaw==0 and state.pitch==0) then
+      loopStop(state.prefix..'yaw');loopStop(state.prefix..'pitch');tankEnvelopes[owner]=nil
+    end
+  end
 end
 function M.tankFire(pos)
   if not pos then return false end
   local cfg=tankAudioConfig.get()
   return M.oneShot(TANK_FIRE,pos.x,pos.y,pos.z,cfg.fireGain,cfg.firePitch,cfg.fireDuration)
-end
-local function startupEnvelope(age,fade,pitchTime,ratio)
-  local volume=fade==0 and 1 or min(1,age/fade)
-  local pitch=pitchTime==0 and 1 or min(1,age/pitchTime)
-  return volume,ratio+(1-ratio)*pitch
 end
 -- Snapshot each active engine voice once at shutdown; no new sound is started.
 local function shutdownVoices(owner,ids,dt,fade,pitchTime,ratio)
@@ -641,70 +673,159 @@ local function shutdownVoices(owner,ids,dt,fade,pitchTime,ratio)
     end
   end
 end
-function M.helitick(state,descriptor,entityId,dt,rearX,rearY,rearZ)
-  local keys=heliKeys[entityId or 0]
-  if not state and not keys then return end
-  if not keys then
-    local prefix=entityId and ('heli_'..entityId..'_') or 'heli_'
-    keys={main=prefix..'main',layer=prefix..'layer',rear=prefix..'rear',extra=prefix..'extra',startup=0}
-    heliKeys[entityId or 0]=keys
+-- SA rotor curves: 0x8CBE18 / 0x8CBE40. Physics owns normalized rotorRPM.
+local function heliFactors(rpm)
+  if rpm<=.15 then return 0,0 end
+  if rpm<=.38 then
+    local t=(rpm-.15)/.23
+    return .6*t,.4*t
   end
-  local cfg=settings.get()
-  local audio=source(descriptor).helicopter or EMPTY
-  local pos=state and state.pos
-  if not cfg.enabled or not cfg.heliEnabled or not pos then
-    loopStop(keys.main);loopStop(keys.layer);loopStop(keys.rear);loopStop(keys.extra)
-    keys.shutdown=nil;keys.startup=0
-    return
+  if rpm<=.63 then
+    local t=(rpm-.38)/.25
+    return .6+.4*t,.4+.3*t
   end
-  if state.disabled or state.waterDisabled or state.rotorObstructed or state.tailBoomGroundShutdown then
-    shutdownVoices(keys,{keys.main,keys.layer,keys.rear,keys.extra},dt,
-      cfg.heliStopFadeSeconds,cfg.heliStopPitchSeconds,cfg.heliStopPitchRatio)
-    keys.startup=0
-    return
-  end
-  keys.shutdown=nil
-  keys.startup=keys.startup+max(0,min(dt or 0,.2))
-  local startGain,startPitch=startupEnvelope(keys.startup,cfg.heliStartFadeSeconds,
-    cfg.heliStartPitchSeconds,cfg.heliStartPitchRatio)
-  local rpm=clamp(tonumber(state.rotorRPM) or 0,0,1)
-  local collective=clamp(tonumber(state.collective) or 0,0,1)
-  local amp=clamp((rpm-0.025)/0.26,0,1)
-  local pitch=clamp((cfg.heliMinPitch+(cfg.heliMaxPitch-cfg.heliMinPitch)*rpm)*startPitch,.35,2)
-  loopSet(keys.main,audio.engineMain,pos.x,pos.y,pos.z,cfg.heliMainGain*amp*startGain,pitch,true)
-  loopSet(keys.layer,audio.engineLayer,pos.x,pos.y,pos.z,
-    cfg.heliLayerGain*(0.65+0.35*collective)*amp*startGain,pitch,true)
-  local rearPath=audio.rotorConfiguration=='tandem_main' and nil or audio.rearRotor
-  loopSet(keys.rear,rearPath,rearX,rearY,rearZ,cfg.heliRearGain*amp*startGain,pitch,true)
-  loopSet(keys.extra,audio.extraLayer,pos.x,pos.y,pos.z,cfg.heliExtraGain*amp*startGain,pitch,true)
+  return 1,.7+.3*(rpm-.63)/.37
 end
-local function presentHeliLoop(id,x,y,z)
+local aircraftViews={}
+local aircraftViewFrame=false
+local aircraftFallback
+function M.beginAircraftAudioFrame() aircraftViewFrame=false end
+-- Shared camera distance still owns admission and the SA distant-layer fade.
+-- Native 3D audio now owns front/rear angular attenuation.
+local function aircraftDistance(p)
+  if not aircraftViewFrame then
+    lod.collectCameras(aircraftViews)
+    aircraftFallback=aircraftViews.count==0 and lod.distanceReference() or nil
+    aircraftViewFrame=true
+  end
+  local best=math.huge
+  for i=1,aircraftViews.count do
+    local c=aircraftViews[i].pos
+    local x,y,z=p.x-c.x,p.y-c.y,p.z-c.z
+    local d=x*x+y*y+z*z
+    if d<best then best=d end
+  end
+  if aircraftFallback then
+    local dx,dy,dz=p.x-aircraftFallback.x,p.y-aircraftFallback.y,p.z-aircraftFallback.z
+    best=dx*dx+dy*dy+dz*dz
+  end
+  if best==math.huge then return nil end
+  return math.sqrt(best)
+end
+local DB8=10^(.4)
+local RC_GAIN=10^(-.3)
+local function stopHeli(k)
+  for i=1,#k.ids do loopStop(k.ids[i]) end
+end
+function M.helitick(state,descriptor,entityId,dt,health,tailX,tailY,tailZ)
+  local k=heliKeys[entityId]
+  local cfg=settings.getAudio()
+  if not state or state.mainRotorDetached or not cfg.enabled or not cfg.heliEnabled then
+    if k then stopHeli(k);k.shutdown=nil;k.pitch=nil;k.elapsed=0 end
+    return
+  end
+  if state.disabled or state.waterDisabled or state.tailBoomGroundShutdown then
+    if k then
+      shutdownVoices(k,k.ids,dt,cfg.heliStopFadeSeconds,cfg.heliStopPitchSeconds,cfg.heliStopPitchRatio)
+      k.pitch=nil;k.elapsed=0
+    end
+    return
+  end
+  if not k then
+    local prefix='heli_'..entityId..'_'
+    local profile=descriptor.saEngineProfile
+    k={profile=profile,front=prefix..'front',rear=prefix..'rear',distant=prefix..'distant',elapsed=0}
+    k.ids={k.front,k.rear,k.distant}
+    if profile and not profile.rc then
+      local audio=source(descriptor).helicopter or EMPTY
+      if audio.rotorConfiguration~='tandem_main' and audio.rearRotor then
+        k.tail=prefix..'tail'
+        k.tailPath=audio.rearRotor
+        k.ids[#k.ids+1]=k.tail
+      end
+    end
+    heliKeys[entityId]=k
+  end
+  if not k.profile then return end
+  k.shutdown=nil
+  k.elapsed=k.elapsed+dt
+  if k.pitch and k.elapsed<1/30 then return end
+  local stepTime=k.elapsed;k.elapsed=0
+  local profile=k.profile
+  local rpm=clamp(state.rotorRPM,0,1)
+  local tilt=(1-clamp(state.up.z,-1,1))*.5
+  local accel=state.inputs.collectiveUp>0 and .1 or 0
+  local brake=state.inputs.collectiveDown>0 and .05 or 0
+  local target,amp,step
+  if profile.rc then
+    amp=max(.2,(rpm-.2)*1.25)
+    target=.8+.2*amp+.2*min(1,tilt/.07)+(brake>0 and -brake or accel)
+    step=1/187.5
+  else
+    local factor
+    factor,amp=heliFactors(rpm)
+    target=(1+.2*tilt)*factor*(1+accel-brake)
+    if health<healthSettings.get().maximum*.39 then target=target*(.65+.2*math.random()) end
+    step=rpm<=.63 and .03 or .005
+  end
+  -- SA steps at nominal 30 Hz; scale by elapsed simulation time.
+  local delta=step*30*stepTime
+  k.pitch=k.pitch and k.pitch+clamp(target-k.pitch,-delta,delta) or target
+  local p=state.pos
+  local distance=aircraftDistance(p)
+  if distance and distance>cfg.maxDistance then stopHeli(k);return end
+  local volume=cfg.heliGain*amp
+  local pitch=max(.05,k.pitch) -- native playback cannot use zero pitch
+  local front,rear,distant=0,0,0
+  local far=distance and clamp((distance-48)/80,0,1) or 0
+  if profile.rc then
+    front=volume*RC_GAIN
+  else
+    front=volume*DB8
+    rear=front;distant=front*far
+  end
+  loopSet(k.front,profile.front,p.x,p.y,p.z,front,pitch,true,nil,state)
+  loopSet(k.rear,profile.rear,p.x,p.y,p.z,rear,pitch,true,nil,state)
+  loopSet(k.distant,profile.distant,p.x,p.y,p.z,distant,1,true)
+  -- Established tail rotor loop: physical rotor RPM drives gain and pitch.
+  -- No extra startup envelope on the recovered engine mixer.
+  if k.tail and not state.damageTailRotorLost then
+    local tailAmp=clamp((rpm-.025)/.26,0,1)
+    local tailPitch=cfg.heliMinPitch+(cfg.heliMaxPitch-cfg.heliMinPitch)*rpm
+    loopSet(k.tail,k.tailPath,tailX,tailY,tailZ,cfg.heliRearGain*tailAmp,tailPitch,true)
+  end
+end
+local function presentAircraftLoop(id,pose)
   local v=loops[id]
   if not v then return end
-  local at=v.position
-  at.x,at.y,at.z=x,y,z
-  local ok,err=pcall(v.obj.setPosition,v.obj,at)
-  if not ok then report(err);loopStop(id) end
+  if v.coneDirection then placeDirectionalVoice(v,pose)
+  else
+    local p,at=pose.pos,v.position
+    at.x,at.y,at.z=p.x,p.y,p.z
+    v.obj:setPosition(at)
+  end
 end
--- Mixing owns lifetime; the rendered airframe owns spatial positioning.
-function M.heliPresentation(pose,entityId,rearX,rearY,rearZ)
+-- SA aircraft layers are spatialized at the vehicle origin. Render pose owns placement.
+function M.heliPresentation(pose,entityId,tailX,tailY,tailZ)
   local k=heliKeys[entityId]
   if not k or not pose then return end
-  local p=pose.pos
-  presentHeliLoop(k.main,p.x,p.y,p.z)
-  presentHeliLoop(k.layer,p.x,p.y,p.z)
-  presentHeliLoop(k.rear,rearX,rearY,rearZ)
-  presentHeliLoop(k.extra,p.x,p.y,p.z)
+  presentAircraftLoop(k.front,pose);presentAircraftLoop(k.rear,pose)
+  presentAircraftLoop(k.distant,pose)
+  local tail=k.tail and loops[k.tail]
+  if tail then
+    local at=tail.position
+    at.x,at.y,at.z=tailX,tailY,tailZ
+    tail.obj:setPosition(at)
+  end
+end
+function M.stopHelicopterTail(entityId)
+  local k=heliKeys[entityId]
+  if k and k.tail then loopStop(k.tail) end
 end
 function M.releaseHelicopter(entityId)
-  local keys=heliKeys[entityId]
-  if not keys then return end
-  loopStop(keys.main)
-  loopStop(keys.layer)
-  loopStop(keys.rear)
-  loopStop(keys.extra)
-  heliKeys[entityId]=nil
-  compression['manualHelicopter:'..entityId]=nil
+  local k=heliKeys[entityId]
+  if not k then return end
+  stopHeli(k);heliKeys[entityId]=nil
 end
 -- Independent GTA SA boat and water audio. Uses only boat physics state and
 -- the prepared 3D emitter pool, never airplane sound or wheel/contact logic.
@@ -727,10 +848,9 @@ end
 -- The voice target may reach zero when a vehicle slows, dries or turns off
 -- its water-SFX option; none of these transitions immediately stops playback.
 function M.waterMotionTick(id,state,speed,wetFraction,dt)
-  local cfg=settings.get()
+  local cfg=settings.getAudio()
   local k=waterMotionKeys[id]
-  if not state or not state.pos or not cfg.enabled or
-      not near(state.pos.x,state.pos.y,state.pos.z) then
+  if not state or not state.pos or not cfg.enabled then
     if k then M.releaseWaterMotion(id) end
     return
   end
@@ -780,11 +900,10 @@ end
 function M.boatTick(state,entityId,dt)
   if entityId==nil then return end
   local k=boatKeys[entityId]
-  local cfg=settings.get()
+  local cfg=settings.getAudio()
   local disabled=state and (state.disabled or state.waterDisabled)
   if disabled and not k then return end
-  if not state or not state.pos or not cfg.enabled or
-      not near(state.pos.x,state.pos.y,state.pos.z) then
+  if not state or not state.pos or not cfg.enabled then
     if k then M.releaseBoat(entityId) end
     return
   end
@@ -894,207 +1013,164 @@ function M.boatPresentation(pose,entityId)
     v.obj:setPosition(at)
   end
 end
--- Aircraft audio is driven by converter-authored vehicle.json.audioSFX.airplane.
--- Source frame points are local GTA/Beam converted coordinates, matching the
--- procedural aircraft renderer. No mid-flight emitter creation is allowed.
-local function aircraftWorld(s,p)
-  local x,y,z=p.x or 0,p.y or 0,p.z or 0
-  local q=s.pos
-  local r,f,u=s.right,s.forward,s.up
-  return q.x+r.x*x+f.x*y+u.x*z,
-    q.y+r.y*x+f.y*y+u.y*z,
-    q.z+r.z*x+f.z*y+u.z*z
-end
-local ORIGIN={x=0,y=0,z=0}
 local function aircraftStop(k)
-  for _,id in ipairs(k.ids) do loopStop(id) end
-  -- Cancel deferred voice starts so an out-of-range aircraft does not retain
-  -- stale phase deadlines when it becomes audible again.
-  k.pendingStarts={}
-  k.startup=0
-end
--- Identical WAVs starting on the same audio sample can phase-lock and create
--- comb filtering across engines. Offset the START of each engine's loops,
--- never their transforms or their throttle/volume updates. This avoids
--- relying on unsupported SFXEmitter sample-seek APIs.
-local AIRCRAFT_ENGINE_PHASE_STEP=0.137 -- seconds between engine voice starts
-local function aircraftLoopSet(k,key,path,x,y,z,volume,pitch,engineIndex)
-  if not path or volume<=0.001 then
-    k.pendingStarts[key]=nil
-    return loopSet(key,path,x,y,z,volume,pitch,true)
-  end
-  if not loops[key] then
-    local deadline=k.pendingStarts[key]
-    if deadline==nil then
-      deadline=clock+(engineIndex-1)*AIRCRAFT_ENGINE_PHASE_STEP
-      k.pendingStarts[key]=deadline
-    end
-    if clock+1e-6<deadline then return false end
-  end
-  k.pendingStarts[key]=nil
-  return loopSet(key,path,x,y,z,volume,pitch,true)
+  for i=1,#k.ids do loopStop(k.ids[i]) end
+  k.rpm=0;k.pitch=nil;k.elapsed=0;k.thrustDb=nil;k.stallAt=nil;k.stallSilent=nil;k.shutdown=nil
 end
 function M.releaseAirplane(entityId)
   local k=planeKeys[entityId]
-  if k then aircraftStop(k);planeKeys[entityId]=nil end
+  if k then
+    if k.hovercraft then loopStop(k.id) else aircraftStop(k) end
+    planeKeys[entityId]=nil
+  end
 end
-function M.planeTick(state,descriptor,anchors,entityId,dt,kind)
-  if entityId==nil then return end
-  local cfg=settings.get()
-  local audio=source(descriptor).airplane
+-- SA 1.0 ProcessDummyHovercraft (0x500F50). Adapt normalized fan speed
+-- from the existing 35 rad/s animation, and filtered yaw for SA's skid input.
+-- The original pitch step is applied at a nominal 30 Hz, independent of render FPS.
+function M.hovercraftTick(state,fanRate,entityId,dt,playerControlled)
+  local cfg=settings.getAudio()
   local k=planeKeys[entityId]
-  if not state or not state.pos or type(audio)~='table' or
-      not cfg.enabled or not cfg.planeEnabled or not near(state.pos.x,state.pos.y,state.pos.z) then
+  if not state or state.disabled or state.waterDisabled or not cfg.enabled or not cfg.planeEnabled then
+    if k then M.releaseAirplane(entityId) end
+    return
+  end
+  local rotor=clamp(fanRate/35,0,1)
+  local skid=clamp(abs(state.filtered.yaw)*2/3,0,1)
+  local accel,brake=0,0
+  if playerControlled then
+    accel,brake=state.inputs.throttleUp,state.inputs.throttleDown
+    local v,f=state.vel,state.forward
+    if v.x*f.x+v.y*f.y+v.z*f.z<0.05 then accel,brake=accel-brake,0 end
+  end
+  local offset=brake>0 and -0.05 or accel>0 and 0.1 or skid
+  local target=0.8+0.35*rotor+0.15*skid+offset
+  if not k then
+    k={hovercraft=true,id='hovercraft_engine_'..entityId,pitch=target}
+    planeKeys[entityId]=k
+  end
+  local step=0.0053333323*30*dt
+  k.pitch=k.pitch+clamp(target-k.pitch,-step,step)
+  local volume=cfg.hovercraftGain*10^((-12+6*rotor)/20)
+  local p=state.pos
+  loopSet(k.id,prepared.hovercraftFile,p.x,p.y,p.z,volume,k.pitch,true)
+end
+-- SA propeller / jet curves. The visual prop speed supplies normalized RPM.
+-- Jets have no prop mesh, so their spool follows the established prop-speed target.
+local function planeStall(k,health,dt)
+  if health>=.65 then k.stallAt=nil;k.stallSilent=nil;return 1,1 end
+  local db,pitch
+  if health>=.46 then db,pitch=-6,.95
+  elseif health>=.39 then db,pitch=-9,.90
+  elseif health>=.25 then db,pitch=-12,.85
+  else db,pitch=-18,.80 end
+  k.stallAt=(k.stallAt or 0)-dt
+  if k.stallAt<=0 then
+    k.stallSilent=not k.stallSilent
+    if k.stallSilent then
+      k.stallAt=(math.random()<.95 and math.random(75,175) or math.random(400,420))*.001
+    else
+      k.stallAt=(math.random()<.85 and math.random(25,75) or math.random(175,250))*.001
+    end
+  end
+  return k.stallSilent and 1 or 10^(db/20),pitch
+end
+function M.planeTick(state,descriptor,entityId,dt,health,propRate)
+  local cfg=settings.getAudio()
+  local k=planeKeys[entityId]
+  if not state or not cfg.enabled or not cfg.planeEnabled then
     if k then aircraftStop(k) end
     return
   end
-  local mode=audio.emitterMode
-  local off=state.disabled or state.waterDisabled
-  if off then
+  if state.disabled or state.waterDisabled then
     if k then
-      local prefix=kind=='hovercraft' and 'hovercraft' or 'plane'
-      shutdownVoices(k,k.ids,dt,cfg[prefix..'StopFadeSeconds'],
-        cfg[prefix..'StopPitchSeconds'],cfg[prefix..'StopPitchRatio'])
-      k.startup=0
+      shutdownVoices(k,k.ids,dt,cfg.planeStopFadeSeconds,cfg.planeStopPitchSeconds,cfg.planeStopPitchRatio)
+      k.rpm=0;k.pitch=nil;k.elapsed=0;k.thrustDb=nil;k.stallAt=nil;k.stallSilent=nil
     end
     return
   end
-  if k then k.shutdown=nil end
-  local points=nil
-  if mode=='per_propeller' or mode=='single_fan' then points=anchors and anchors.propellers
-  elseif mode=='per_engine' then points=anchors and anchors.engines end
-  if type(points)~='table' or #points==0 then points={ORIGIN} end
-  -- Cap malformed descriptors and avoid unbounded emitter growth.
-  local count=mode=='single_fan' and 1 or min(#points,4)
-  local signature=tostring(mode)..':'..tostring(count)
-  if k and k.signature~=signature then M.releaseAirplane(entityId);k=nil end
   if not k then
-    k={signature=signature,mode=mode,count=count,ids={},lastThrottle=0,demand=0,speedDemand=0,throttleEnvelope=0,throttleBoost=0,propSpeedDemand=0,propThrottleEnvelope=0,pendingStarts={},startup=0}
-    for i=1,count do
-      for _,layer in ipairs({'prop','main','layer','exhaust','rumble','whoosh'}) do
-        local id='plane_'..tostring(entityId)..'_'..i..'_'..layer
-        k[layer..i]=id;k.ids[#k.ids+1]=id
-      end
+    local profile=descriptor.saEngineProfile
+    k={profile=profile,ids={},rpm=0,elapsed=0}
+    for i,layer in ipairs(engineProfiles.planeLayers) do
+      k.ids[i]='plane_'..entityId..'_'..layer
     end
     planeKeys[entityId]=k
   end
-  local throttle=clamp(tonumber(state.throttle) or 0,0,1)
-  local step=clamp(tonumber(dt) or 0,0,0.2)
-  k.startup=k.startup+step
-  kind=kind=='hovercraft' and 'hovercraft' or 'plane'
-  local startGain,startPitch=startupEnvelope(k.startup,
-    cfg[kind..'StartFadeSeconds'],cfg[kind..'StartPitchSeconds'],cfg[kind..'StartPitchRatio'])
-  -- Keep the acceleration/takeoff loop playing even with throttle released.
-  -- Its baseline loudness follows actual aircraft speed, not engine input;
-  -- pressing throttle adds a smaller boost on top of that speed layer.
-  -- Ground-speed telemetry is in km/h; the fallback uses physics velocity in m/s.
-  local speedKmh=tonumber(state.speedKmh)
-  if speedKmh==nil and type(state.vel)=='table' then
+  if not k.profile then return end
+  k.shutdown=nil
+  k.elapsed=k.elapsed+dt
+  if k.elapsed<1/30 then return end
+  local stepTime=min(k.elapsed,.2);k.elapsed=0
+  local profile=k.profile
+  local kind=profile.kind
+  if propRate and kind~='jet' then
+    k.rpm=clamp(propRate/35,0,1)
+  else
     local v=state.vel
-    speedKmh=math.sqrt((v.x or 0)^2+(v.y or 0)^2+(v.z or 0)^2)*3.6
+    local target=(15+20*state.throttle)/35
+    if v.x*v.x+v.y*v.y+v.z*v.z>(40/3.6)^2 then target=max(target,30/35) end
+    local spinUp=settings.getPower().planeSpinUpSeconds
+    local delta=spinUp==0 and 1 or stepTime/spinUp
+    k.rpm=k.rpm+clamp(target-k.rpm,-delta,delta)
   end
-  local speedFraction=clamp(max(0,speedKmh or 0)/240,0,1)
-  -- Preserve the speed-driven layer independently of throttle input.
-  local speedTarget=0.06+0.74*speedFraction
-  k.speedDemand=k.speedDemand+(speedTarget-k.speedDemand)*(1-math.exp(-step*4.5))
-  -- Smooth the actual throttle input ONCE and use that envelope for every
-  -- jet sound path that responds to throttle, including the normal engine,
-  -- takeoff layer, exhaust, rumble, whoosh, and pitch. This avoids the abrupt
-  -- unsmoothed throttle spikes that bypassed the UI fade control.
-  -- Fade duration approximates the time to complete 95% of each change.
-  local fade=cfg.planeThrottleBoostFadeSeconds
-  if fade<=0.001 then
-    k.throttleEnvelope=throttle
+  local accel,brake=state.inputs.throttleUp,state.inputs.throttleDown
+  local pitchOffset=0
+  if kind=='rc' then
+    pitchOffset=brake>0 and -.05 or accel>0 and .1 or 0
   else
-    local response=1-math.exp(-step*3.0/fade)
-    k.throttleEnvelope=k.throttleEnvelope+(throttle-k.throttleEnvelope)*response
+    pitchOffset=(accel>0 and .1 or 0)-(brake>0 and .05 or 0)
   end
-  local smoothThrottle=clamp(k.throttleEnvelope,0,1)
-  -- The UI boost percentage is specifically the increase to the continuous
-  -- acceleration/takeoff sample, NOT a second sample and not a global gain.
-  k.throttleBoost=clamp(cfg.planeThrottleBoostPercent/100,0,1)*smoothThrottle
-  local layerVolume=(0.12+0.88*k.speedDemand)*(1+k.throttleBoost)
-  -- Other jet layers retain their original independent mixing percentages,
-  -- but the throttle contribution now uses the same smooth envelope.
-  local overlayDemand=clamp(k.speedDemand+0.20*smoothThrottle,0,1)
-  k.demand=overlayDemand
-  local running=0.42+0.58*smoothThrottle
-  local pitch=cfg.planeMinPitch+(cfg.planeMaxPitch-cfg.planeMinPitch)*smoothThrottle
-  -- Propeller/fan loops are independent from the jet mixer. Their WAV plays
-  -- continuously; speed supplies baseline volume and throttle only increases
-  -- the SAME loop's gain. Separate controls preserve existing jet settings.
-  local propSpeedFraction=clamp(max(0,speedKmh or 0)/cfg.planePropSpeedFullKmh,0,1)
-  local propSpeedTarget=0.06+0.74*propSpeedFraction
-  k.propSpeedDemand=k.propSpeedDemand+(propSpeedTarget-k.propSpeedDemand)*(1-math.exp(-step*4.5))
-  local propFade=cfg.planePropBoostFadeSeconds
-  if propFade<=0.001 then
-    k.propThrottleEnvelope=throttle
+  local stallGain,stallPitch=1,1
+  if kind~='rc' then stallGain,stallPitch=planeStall(k,health/healthSettings.get().maximum,stepTime) end
+  local pitchTarget=(1+.1*abs(state.right.z)-.15*state.forward.z+pitchOffset)*stallPitch
+  local pitchStep=stepTime*30/187.5
+  k.pitch=k.pitch and k.pitch+clamp(pitchTarget-k.pitch,-pitchStep,pitchStep) or pitchTarget
+  local p=state.pos
+  local distance=aircraftDistance(p)
+  local far=distance and clamp((distance-48)/80,0,1) or 0
+  local front,rear,near,distant,thrust=0,0,0,0,0
+  local rpm=k.rpm
+  if kind=='rc' then
+    front=cfg.planeGain*max(.2,(rpm-.2)*1.25)
+  elseif kind=='jet' then
+    local speed=max(.2,(rpm-.2)*1.25)
+    local base=cfg.planeJetGain*profile.base*speed
+    front=base;rear=base
+    k.thrustDb=accel>0 and profile.thrustDb or max(-100,(k.thrustDb or -100)-stepTime*30)
+    thrust=cfg.planeJetGain*speed*10^(k.thrustDb/20)*stallGain
+    distant=cfg.planeJetGain*profile.distantGain
   else
-    local response=1-math.exp(-step*3.0/propFade)
-    k.propThrottleEnvelope=k.propThrottleEnvelope+(throttle-k.propThrottleEnvelope)*response
+    local amp=cfg.planeGain*DB8*(rpm<=.15 and 2*rpm or .3+.7*(rpm-.15)/.85)
+    amp=amp*stallGain
+    front=amp;rear=amp;near=amp
+    distant=amp*far
   end
-  local propThrottle=clamp(k.propThrottleEnvelope,0,1)
-  local propBoost=clamp(cfg.planePropBoostPercent/100,0,1)*propThrottle
-  local propVolume=(0.12+0.88*k.propSpeedDemand)*(1+propBoost)
-  local propMin=kind=='hovercraft' and cfg.hovercraftMinPitch or cfg.planePropMinPitch
-  local propMax=kind=='hovercraft' and cfg.hovercraftMaxPitch or cfg.planePropMaxPitch
-  local propPitch=propMin+(propMax-propMin)*propThrottle
-  local rpmFactor=kind=='plane' and state.damageEngineRpmFactor or 1
-  pitch=clamp(pitch*startPitch*rpmFactor,.2,2)
-  propPitch=clamp(propPitch*startPitch*rpmFactor,.2,2)
-  propVolume=propVolume*startGain
-  layerVolume=layerVolume*startGain
-  running=running*startGain
-  local overlays=type(audio.overlays)=='table' and audio.overlays or EMPTY
-  local gains=type(audio.overlayGains)=='table' and audio.overlayGains or EMPTY
-  local divisor=count>1 and (1/math.sqrt(count)) or 1
-  for i=1,count do
-    local p=points[i]
-    local x,y,z=aircraftWorld(state,p)
-    local scale=divisor
-    if mode=='per_propeller' or mode=='single_fan' then
-      aircraftLoopSet(k,k['prop'..i],audio.propeller,x,y,z,
-        cfg.planePropGain*scale*propVolume,propPitch,i)
-    else
-      aircraftLoopSet(k,k['main'..i],audio.engineMain,x,y,z,
-        cfg.planeJetMainGain*scale*running,pitch,i)
-      aircraftLoopSet(k,k['layer'..i],audio.engineLayer,x,y,z,
-        cfg.planeJetLayerGain*scale*layerVolume,pitch,i)
-      local over=0.04+0.96*overlayDemand
-      aircraftLoopSet(k,k['exhaust'..i],overlays.exhaust,x,y,z,
-        cfg.planeExhaustGain*scale*clamp(tonumber(gains.exhaust) or 0,0,3)*over*startGain,pitch,i)
-      aircraftLoopSet(k,k['rumble'..i],overlays.rumble,x,y,z,
-        cfg.planeRumbleGain*scale*clamp(tonumber(gains.rumble) or 0,0,3)*over*startGain,pitch,i)
-      aircraftLoopSet(k,k['whoosh'..i],overlays.whoosh,x,y,z,
-        cfg.planeWhooshGain*scale*clamp(tonumber(gains.whoosh) or 0,0,3)*over*startGain,pitch,i)
-    end
+  if distance and distance>cfg.maxDistance then
+    for i=1,#k.ids do loopStop(k.ids[i]) end
+    return
   end
+  local pitch=max(.2,k.pitch)
+  loopSet(k.ids[1],profile.front,p.x,p.y,p.z,front,pitch,true,nil,state)
+  loopSet(k.ids[2],profile.rear,p.x,p.y,p.z,rear,pitch,true,nil,state)
+  loopSet(k.ids[3],profile.near,p.x,p.y,p.z,near,1,true)
+  loopSet(k.ids[4],profile.distant,p.x,p.y,p.z,distant,1,true)
+  loopSet(k.ids[5],profile.thrust,p.x,p.y,p.z,thrust,1,true)
 end
--- Position airplane emitters in the SAME onPreRender phase as the procedural
--- aircraft meshes, using their render-predicted pose. Never apply a catch-up
--- interval or interpolate the emitter independently of the displayed model.
--- The onUpdate planeTick still owns loop creation, mixing, and lifetime.
-function M.planePresentation(state,anchors,entityId)
+-- SA's engine layers share the aircraft origin; use the render-predicted pose.
+function M.planePresentation(state,entityId)
   local k=planeKeys[entityId]
-  if not k or not state or not state.pos then return end
-  local mode=k.mode
-  local points=(mode=='per_propeller' or mode=='single_fan') and
-    (anchors and anchors.propellers) or (anchors and anchors.engines)
-  if type(points)~='table' or #points==0 then points={ORIGIN} end
-  for i=1,k.count do
-    local p=points[i] or ORIGIN
-    local x,y,z=aircraftWorld(state,p)
-    for _,layer in ipairs({'prop','main','layer','exhaust','rumble','whoosh'}) do
-      local id=k[layer..i]
-      local v=id and loops[id]
-      if v then
-        local at=v.position
-        at.x,at.y,at.z=x,y,z
-        local ok,err=pcall(v.obj.setPosition,v.obj,at)
-        if not ok then report(err);loopStop(id) end
-      end
+  if not k or not state then return end
+  local p=state.pos
+  if k.hovercraft then
+    local v=loops[k.id]
+    if v then
+      local at=v.position
+      at.x,at.y,at.z=p.x,p.y,p.z
+      v.obj:setPosition(at)
     end
+    return
   end
+  for i=1,#k.ids do presentAircraftLoop(k.ids[i],state) end
 end
 local WIND_FILE='/art/sounds/envtraffic/impactsfx/wind_sound_001.wav'
 local WIND_PREFIX={car='windCar',helicopter='windHeli',
@@ -1126,7 +1202,7 @@ function M.windStep(kind,id,state,dt)
   w.elapsed=w.elapsed+dt
   if w.elapsed<.08 then return end
   local step=w.elapsed;w.elapsed=0
-  local cfg=settings.get()
+  local cfg=settings.getAudio()
   local prefix=w.prefix
   local moving=state.vel or state.moveSpeed
   if not moving then return end
@@ -1172,21 +1248,20 @@ function M.tick(dt,realDt)
   local tp=profiler.begin(false)
   local step=clamp(tonumber(realDt or dt) or 0,0,0.5)
   clock=clock+step
-  settings.tick(step)
   for key,untilTime in pairs(timedHorns) do
-    if clock>=untilTime or not settings.get().enabled or not settings.get().hornEnabled then
+    if clock>=untilTime or not settings.getAudio().enabled or not settings.getAudio().hornEnabled then
       hornStop(key);timedHorns[key]=nil
     end
   end
   hornTickReleases()
   if hornPreviewPath then
     local at=lod.distanceReference() or zeroPosition
-    if not hornSet('hornPreview',hornPreviewPath,at.x,at.y,at.z,settings.get().hornGain) then
+    if not hornSet('hornPreview',hornPreviewPath,at.x,at.y,at.z,settings.getAudio().hornGain) then
       hornPreviewPath=nil
     end
   end
   prepared.tickShots(clock)
-  local springCfg=settings.get()
+  local springCfg=settings.getAudio()
   for key,owner in pairs(activeSprings) do
     local event=owner.event
     if not springCfg.enabled or not springCfg.springEnabled or not springCfg.springRecoveryAudio then
@@ -1214,14 +1289,13 @@ function M.resetAmbient(id)
   end
 end
 function M.resetManual()
-  tankEnvelopes.yaw=0;tankEnvelopes.pitch=0
-  loopStop('tankMotor_yaw');loopStop('tankMotor_pitch')
   manualHornOn=false
   hornStop('manualHorn')
   M.resetSuspension('manualCar')
 end
 function M.destroy()
   M.resetManual()
+  tankEnvelopes={};tankMotorFrame=0
   for key in pairs(hornLoops) do hornStop(key,true) end
   for _,v in ipairs(hornReleases) do stop(v) end
   hornReleases={}

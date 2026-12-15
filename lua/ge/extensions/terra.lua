@@ -1,4 +1,4 @@
--- Terra V020: standalone GE-only environment HAL. No consumer imports.
+-- Terra V022: standalone GE-only environment HAL. No consumer imports.
 -- API major 1. Read-only environment evidence; not a vehicle or prop solver.
 local M={}
 local terrain=require('terra/terrain/index')
@@ -35,9 +35,9 @@ local function statusNow()
   return 'partial'
 end
 local capabilities={terrainLayers=true,terrainHoles=true,waterInventory=true,
-  waterPointQuery=true,riverFlowEstimate=true,waterScalarQuery=true,terrainScalarHoleQuery=true,staticRays=true,contactGeometry=true,regionalBounds=true,regionalIndex=true,nativeTerrainHeight=true,regionDiagnostics=true,regionalCache=true,regionalSurfaceSampling=true,staticTopHeight=true,orientedStaticBounds=true}
+  waterPointQuery=true,riverFlowEstimate=true,waterScalarQuery=true,waterWaveQuery=true,terrainScalarHoleQuery=true,staticRays=true,contactGeometry=true,regionalBounds=true,regionalIndex=true,nativeTerrainHeight=true,regionDiagnostics=true,regionalCache=true,regionalSurfaceSampling=true,staticTopHeight=true,orientedStaticBounds=true}
 function M.getApiInfo()
-  return {name='Terra',version='V020',apiMajor=1,apiMinor=13,
+  return {name='Terra',version='V022',apiMajor=1,apiMinor=14,
     worldGeneration=generation,status=statusNow(),capabilities=freeze(capabilities)}
 end
 function M.checkCapabilities(major,required)
@@ -100,6 +100,18 @@ end
 function M.queryWaterPhysicsAt(x,y,z,needCurrent)
   if not sceneLoaded then return nil,0,0,0,'unavailable' end
   return water.samplePhysics(x,y,z,needCurrent==true)
+end
+-- phase is an explicitly supplied shared simulation clock in seconds.
+-- Return the animated surface, current, gradient, mean and revision-scoped
+-- water patch token. Existing flat queries are unchanged.
+function M.queryWaterWaveAt(x,y,z,phase,amplitude,needCurrent,needSlope)
+  if not sceneLoaded then return nil,0,0,0,'unavailable',0,0,nil,nil,0,waterRevision end
+  local h,vx,vy,vz,status,gx,gy,base,index,bound=water.samplePhysics(x,y,z,needCurrent==true,phase,amplitude,needSlope==true)
+  return h,vx,vy,vz,status,gx,gy,base,index,bound,waterRevision
+end
+function M.evaluateWaterWave(index,revision,x,y,phase,amplitude)
+  if not sceneLoaded or revision~=waterRevision then return nil end
+  return water.evaluateWave(index,x,y,phase,amplitude)
 end
 function M.queryWaterAt(x,y,z)
   if not sceneLoaded then return {status='unavailable',reason='scene_unloaded',worldGeneration=generation,matches={},unknown={}} end

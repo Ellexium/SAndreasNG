@@ -1,0 +1,52 @@
+{
+  "bank_id": 16,
+  "bank_name": "BELAIR_D",
+  "genrl_bank_index_zero_based": 9,
+  "genrl_bank_number_one_based": 10,
+  "source_folder": "Bank_010",
+  "source_numbering_offset": 6,
+  "vehicles": [
+    {
+      "model_id": 466,
+      "model": "glendale",
+      "audio_type": "AE_CAR",
+      "player_bank": "BELAIR_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 467,
+      "model": "oceanic",
+      "audio_type": "AE_CAR",
+      "player_bank": "BELAIR_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 541,
+      "model": "bullet",
+      "audio_type": "AE_CAR",
+      "player_bank": "BELAIR_P",
+      "engine_pitch_setting": 1.1892071,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 576,
+      "model": "tornado",
+      "audio_type": "AE_CAR",
+      "player_bank": "BELAIR_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 604,
+      "model": "glenshit",
+      "audio_type": "AE_CAR",
+      "player_bank": "BELAIR_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    }
+  ],
+  "source": "https://raw.githubusercontent.com/gta-reversed/gta-reversed/master/source/game_sa/Audio/Entities/AEVehicleAudioEntity.VehicleAudioSettings.h",
+  "notes": ""
+}

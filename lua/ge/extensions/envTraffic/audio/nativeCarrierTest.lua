@@ -18,6 +18,7 @@ local CONTINUOUS_MIN_MOVE_SQ=0.005*0.005 -- suppress only sub-centimeter rendere
 local PARK={x=0,y=0,z=-2000}
 local enabled=true
 local id=nil
+local lostId=nil -- A previously spawned host removed outside our ownership.
 local generation=0
 local age=0
 local accumulator=0
@@ -43,6 +44,7 @@ local filteredRPM=nil
 local lastLoad=0
 local lastPos=nil
 local diagnostic=nil
+local recoveryHealthPending=false
 local wasActive=false
 local trackingMethod='continuous' -- render-predicted manual visual pose every frame; A/B: cluster or teleport
 local presentationCalls=0
@@ -88,6 +90,7 @@ local function trySpawn(p)
   end
   veh.playerUsable=false
   id=veh:getID()
+  lostId=nil
   carrierRegistry.register(id)
   generation=generation+1
   age=0
@@ -162,19 +165,37 @@ function M.updatePresentation(_,renderPositionGetter)
   move(veh,p.x,p.y,p.z+0.35,true)
 end
 
-function M.spawnSelectedPreset(audioState)
+function M.spawnSelectedPreset(position)
   if not soundPreset or not enabled then return true end
-  if not audioState or not audioState.pos then
+  if not position then
     errorText='GELua spawn has no audio position for '..tostring(requestedModel)
     return false,errorText
   end
   if object() then return true end
-  if not trySpawn(audioState.pos) then return false,errorText end
+  if not trySpawn(position) then return false,errorText end
   return true
 end
-function M.prepareAtSpawn(def,audioState)
+function M.prepareAtSpawn(def,position)
   M.setVehicleDefinition(def)
-  return M.spawnSelectedPreset(audioState)
+  return M.spawnSelectedPreset(position)
+end
+local function noteMissingCarrier()
+  lostId=id
+  carrierRegistry.unregister(id)
+  id=nil;lastPos=nil;wasActive=false
+  errorText='Audio carrier disappeared (awaiting explicit recovery)'
+  log('W',TAG,string.format('HOST_LOST owner=%d carrier=%d preset=%s',ownerId,lostId,soundPreset))
+end
+-- Called only after native split-screen transactions, never from the audio tick.
+function M.recoverLostCarrier(positionGetter)
+  if id and not object() then noteMissingCarrier() end
+  if not lostId or not enabled or not soundPreset then return false end
+  local previous=lostId
+  lostId=nil -- One attempt per confirmed loss, not per frame or layout event.
+  local ok,why=M.spawnSelectedPreset(positionGetter())
+  recoveryHealthPending=ok
+  log(ok and 'I' or 'E',TAG,string.format('HOST_RECOVERY owner=%d old=%d new=%s result=%s',ownerId,previous,tostring(id),tostring(ok and 'ok' or why)))
+  return ok
 end
 function M.update(dt,audioGetter)
   if not enabled or not soundPreset then return end
@@ -191,16 +212,14 @@ function M.update(dt,audioGetter)
   else audioState=audioGetter end
   local veh=object()
   if id and not veh then
-    carrierRegistry.unregister(id)
-    id=nil;lastPos=nil;wasActive=false
-    errorText='Audio carrier disappeared (will not automatically respawn)'
+    noteMissingCarrier()
     return
   end
   if previewMuted or not audioState or not audioState.pos then
     if veh and wasActive then unassign(veh) end
     return
   end
-  if not veh then return end -- Only spawn in prepareAtSpawn; no hot-path creation.
+  if not veh then return end -- Creation belongs to explicit spawn or transition recovery.
   age=age+elapsedStep
   if age<STARTUP_GRACE then return end
   sweepTime=sweepTime+elapsedStep
@@ -252,6 +271,10 @@ function M.receiveDebug(vid,epoch,hasEngine,active,appliedRPM,nativeRPM,preOverr
     appliedRPM=appliedRPM,nativeRPM=nativeRPM,
     preOverrideRPM=preOverrideRPM,maxNativeDrift=maxNativeDrift,
     overrideWrites=overrideWrites,feedbackThrottle=feedbackThrottle,feedbackError=feedbackError,feedbackIntegral=feedbackIntegral}
+  if recoveryHealthPending then
+    recoveryHealthPending=false
+    log('I',TAG,string.format('HOST_RECOVERY_HEALTH owner=%d carrier=%d engine=%s active=%s targetRPM=%.1f nativeRPM=%.1f writes=%d',ownerId,id,tostring(hasEngine),tostring(active),appliedRPM,nativeRPM,overrideWrites))
+  end
 end
 function M.setEnabled(value)
   local nextEnabled=value==true
@@ -362,7 +385,11 @@ function M.setMode(value)
 end
 function M.destroy()
   local veh=object()
-  if veh then pcall(function() veh:delete() end) end
+  if veh then
+    log('I',TAG,string.format('HOST_DELETE owner=%d carrier=%d',ownerId,id))
+    pcall(function() veh:delete() end)
+  end
+  lostId=nil;recoveryHealthPending=false
   carrierRegistry.unregister(id)
   id=nil;age=0;accumulator=0;lastPos=nil;filteredRPM=nil;wasActive=false
   presentationCalls=0;continuousMoves=0;lastStepMeters=0;maxStepMeters=0
@@ -373,10 +400,11 @@ function M.reset()
   M.destroy()
   spawnAttempts=0;errorText=nil;moveFails=0
 end
+function M.carrierId() return id end
 function M.hasActiveCarrier() return object()~=nil end
 function M.snapshot()
   local selected=soundPreset and soundPresets.get(soundPreset)
-  return {enabled=enabled,active=object()~=nil,carrierId=id,model=MODEL,
+  return {enabled=enabled,active=object()~=nil,carrierId=id,lostCarrierId=lostId,model=MODEL,
     mode=mode,sweep=sweep,tracking=trackingMethod,previewMuted=previewMuted,carrierCount=id and 1 or 0,poolCapacity=1,
     preset=soundPreset,presetLabel=selected and selected.label or 'No manual engine assigned',
     engineSample=selected and selected.engine,exhaustSample=selected and selected.exhaust,

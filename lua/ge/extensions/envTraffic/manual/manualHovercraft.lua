@@ -9,7 +9,7 @@ local sharedSpawnBasis=require("envTraffic/manual/spawnBasis")
 local cameraAttachment=require("envTraffic/manual/cameraAttachment")
 local source2DFX=require('envTraffic/presentation/source2DFXLights')
   local P=require('envTraffic/physics/hovercraftPhysics')
-  local keys=require('envTraffic/manual/hovercraftKeyboard')
+  local keys=require('envTraffic/manual/aircraftInput')
   local aircraftAssets=require('envTraffic/catalog/aircraftAssets')
   local collisionFactory=require('envTraffic/manual/hovercraftCollision')
   local collision=instanceId>0 and collisionFactory.new(instanceId) or collisionFactory
@@ -19,37 +19,27 @@ local source2DFX=require('envTraffic/presentation/source2DFXLights')
   local DT=1/30
   local MAX_STEPS=5
   local state,rendered,geometry,renderPose=nil,nil,nil,nil
-  local asset=nil
+  local asset,fan=nil,nil
   local chosenModel=nil
   local baseLine,flightLine=nil,nil
   local errorText=nil
   local accumulator,ticks,dropped=0,0,0
-  local held=keys.new()
+  local held=keys.new('plane')
   local camera={enabled=false,prevFree=false,prevName=nil,error=nil}
-  local planeActionMapActive=false
+
   local debug=false
   local driverFocusState={moveSpeed={x=0,y=0,z=0}}
   local driverFocusBody={id='player',isPlayerProxy=true,category='manualHovercraft',
     halfWidth=0,frontExtent=0,rearExtent=0,state=driverFocusState}
   local function clamp(x,a,b) return math.max(a,math.min(b,x)) end
-  local function setPlaneActionMap(active)
-    if planeActionMapActive==active then return true end
-    local ok,err=pcall(function()
-      local map=scenetree and scenetree.findObject and scenetree.findObject('EnvTrafficPlaneActionMap')
-      if not map then error('EnvTrafficPlaneActionMap missing; reload input bindings') end
-      if active then map:push() else map:pop() end
-    end)
-    if ok then planeActionMapActive=active end
-    return ok,err
-  end
+
   local geluaPose=require('envTraffic/manual/geluaPose')
 local function spawnBasis(placement)
   return sharedSpawnBasis.resolve(P,instanceId,terra.getSurfaceHeightBelow,12,7,6,65,2,2.0,placement)
 end
   local function restoreCamera(nativeOwnsCamera)
-  setPlaneActionMap(false)
+
   if not camera.enabled then return end
-  keys.clear(held,state)
   cameraAttachment.restore(camera,nativeOwnsCamera)
 end
   function M.setCameraEnabled(enabled)
@@ -58,21 +48,26 @@ end
     if not state then camera.error='Spawn an airplane before attaching';return false,camera.error end
   local ok,err=cameraAttachment.attach(camera,'Ellexium Orbit camera support is unavailable','BeamNG camera API is unavailable')
   if not ok then return false,err end
-    local pushed,why=setPlaneActionMap(true)
-    if not pushed then
-      camera.error='Airplane input map unavailable: '..tostring(why)
-      restoreCamera()
-      return false,camera.error
-    end
+
     return true
   end
-  function M.destroy()
+  function M.setMissionDormant(value)
+  if value then
+    M.releaseControls()
+    M.onPlayerVehicleSwitched(true)
+    source2DFX.hide("hovercraft_"..tostring(instanceId))
+    collision.suspendForMission()
+  end
+  require('envTraffic/presentation/sceneFolders').setMissionDormant(rendered.owner,value)
+end
+
+function M.destroy()
     restoreCamera()
     source2DFX.release("hovercraft_"..tostring(instanceId))
     if rendered then visuals.destroy(rendered) end
-    rendered=nil;state=nil;geometry=nil;renderPose=nil;asset=nil
+    rendered=nil;state=nil;geometry=nil;renderPose=nil;asset=nil;fan=nil
     collision.reset()
-    accumulator=0;ticks=0;dropped=0;held=keys.new()
+    accumulator=0;ticks=0;dropped=0;held=keys.new('plane')
     return true
   end
   function M.catalog() return aircraftAssets.catalog('hovercraft') end
@@ -110,16 +105,36 @@ end
     return true
   end
   local selectedPaintColors,selectedPaintFinish=nil,nil
-  function M.getPaintSelection()
+  function M.getEditablePaintSlots()
+  local found,slots={},{}
+  for _,def in pairs(rendered and rendered.paintBindings or {}) do
+    local slot=require('envTraffic/presentation/materials').paintSlot(def)
+    if slot then found[slot]=true end
+  end
+  for i=1,4 do if found[i] then slots[#slots+1]=i end end
+  return slots
+end
+function M.getOriginalPaintFinish()
+  local result={}
+  local names={}
+  for name in pairs(rendered and rendered.paintOriginals or {}) do names[#names+1]=name end
+  table.sort(names)
+  for _,name in ipairs(names) do
+    for i=1,4 do
+      for key,value in pairs(rendered.paintOriginals[name][i] or {}) do
+        if result[key]==nil then result[key]=value end
+      end
+    end
+  end
+  return result
+end
+function M.getPaintSelection()
   return {colors=rendered and rendered.paintColors or selectedPaintColors,
     finish=rendered and rendered.asset and rendered.asset.customFinish or selectedPaintFinish}
 end
 function M.setPaintSelection(colors,finish)
     selectedPaintColors,selectedPaintFinish=colors,finish
   end
-function M.rebindCollisionMeshes(replacements)
-  visuals.rebindCollisionMeshes(rendered,replacements)
-end
 
 function M.rebuildProceduralVisuals()
   if not rendered then return false,'No active vehicle visuals to rebuild' end
@@ -160,6 +175,21 @@ end
       local obj,visualError=visuals.create(a)
       if not obj then error('Catalog aircraft visual: '..tostring(visualError)) end
       rendered=obj
+      for _,part in ipairs(obj.attachments) do
+        if part.role=='propeller' then fan=part;break end
+      end
+      if obj.paintColors then
+        local rows={}
+        for i=1,4 do
+          local c=obj.paintColors[i] or obj.paintColors[1]
+          if c then rows[i]={c[1],c[2],c[3]} end
+        end
+        obj.paintColors=rows
+      end
+      if not M.originalPaintColors then
+        M.originalPaintColors={}
+        for i,c in pairs(obj.paintColors or {}) do M.originalPaintColors[i]={c[1],c[2],c[3]} end
+      end
       source2DFX.prepare("hovercraft_"..tostring(instanceId),a.descriptor,obj.owner);asset=a;geometry=g
       local pos,forward=spawnBasis(placement)
       state=P.newState(pos,forward,b,h)
@@ -197,7 +227,7 @@ function M.dropAtCamera(position,forward)
     if not state or not geometry then return false,'Spawn the aircraft first' end
     local p,f,why=require('envTraffic/manual/carCamera').getPlacement(state.forward,position,forward)
     if not p then return false,why end
-    keys.clear(held,state)
+    keys.clear(held,state,'plane')
     state.pos=P.v(p.x,p.y,p.z)
     state.prevPos=P.v(p.x,p.y,p.z)
     state.forward=P.unit(P.v(f.x,f.y,0))
@@ -229,7 +259,7 @@ function M.dropAtCamera(position,forward)
   function M.resetPhysics(home)
     if not state or not rendered then return false,'No active hovercraft to reset' end
     local old=state
-    keys.clear(held,old)
+    keys.clear(held,old,'plane')
     local fresh=P.newState(home.pos,home.forward,old.baseHandling,old.handling)
     geluaPose.apply(P,fresh,home)
     state=fresh
@@ -243,13 +273,13 @@ function M.dropAtCamera(position,forward)
     errorText=nil
     return true
   end
-  function M.releaseControls() keys.clear(held,state) end
+  function M.releaseControls() keys.clear(held,state,'plane') end
   function M.setKey(name,down)
     if not state then return false end
-    local pressed=down==true or (tonumber(down) or 0)>0.5
-    if pressed and not camera.enabled then return false end
-    if not keys.set(held,name,pressed) then return false end
-    return keys.apply(held,state)
+    local amount=down==true and 1 or (tonumber(down) or 0)
+
+    if not keys.set(held,name,amount) then return false end
+    return keys.apply(held,state,'plane')
   end
   function M.setInput(name,value) return P.setInput(state,name,value) end
   function M.setDisabled(value)
@@ -346,6 +376,9 @@ function M.dropAtCamera(position,forward)
   function M.isCameraAttached() return state~=nil and camera.enabled end
   function M.isActive() return state~=nil end
   function M.getInstanceId() return instanceId end
+  function M.getPauseHighlightGeometry()
+    return renderPose or state,asset and asset.descriptor.geometry
+  end
   function M.getCameraTarget(viewOnly)
     if not state or (not viewOnly and not camera.enabled) then return nil end
     local p=renderPose or P.predict(state,accumulator)
@@ -399,19 +432,8 @@ function M.getCollisionBridgeState()
       visualObjects=rendered and 1 or 0,visualError=errorText}
   end
   function M.getSoundState(useRenderPose)
-    if not asset then return nil,nil,nil end
-    local anchors={propellers={},engines={}}
-    for _,frame in ipairs(asset.descriptor.aircraftFrames or {}) do
-      local name=tostring(frame.sourceFrame or ''):lower()
-      local v=frame.pivotBeam
-      if type(v)=='table' and tonumber(v[1]) and tonumber(v[2]) and tonumber(v[3]) then
-        if name:match('^fan%d*$') or name:match('^static_fan%d*$') or
-            name:match('^static_prop%d*$') or name:match('^propeller%d*$') then
-          anchors.propellers[#anchors.propellers+1]={x=tonumber(v[1]),y=tonumber(v[2]),z=tonumber(v[3])}
-        end
-      end
-    end
-    return (useRenderPose and renderPose) or state,asset.descriptor,anchors
+    -- The renderer owns the fan's actual angular speed. Missing external fan meshes have no animation.
+    return (useRenderPose and renderPose) or state,fan and fan.spinRate or 0
   end
   function M.getSnapshot()
     local s=P.snapshot(state)

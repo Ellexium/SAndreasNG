@@ -515,7 +515,7 @@ function M.prepare(instance,kind)
     local compact={}
     for i,part in ipairs(list) do compact[i]={name=part.name,center=part.center,halfExtents=part.halfExtents,kind=kind} end
     fragments.prepareAircraft(instance,kind,source,compact,g,rows,faces)
-    prepared[instance]={parts=compact,ownership=rows}
+    prepared[instance]={parts=compact,ownership=rows,faceOwnership=faces}
     damageStats[instance]={automaticDetachments=0,brokenGear=0}
     gunPartHits[instance]={}
   end)
@@ -530,6 +530,25 @@ local function preparedSource(instance)
   local data=prepared[instance]
   if not data then return nil,nil,'Aircraft destruction was not prepared' end
   return instance.getStructuralDebugSource(true),data.parts,nil,data.ownership
+end
+-- Match filtered/retracted COL variants to the original ownership rows. This
+-- runs only when the worker receives new geometry, never on a contact tick.
+function M.collisionOwners(instance,shape)
+  local data=prepared[instance]
+  if not data then return {},{} end
+  local source=instance.getStructuralDebugSource(true)
+  local function owners(original,active,rows,format)
+    local byGeometry,result={},{}
+    for i,row in ipairs(original) do
+      byGeometry[string.format(format,unpack(row))]=rows[i].partIndex
+    end
+    for i,row in ipairs(active) do
+      result[i]=byGeometry[string.format(format,unpack(row))] or 0
+    end
+    return result
+  end
+  return owners(source.spheres,shape.spheres,data.ownership,'%.6f,%.6f,%.6f,%.6f'),
+    owners(source.faces,shape.faces,data.faceOwnership,'%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f')
 end
 local function relatedStructural(part,root)
   local a,b=tostring(part.name or ''):lower(),tostring(root.name or ''):lower()
@@ -693,6 +712,23 @@ function M.onGunImpact(instance,kind,point)
     return ok
   end
   return true
+end
+-- Positive owner indices refer to the same prepared parts used by the COL
+-- inspector. Negative codes are reserved for the rotor and unowned contacts.
+function M.onExplosiveProjectileImpact(instance,kind,owner)
+  if owner==-1 then return instance.detachMainRotor(true) end
+  local data=prepared[instance]
+  local part=data and data.parts[owner]
+  if not part then return false end
+  local name=part.name:lower()
+  if name:find('chassis',1,true) or name:find('fuselage',1,true) or name:find('body',1,true) then
+    return true,'body'
+  end
+  if structurallyDetachable(part.name,kind,instance) and instance.canDetachAircraftPart(part.name) then
+    local ok=M.dismantlePart(instance,kind,part.name)
+    return ok,'part'
+  end
+  return false
 end
 function M.breakGear(instance,kind,slot)
   local source=preparedSource(instance)

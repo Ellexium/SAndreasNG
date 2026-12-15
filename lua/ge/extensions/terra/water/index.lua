@@ -26,13 +26,69 @@ local function vector(v)
     if a[1] and a[2] and a[3] then return {a[1],a[2],a[3]} end
   end
 end
-local function safeField(o,key)
+local function safeField(o,key,index)
   if type(o.getField)=='function' then
-    local ok,val=pcall(o.getField,o,key,0)
+    local ok,val=pcall(o.getField,o,key,index or 0)
     if ok and val~=nil and val~='' then return val end
   end
+  if index~=nil then return nil end
   local ok,val=pcall(function()return o[key]end)
   if ok and val~=nil and val~='' then return val end
+end
+-- Wave directions are raw spatial phase coefficients, not unit headings.
+local function waveDirection(value)
+  if type(value)=='string' then
+    local x,y=value:match('^%s*([^%s,]+)[%s,]+([^%s,]+)')
+    return numeric(x),numeric(y)
+  elseif type(value)=='table' or type(value)=='userdata' or type(value)=='cdata' then
+    local ok,x,y=pcall(function() return numeric(value.x or value[1]),numeric(value.y or value[2]) end)
+    if ok then return x,y end
+  end
+end
+local function readWaves(r)
+  local o=r.object
+  local overall=numeric(safeField(o,'overallWaveMagnitude'))
+  r.waves={};r.waveBound=0;r.waveStatus='unavailable'
+  if not overall then return end
+  r.overallWaveMagnitude=overall
+  if overall==0 then r.waveStatus='calm';return end
+  local complete=true
+  for i=0,2 do
+    local mag=numeric(safeField(o,'waveMagnitude',i))
+    local speed=numeric(safeField(o,'waveSpeed',i))
+    local dx,dy=waveDirection(safeField(o,'waveDir',i))
+    if mag and speed and dx and dy then
+      local amplitude=overall*mag
+      if amplitude~=0 then
+        local w=r.waves
+        w[#w+1]=amplitude;w[#w+1]=speed;w[#w+1]=-dx;w[#w+1]=-dy
+        r.waveBound=r.waveBound+abs(amplitude)
+      end
+    else complete=false end
+  end
+  r.waveStatus=complete and (r.waveBound>0 and 'active' or 'calm') or 'partial'
+end
+local sin,cos=math.sin,math.cos
+local function evaluateWave(r,x,y,phase,amplitude,slope)
+  if amplitude==0 then return 0,0,0 end
+  local h,gx,gy=0,0,0
+  local w=r.waves
+  for i=1,#w,4 do
+    local a,dx,dy=w[i],w[i+2],w[i+3]
+    local angle=w[i+1]*phase+dx*x+dy*y
+    h=h+a*sin(angle)
+    if slope then
+      local c=a*cos(angle)
+      gx=gx+c*dx;gy=gy+c*dy
+    end
+  end
+  return h*amplitude,gx*amplitude,gy*amplitude
+end
+function M.evaluateWave(index,x,y,phase,amplitude)
+  local r=objects[index]
+  if not r then return nil end
+  local h,gx,gy=evaluateWave(r,x,y,phase,amplitude,true)
+  return h,gx,gy,r.waveBound*amplitude
 end
 local function safePosition(o)
   if type(o.getPosition)=='function' then
@@ -93,6 +149,7 @@ local function refresh()
             end
           end
           bindNative(r)
+          readWaves(r)
           if class=='River' and riverNodes then
             r.nodes=riverNodes(o)
             if r.nodes then r.curve=riverCurve(r.nodes) end
@@ -411,23 +468,33 @@ end
 -- true, one scan also finds the unique River and calculates its velocity.
 -- Return: surfaceZ, vx, vy, vz, currentStatus. A nil surface means no
 -- verified submerged surface; unknown water is never fabricated as wet.
-function M.samplePhysics(x,y,z,needCurrent)
+function M.samplePhysics(x,y,z,needCurrent,phase,amplitude,needSlope)
   if type(x)~='number' or type(y)~='number' or type(z)~='number' or
     x~=x or y~=y or z~=z or abs(x)==math.huge or abs(y)==math.huge or abs(z)==math.huge then
     return nil,0,0,0,'unavailable'
   end
-  local surface
+  local surface,base,waveIndex,slopeX,slopeY,bound
   local candidate,riverCount=nil,0
   for i=1,#objects do
     local r=objects[i]
     local class=r.class
     local height,contains=nil,false
+    local waveBound=amplitude and amplitude>0 and r.waveBound*amplitude or 0
     if class=='WaterPlane' then
       local p=r.position
-      if p and z<=p[3] then height=p[3];contains=true end
+      if p and z<=p[3]+waveBound then height=p[3];contains=true end
     else
       local submerged=fastSubmerged(r,x,y,z)
-      if submerged~=false then
+      -- A crest may extend above the native mean surface. Only retry the
+      -- native volume test just BELOW that surface, never at an unrelated XY
+      -- or when the original probe is below the finite water volume.
+      if submerged==false and waveBound>0 then
+        local h=class=='WaterBlock' and r.position and r.position[3] or fastHeight(r,x,y)
+        if h and z>h and z<=h+waveBound and fastSubmerged(r,x,y,h-.001)==true then
+          height=fastHeight(r,x,y) or h;contains=true
+        end
+      end
+      if not contains and submerged~=false then
         if submerged==true then
           height=fastHeight(r,x,y)
           if not height and class=='WaterBlock' and r.position then
@@ -445,7 +512,7 @@ function M.samplePhysics(x,y,z,needCurrent)
               else dx,dy=m[1]*dx+m[4]*dy,m[2]*dx+m[5]*dy end
             end
             if valid and abs(dx)<=s[1]*.5 and abs(dy)<=s[2]*.5 and
-                z<=p[3] and p[3]-z<=s[3] then
+                z<=p[3]+waveBound and p[3]-z<=s[3] then
               height=p[3];contains=true
             end
           end
@@ -469,7 +536,7 @@ function M.samplePhysics(x,y,z,needCurrent)
               end
             end
           end
-          if approxHeight and z<=approxHeight and approxHeight-z<=depth then
+          if approxHeight and z<=approxHeight+waveBound and approxHeight-z<=depth then
             height=approxHeight;contains=true
           end
         else
@@ -483,18 +550,35 @@ function M.samplePhysics(x,y,z,needCurrent)
         end
       end
     end
-    if height and contains and (not surface or height>surface) then
-      surface=height
+    if height and contains then
+      local animated,gx,gy=height,0,0
+      if waveBound>0 then
+        local offset
+        offset,gx,gy=evaluateWave(r,x,y,phase,amplitude,needSlope)
+        animated=height+offset
+      end
+      -- Slope consumers sample an extended local patch at the hull centre;
+      -- the individual hull elements still clip their own immersion.
+      if (waveBound==0 or z<=animated or needSlope) and (not surface or animated>surface) then
+        surface,base,slopeX,slopeY,bound=animated,height,gx,gy,waveBound
+        waveIndex=waveBound>0 and i or nil
+      end
     end
     if needCurrent and class=='River' and contains then
       riverCount=riverCount+1;candidate=r
     end
   end
-  if not needCurrent then return surface end
-  if riverCount>1 then return surface,0,0,0,'ambiguous' end
-  if not candidate then return surface,0,0,0,'outside' end
-  local vx,vy,vz,status=riverVelocity(candidate,x,y)
-  return surface,vx or 0,vy or 0,vz or 0,status
+  if not phase then
+    if not needCurrent then return surface end
+    if riverCount>1 then return surface,0,0,0,'ambiguous' end
+    if not candidate then return surface,0,0,0,'outside' end
+    local vx,vy,vz,status=riverVelocity(candidate,x,y)
+    return surface,vx or 0,vy or 0,vz or 0,status
+  end
+  local vx,vy,vz,status=0,0,0,'outside'
+  if riverCount>1 then status='ambiguous'
+  elseif candidate then vx,vy,vz,status=riverVelocity(candidate,x,y) end
+  return surface,vx or 0,vy or 0,vz or 0,status,slopeX or 0,slopeY or 0,base,waveIndex,bound or 0
 end
 function M.sample(x,y,z)
   local out={status=state.status,point={x,y,z},matches={},unknown={},objects=#objects}
@@ -562,7 +646,8 @@ function M.snapshot()
     result.objects[#result.objects+1]={name=r.name,class=r.class,position=r.position,
       scale=r.scale,properties=r.properties,riverNodes=r.nodes and #r.nodes or nil,
       flowMagnitudeMps=numeric(r.properties.FlowMagnitudePhysics),
-      flowDirectionReadable=r.curve~=nil}
+      flowDirectionReadable=r.curve~=nil,waveStatus=r.waveStatus,
+      overallWaveMagnitude=r.overallWaveMagnitude,waveAmplitudeBoundM=r.waveBound,waveCoefficients=r.waves}
   end
   cachedSnapshot=result
   return result

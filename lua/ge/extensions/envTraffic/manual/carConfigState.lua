@@ -53,13 +53,16 @@ function M.capture(instance,name)
   table.sort(wheels,function(a,b) return a.slot<b.slot end)
   local handling=instance.getHandlingEditSnapshot()
   local plate=instance.getLicensePlate()
+  local installed=instance.getInstalledUpgrades()
+  local installModes={}
+  for category in pairs(installed) do installModes[category]=instance.getUpgradeInstallMode(category) end
   return {format='EnvTrafficGELuaCarConfig',version=1,name=name,
     vehicle={model=model,path=path,variant=variant},
     paint={colors=copy(paint.colors),finish=copy(paint.finish),paintjob=paint.paintJob},
     extras=instance.getExtraChoices().selected,
     licensePlate=plate and {text=plate.text,design=plate.design} or nil,
     allowAllUpgrades=instance.getAllowAllUpgrades(),
-    installedUpgrades=copy(instance.getInstalledUpgrades()),wheelOverrides=wheels,
+    installedUpgrades=copy(installed),upgradeInstallModes=installModes,wheelOverrides=wheels,
     customParts=custom,bodyAdjustments=body,upgradeAdjustments=installedAdjustments,
     handling=handling and {handlingId=handling.handlingId,values=copy(handling.values),
       driveType=handling.driveType,handlingFlags=handling.handlingFlags} or nil}
@@ -104,6 +107,12 @@ function M.validate(data,model)
   for category,part in pairs(data.installedUpgrades) do
     if type(category)~='string' or type(part)~='string' then
       return false,'Invalid installed upgrade identity'
+    end
+  end
+  if data.upgradeInstallModes~=nil then
+    if type(data.upgradeInstallModes)~='table' then return false,'Invalid saved upgrade installation modes' end
+    for category,mode in pairs(data.upgradeInstallModes) do
+      if not data.installedUpgrades[category] or type(mode)~='boolean' then return false,'Invalid saved upgrade installation mode' end
     end
   end
   if data.paint.paintjob~=nil then
@@ -190,10 +199,7 @@ function M.validate(data,model)
 end
 -- Apply only through existing component owners. No cached TSStatic / PM references.
 -- Caller captures an initial snapshot and handles rollback on failure.
-function M.apply(instance,data)
-  local model,variant,path=currentIdentity(instance)
-  local valid,why=M.validate(data,model)
-  if not valid then return false,why end
+local function restore(instance,data,variant,path,fresh)
   if path~=data.vehicle.path or variant~=data.vehicle.variant then
     local oldPose=instance.getResetPose()
     local wasCameraAttached=instance.isCameraAttached()
@@ -238,8 +244,12 @@ function M.apply(instance,data)
   instance.setAllowAllUpgrades(data.allowAllUpgrades)
   local ok,reason=instance.applyPaintJobSelection(data.paint.paintjob)
   if not ok then return step(ok,reason,'Apply paintjob') end
-  ok,reason=instance.applyPaintSelection(data.paint.colors,data.paint.finish)
-  if not ok then return step(ok,reason,'Apply paint') end
+  -- Fresh copies have already spawned with the requested palette and finish.
+  -- A paintjob can replace the colors, so only then repeat the paint operation.
+  if not fresh or data.paint.paintjob~=nil then
+    ok,reason=instance.applyPaintSelection(data.paint.colors,data.paint.finish)
+    if not ok then return step(ok,reason,'Apply paint') end
+  end
   local options=instance.getExtraChoices()
   if #options.choices>0 and options.selected~=data.extras then
     ok,reason=instance.setExtraChoice(data.extras)
@@ -257,7 +267,8 @@ function M.apply(instance,data)
   for category in pairs(data.installedUpgrades) do categories[#categories+1]=category end
   table.sort(categories)
   for _,category in ipairs(categories) do
-    ok,reason=instance.setUpgrade(category,data.installedUpgrades[category])
+    local mode=data.upgradeInstallModes and data.upgradeInstallModes[category]
+    ok,reason=instance.setUpgrade(category,data.installedUpgrades[category],mode)
     if not ok then return step(ok,reason,'Install '..category) end
   end
   for _,wheel in ipairs(data.wheelOverrides) do
@@ -288,5 +299,20 @@ function M.apply(instance,data)
   ok,reason=instance.restoreHandlingEditSnapshot(data.handling)
   if not ok then return step(ok,reason,'Restore handling') end
   return true
+end
+function M.apply(instance,data)
+  local model,variant,path=currentIdentity(instance)
+  local valid,why=M.validate(data,model)
+  if not valid then return false,why end
+  return restore(instance,data,variant,path,false)
+end
+-- The clone was constructed directly from a live actor's capture, not loaded
+-- from disk. Keep imported handling values and avoid reapplying base paint.
+function M.applyToFresh(instance,data)
+  local model,variant,path=currentIdentity(instance)
+  if model~=data.vehicle.model or path~=data.vehicle.path or variant~=data.vehicle.variant then
+    return false,'Fresh copy does not match captured vehicle geometry'
+  end
+  return restore(instance,data,variant,path,true)
 end
 return M

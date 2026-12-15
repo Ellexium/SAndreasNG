@@ -549,7 +549,7 @@ end
 
 -- Reconstruct disconnected JBeam islands only for an explosion request.
 -- Beams remain in the topology even when their native constraint has broken.
-local function detachedIslands()
+local function detachedIslands(prop)
   local nodes=v.data.nodes
   local parents, masses, valid={}, {}, {}
   local total=0
@@ -557,12 +557,12 @@ local function detachedIslands()
     local cid=tonumber(node.cid or node.id or key)
     if cid then
       parents[cid]=cid
-      masses[cid]=tonumber(node.nodeWeight or node.nodeMass or node.mass or node.weight) or 1
+      masses[cid]=prop and obj:getNodeMass(cid) or tonumber(node.nodeWeight or node.nodeMass or node.mass or node.weight) or 1
       valid[cid]=true
       total=total+1
     end
   end
-  if total==0 then return {},{} end
+  if total==0 then return {},{},nil end
   local function root(id)
     local p=parents[id]
     while p and p~=id do
@@ -572,19 +572,35 @@ local function detachedIslands()
     end
     return id
   end
+  local reference=prop and v.data.refNodes and v.data.refNodes[0]
+  local referenceHasBeam=false
+  local authored=prop and {}
   for _,beam in pairs(v.data.beams) do
     local a,b=tonumber(beam.id1),tonumber(beam.id2)
     local beamId=tonumber(beam.cid)
+    if reference and (a==reference.ref or b==reference.ref) then referenceHasBeam=true end
+    if authored and valid[a] and valid[b] then authored[a]=true;authored[b]=true end
     if valid[a] and valid[b] and beamId and not obj:beamIsBroken(beamId) then
       local ra,rb=root(a),root(b)
       if ra~=rb then parents[ra]=rb end
+    end
+  end
+  -- The native ball uses a rail-constrained reference node rather than a
+  -- beam to its shell. Keep that camera/reference assembly with the body;
+  -- a broken structural beam must never be mistaken for such a reference.
+  if reference and not referenceHasBeam and valid[reference.ref] and valid[reference.back] and v.data.slidenodes then
+    for _,slide in pairs(v.data.slidenodes) do
+      if slide.id==reference.ref and slide.attached and slide.fixToRail then
+        parents[root(reference.ref)]=root(reference.back)
+        break
+      end
     end
   end
   local groups={}
   for cid in pairs(valid) do
     local id=root(cid)
     local group=groups[id]
-    if not group then group={nodes={},mass=0};groups[id]=group end
+    if not group then group={nodes={},mass=0,masses=prop and masses or nil};groups[id]=group end
     group.nodes[#group.nodes+1]=cid
     group.mass=group.mass+masses[cid]
   end
@@ -595,16 +611,23 @@ local function detachedIslands()
   local detached={}
   local islands={}
   for id,group in pairs(groups) do
-    if id~=primary and #group.nodes>=2 and group.mass>=1 then
+    if id~=primary and ((prop and group.mass>0 and (#group.nodes>=2 or authored[group.nodes[1]])) or (#group.nodes>=2 and group.mass>=1)) then
       islands[#islands+1]=group
       for _,cid in ipairs(group.nodes) do detached[cid]=true end
     end
   end
-  return islands,detached
+  local byNode
+  if prop then
+    byNode={}
+    for _,group in pairs(groups) do
+      for _,cid in ipairs(group.nodes) do byNode[cid]=group end
+    end
+  end
+  return islands,detached,groups[primary],byNode
 end
 
 function M.queueDetachedExplosion(blast)
-  local islands=detachedIslands()
+  local islands=detachedIslands(blast.prop)
   if #islands==0 then return 0 end
   local center=obj:getPosition()
   local count=0
@@ -621,7 +644,7 @@ function M.queueDetachedExplosion(blast)
     if d<=blast.radius then
       local falloff=(1-d/math.max(blast.radius,0.001))^(blast.falloff or 1)
       local requested=blast.impulse*falloff
-      local strength=math.min(requested,group.mass*18)
+      local strength=blast.prop and requested or math.min(requested,group.mass*18)
       if strength>0 then
         if d<0.001 then dx,dy,dz=0,0,1;d=1 end
         local patch={}
@@ -630,7 +653,8 @@ function M.queueDetachedExplosion(blast)
         end
         M.queueImpulse({patch=patch,
           impulse={x=dx/d*strength,y=dy/d*strength,z=(dz/d+(blast.upBias or 0))*strength},
-          duration=0.065,damageScale=1,strictContact=false})
+          duration=0.065,damageScale=1,strictContact=false,
+          prop=blast.prop and {x=cx,y=cy,z=cz,speed=blast.prop.speed,up=blast.prop.up}},nil,group)
         count=count+1
       end
     end
@@ -638,8 +662,115 @@ function M.queueDetachedExplosion(blast)
   return count
 end
 
-function M.queueImpulse(data,detached)
-  if data.excludeDetached then
+-- Whole-island response. Contact witnesses stay exterior in GE; the rigid
+-- acceleration is distributed through real connected masses, not a light shell patch.
+local function prepareProp(data,group)
+  if not group then return false end
+  local policy=require('atlasShared/propResponse')
+  local nodes,byId={},{}
+  local mass,cx,cy,cz,vx,vy,vz=0,0,0,0,0,0,0
+  for _,cid in ipairs(group.nodes) do
+    local node=v.data.nodes[cid]
+    if node and (node.fixed==true or node.fixed==1) then return false end
+    local m=group.masses[cid]
+    if m>0 then
+      local p,u=obj:getNodePosition(cid),obj:getNodeVelocityVector(cid)
+      local row={cid=cid,m=m,x=p.x,y=p.y,z=p.z,vx=u.x,vy=u.y,vz=u.z,px=0,py=0,pz=0}
+      nodes[#nodes+1]=row;byId[cid]=row
+      mass=mass+m;cx=cx+p.x*m;cy=cy+p.y*m;cz=cz+p.z*m
+      vx=vx+u.x*m;vy=vy+u.y*m;vz=vz+u.z*m
+    end
+  end
+  if mass<=0 then return false end
+  -- Reserve the UNDELIVERED part of every pulse, including other workers and
+  -- blast stages. Membership is tested by node ID so a broken island cannot
+  -- inherit another island's pending momentum.
+  local pendingGain=0
+  for _,imp in ipairs(impulses) do
+    if imp.propPulse then
+      local rem=(1+math.cos(math.pi*math.min(1,imp.age/imp.duration)))*0.5
+      local share=0
+      for _,pt in ipairs(imp.patch) do
+        local row=byId[pt.cid]
+        if row then
+          local w=pt.weight*rem
+          share=share+w
+          row.px=row.px+imp.jx*w;row.py=row.py+imp.jy*w;row.pz=row.pz+imp.jz*w
+        end
+      end
+      pendingGain=pendingGain+share*math.sqrt(imp.jx^2+imp.jy^2+imp.jz^2)/mass
+      for _,pt in ipairs(imp.balancing) do
+        local row=byId[pt.cid]
+        if row then row.px=row.px+pt.x*rem;row.py=row.py+pt.y*rem;row.pz=row.pz+pt.z*rem end
+      end
+    end
+  end
+  cx,cy,cz=cx/mass,cy/mass,cz/mass
+  for _,p in ipairs(nodes) do vx=vx+p.px;vy=vy+p.py;vz=vz+p.pz end
+  vx,vy,vz=vx/mass,vy/mass,vz/mass
+  local j,prop=data.impulse,data.prop
+  local scale=policy.limit(vx,vy,vz,j.x/mass,j.y/mass,j.z/mass,prop.speed,prop.up)
+  local gain=math.sqrt(j.x*j.x+j.y*j.y+j.z*j.z)/mass
+  scale=math.min(scale,math.max(0,prop.speed-pendingGain)/math.max(gain,1e-12))
+  if scale<=1e-8 then return false end
+  j.x,j.y,j.z=j.x*scale,j.y*scale,j.z*scale
+  local origin=obj:getPosition()
+  local rx,ry,rz=prop.x-origin.x-cx,prop.y-origin.y-cy,prop.z-origin.z-cz
+  local tx,ty,tz=ry*j.z-rz*j.y,rz*j.x-rx*j.z,rx*j.y-ry*j.x
+  local torque=math.sqrt(tx*tx+ty*ty+tz*tz)
+  local ax,ay,az=0,0,0
+  if torque>1e-8 then
+    ax,ay,az=tx/torque,ty/torque,tz/torque
+  end
+  local inertia,angularMomentum=0,0
+  for _,p in ipairs(nodes) do
+    p.x,p.y,p.z=p.x-cx,p.y-cy,p.z-cz
+    p.tx,p.ty,p.tz=ay*p.z-az*p.y,az*p.x-ax*p.z,ax*p.y-ay*p.x
+    inertia=inertia+p.m*(p.tx*p.tx+p.ty*p.ty+p.tz*p.tz)
+    angularMomentum=angularMomentum+(p.m*(p.vx-vx)+p.px)*p.tx+
+      (p.m*(p.vy-vy)+p.py)*p.ty+(p.m*(p.vz-vz)+p.pz)*p.tz
+  end
+  -- Scalar moment about the requested torque axis; additionally constrain
+  -- the rotational velocity at every node, including pending torque.
+  local spin=inertia>1e-8 and math.min(torque/inertia,math.max(0,8-math.max(0,angularMomentum/inertia))) or 0
+  local spinScale=1
+  for _,p in ipairs(nodes) do
+    local dx,dy,dz=p.tx*spin,p.ty*spin,p.tz*spin
+    if dx*dx+dy*dy+dz*dz>1e-16 then
+      spinScale=math.min(spinScale,policy.limit(p.vx+p.px/p.m-vx,p.vy+p.py/p.m-vy,p.vz+p.pz/p.m-vz,
+        dx,dy,dz,4,math.huge))
+    end
+  end
+  spin=spin*spinScale
+  local patch,balance={},{}
+  for i,p in ipairs(nodes) do
+    patch[i]={cid=p.cid,weight=p.m/mass}
+    if spin>0 then balance[#balance+1]={cid=p.cid,x=p.m*p.tx*spin,y=p.m*p.ty*spin,z=p.m*p.tz*spin} end
+  end
+  data.patch,data.balancing=patch,balance
+  data.damageScale,data.strictContact,data.propPulse=1,false,true
+  return true
+end
+
+function M.queueImpulse(data,detached,group,byNode)
+  if data.prop then
+    if not group then
+      local _,_,main,membership=detachedIslands(true)
+      group,byNode=main,membership
+    end
+    if byNode and not data.excludeDetached then
+      local scores,best={},0
+      for _,pt in ipairs(data.patch) do
+        local island=byNode[pt.cid]
+        if island then
+          local score=(scores[island] or 0)+pt.weight
+          scores[island]=score
+          if score>best then best,group=score,island end
+        end
+      end
+    end
+    if not prepareProp(data,group) then return end
+  elseif data.excludeDetached then
     detached=detached or select(2,detachedIslands())
     local kept,sum={},0
     for _,node in ipairs(data.patch) do
@@ -670,7 +801,7 @@ function M.queueImpulse(data,detached)
     duration=data.duration,
     age=0.0,
     damageScale=data.damageScale or 1,
-    balancing=data.balancing,strictContact=data.strictContact==true,
+    balancing=data.balancing,strictContact=data.strictContact==true,propPulse=data.propPulse,
   }
   if traceEnabled and data.traceId and data.traceConsumer==traceConsumer then
     imp.traceConsumer=data.traceConsumer;imp.traceId=data.traceId
@@ -698,15 +829,19 @@ end
 function M.queueImpulses(batch)
   if not batch then return end
   if profiler.active then profiler.queuedBatches=profiler.queuedBatches+1 end
-  local detached
+  local detached,group,byNode
   for i=1,#batch do
-    if batch[i].excludeDetached then
+    if batch[i].prop then
+      local islands
+      islands,detached,group,byNode=detachedIslands(true)
+      break
+    elseif batch[i].excludeDetached then
       detached=select(2,detachedIslands())
       break
     end
   end
   for i=1,#batch do
-    M.queueImpulse(batch[i],detached)
+    M.queueImpulse(batch[i],detached,group,byNode)
   end
 end
 
@@ -715,7 +850,7 @@ function M.onExtensionLoaded()
   traceEnabled=false;traceConsumer=nil
   enablePhysicsStepHook()
   reportVehicleMass()
-  log("I","AtlasVehicle","V044G26 zero-garbage float3 + aggregated-node rigid-proxy actuator executor loaded; vehicle mass reported")
+  log("I","AtlasVehicle","V062 native rigid-proxy actuator loaded; vehicle mass reported")
 end
 
 function M.onReset()
@@ -803,6 +938,12 @@ function M.onPhysicsStep(dt)
     local phase=math.min((imp.age+dt*0.5)/duration,1.0)
     local envelope=math.sin(math.pi*phase)
     local peakScale=math.pi/(2.0*duration)
+    if imp.propPulse then
+      -- Integrate the pulse exactly, including a short final partial step.
+      envelope=(math.cos(math.pi*imp.age/duration)-
+        math.cos(math.pi*math.min(1,(imp.age+dt)/duration)))/(2*dt)
+      peakScale=1
+    end
     local fx=imp.jx*peakScale*envelope
     local fy=imp.jy*peakScale*envelope
     local fz=imp.jz*peakScale*envelope

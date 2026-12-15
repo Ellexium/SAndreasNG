@@ -4,12 +4,16 @@
 -- modify level scenery. Environment/world-prop ownership belongs elsewhere.
 
 local M = {}
+M.dependencies={"core_input_actionFilter"}
 local TAG = "EnvTraffic"
 M.hasEllexiumSupport=require("envTraffic/manual/cameraAttachment").hasEllexiumSupport
 
 local pmMaterialFirst=require("envTraffic/presentation/pmMaterialFirst")
 M.pmCollision=require("envTraffic/presentation/pmCollision")
 local cosmeticsGizmo=require('envTraffic/ui/cosmeticsGizmo')
+M._pauseHighlight=require('envTraffic/ui/pauseVehicleHighlight')
+M._carConfigLauncher=require('envTraffic/ui/carConfigLauncher')
+M._carConfigSession=require('envTraffic/ui/carConfigSession')
 local saBrick = require("envTraffic/manual/manualVehicle")
 local manualCapture=require("envTraffic/diagnostics/manualCollisionCapture")
 local worldCapture=require("envTraffic/diagnostics/worldCollisionCapture")
@@ -25,6 +29,9 @@ local geLua=require("envTraffic/manual/geLuaRegistry")
 local materialMotionBlur=require("envTraffic/presentation/materialMotionBlur")
 M.onMaterialMotionBlurAcquire=materialMotionBlur.onMaterialMotionBlurAcquire
 local controlCarrier=require('envTraffic/manual/controlCarrier')
+M._splitGround=require('envTraffic/manual/splitGroundControl')
+M._carrierCamera=require('envTraffic/manual/carrierCameraLifecycle')
+M._actionMasks=require('envTraffic/manual/playerActionMasks')
 local missionVehicle=require('envTraffic/manual/missionVehicle')
 M.dragOpponentDial=require('envTraffic/manual/dragOpponentDial')
 local walkingEntry=require('envTraffic/manual/walkingEntry')
@@ -96,7 +103,15 @@ local vehicleGrabber=require('envTraffic/ui/vehicleGrabber')
 local roadWidthViewer = require("envTraffic/diagnostics/roadWidthViewer")
 local terraEnvironment=require("envTraffic/bridge/terraEnvironment")
 local nativeAudio = require("envTraffic/audio/geLuaCarriers")
-local ambientAudio = require("envTraffic/audio/ambientCarrierPool")
+local ambientAudio = require("envTraffic/audio/ambientEngineSfx")
+M._splitAudioRecovery=require("envTraffic/manual/splitAudioRecovery")
+M._nativeConfig=require("envTraffic/catalog/nativeConfig")
+M._nativeConfigSpawn=require("envTraffic/manual/nativeConfigSpawn")
+M._nativeClone=require("envTraffic/manual/nativeClone")
+M._nativeDelete=require("envTraffic/manual/nativeDelete")
+function M.nativeConfigProbe(id)
+  return M._nativeConfig.trace("MANUAL",id or be:getPlayerVehicleID(0))
+end
 local ambientStart={frames=0}
 local ambientStartup=require('envTraffic/diagnostics/ambientStartup')
 local collisionSfx=require("envTraffic/audio/collisionSfx")
@@ -105,72 +120,41 @@ local terrainSfx=require("envTraffic/audio/terrainSfx")
 local terrainSfxSettings=require("envTraffic/audio/terrainSfxSettings")
 local scrapeSfx=require("envTraffic/audio/scrapeSfx")
 local customSfx=require("envTraffic/audio/customVehicleSfx")
-local customSfxSettings=require("envTraffic/audio/customSfxSettings")
+local vehicleRuntimeSettings=require("envTraffic/config/vehicleRuntimeSettings")
 local ambientHonkTimer=0
--- R resets one native carrier; Reset All resets the control and traffic carriers together.
-local RESET_ALL_BURST_SECONDS=0.25
-local RESET_ALL_COOLDOWN_SECONDS=0.9
-local resetAllTimer=hptimer()
-local resetCandidateKind=nil
-local resetCandidateAt=0
-local lastResetAllAt=-math.huge
+-- Reset All is authorized only by the native gameplay command, not reset timing.
 local resetAllPending=false
+local resetAllHost=nil
+local initialControlResets={}
 -- Native Reset uses one shared sequence for every GELua type.
 local carrierSwitchPending=nil
 local carrierSpawnProbe=nil
-local carrierCameraRebind=nil
 local CARRIER_SWITCH_TIMEOUT=4
-local CARRIER_CAMERA_REBIND_SECONDS=2.5
-local function requestCarrierSwitch(id)
-  if missionVehicle.active() then return end
+local function requestCarrierSwitch(id,targetId)
+  if missionVehicle.active() or M._nativeClone.handles(id) or M._nativeConfigSpawn.handles(id) then return end
+  if settings.getValue('multiseat') and not targetId and M._nativeConfig.isSelector(id) then
+    M._splitGround.request();return
+  end
+  local owner=controlCarrier.byNativeId(id)
+  if owner and owner~=controlCarrier then M._splitGround.request();return end
   if controlCarrier.isEntering() or geLua.count()==0 then return end
-  carrierSwitchPending={id=id,age=0}
-  carrierCameraRebind=nil
+  if carrierSwitchPending and carrierSwitchPending.id==id and not targetId then targetId=carrierSwitchPending.targetId end
+  carrierSwitchPending={id=id,age=0,targetId=targetId}
 end
 local function considerCarrierSpawn(id)
+  if M._nativeClone.handles(id) or M._nativeConfigSpawn.handles(id) or (not missionVehicle.active() and settings.getValue('multiseat') and M._nativeConfig.isSelector(id)) then return end
   local v=be:getObjectByID(id)
   if v and v:getJBeamFilename()=='envtrafficcontrol' then
     if missionVehicle.active() then missionVehicle.requestRebind(id)
     else carrierSpawnProbe={id=id,age=0} end
-  elseif controlCarrier.contains(id) then
-    controlCarrier.setRecoveryInputEnabled(false)
   end
 end
-local recoveryTimer=hptimer()
-local recoveryOffer=nil
-local RECOVERY_REPEAT_SECONDS=2
-local RECOVERY_MESSAGE='Recovered in place. Press Reset again within 2 seconds to return to the last recovery point.'
-local RECOVERY_HOME_MESSAGE='Press Reset again within 2 seconds to return home.'
-local function clearRecoveryOffer()
-  if recoveryOffer then ui_message('',0,'envTrafficRecoveryRepeat') end
-  recoveryOffer=nil
-end
-local function clearResetBurst()
-  clearRecoveryOffer()
-  resetCandidateKind=nil
-  resetCandidateAt=0
-  lastResetAllAt=-math.huge
+local function clearRecoveryState()
   resetAllPending=false
+  resetAllHost=nil
+  table.clear(initialControlResets)
 end
-local function observeCarrierReset(id)
-  local kind
-  if controlCarrier.contains(id) then kind=1
-  elseif trafficWorkers.onNativeReset(id) then kind=2
-  else return end
-  local now=resetAllTimer:stop()/1000
-  if resetAllPending or now-lastResetAllAt<RESET_ALL_COOLDOWN_SECONDS then return end
-  if resetCandidateKind and resetCandidateKind~=kind
-     and now-resetCandidateAt<=RESET_ALL_BURST_SECONDS then
-    resetAllPending=true
-    lastResetAllAt=now
-    resetCandidateKind=nil
-  else
-    resetCandidateKind=kind
-    resetCandidateAt=now
-  end
-end
-local primaryFireHeld=false
-local secondaryFireHeld=false
+local weaponHeld={}
 local primaryFireDebug=false
 local primaryFireRepeatCount=0
 function M.saPrimaryFireDebug(enabled)
@@ -191,7 +175,7 @@ local function primaryTrace(stage,selected,detail)
   end
   log('I',TAG,string.format('PRIMARY_%s selected=%s kind=%s camera=%s carrier=%s held=%s %s',
     stage,selected and selected.id or 'nil',selected and selected.kind or 'nil',
-    cameraAttached,controlCarrier.isSelected(),primaryFireHeld,tostring(detail or '')))
+    cameraAttached,controlCarrier.isSelected(),weaponHeld[0] and weaponHeld[0].primary~=nil or false,tostring(detail or '')))
 end
 local skidmarks=require("envTraffic/presentation/skidmarks")
 local tireSmoke=require("envTraffic/presentation/tireSmoke")
@@ -285,7 +269,7 @@ local function sweepStalePlateMaps()
   end
 end
 
-local tankCameraAimHeld=false
+local tankAimHeld={}
 local trafficCamera={carId=nil,previousCam=nil,previousFree=false,error=nil}
 local remoteView
 local previewLineOnlyAttached=false
@@ -311,7 +295,31 @@ local function getProceduralDriverFocus()
   end
   return nil
 end
-driverFocus.setProvider(getProceduralDriverFocus)
+local function getOwnedDriverFocus(veh,host)
+  local carrier=controlCarrier.byNativeId(host)
+  if carrier then
+    if not carrier.isSelected() then return end
+    local _,kind,id=carrier.binding()
+    if kind=='gelua' then
+      local entry=geLua.get(id)
+      if not entry then return end
+      local p,f,vx,vy,vz=entry.instance.getManagedMotion()
+      return kind,id,p,f,vx,vy,vz
+    elseif kind=='traffic' then
+      local body=saFleet.getControlledDriverFocus(id)
+      if not body then return end
+      local s=body.state
+      local v=s.moveSpeed
+      return kind,id,s.pos,s.forward,v.x*50,v.y*50,v.z*50
+    end
+    return
+  end
+  local model=veh:getJBeamFilename()
+  if model=='envtrafficcontrol' or model=='envtrafficcarrier' or model=='envtrafficaudio' or trafficWorkers.isCarrierVehicle(host) then return end
+  local v=veh:getVelocity()
+  return 'native',host,veh:getPosition(),veh:getDirectionVector(),v.x,v.y,v.z
+end
+driverFocus.setProvider(getProceduralDriverFocus,getOwnedDriverFocus)
 local function updatePreviewLineFilter()
   saFleet.setDebugPreviewCarFilter(previewLineOnlyAttached and trafficCamera.carId)
 end
@@ -363,7 +371,7 @@ local function installCameraTargetHook()
         return {x=p.x+u.x*h,y=p.y+u.y*h,z=p.z+u.z*h}
       end
     else
-      local e=geLua.selected()
+      local e=controlCarrier.controlledEntry(geLua)
       local target=e and (e==viewedEntry and viewedTarget or e.instance.getCameraTarget(true))
       if target then
         local p,u,h=target.pos,target.up,target.centerHeight or 0
@@ -371,7 +379,10 @@ local function installCameraTargetHook()
       end
     end
   end
-  _G.envTrafficGetProceduralCameraTarget = function()
+  _G.envTrafficGetProceduralCameraTarget = function(player,vehicleId)
+    if not vehicleId or vehicleId~=be:getPlayerVehicleID(player) then return nil end
+    if settings.getValue('multiseat') then return M._splitGround.cameraTarget(player,vehicleId) end
+    if player~=controlCarrier.playerIndex() then return nil end
     if missionVehicle.outro() then
       return nil
     end
@@ -401,9 +412,10 @@ local function installCameraTargetHook()
     if trafficCamera.carId then
       return saFleet.getCameraTarget(trafficCamera.carId)
     end
-    local selected=geLua.selected()
-    if selected then return selected.instance.getCameraTarget() end
-    return saHeli.getCameraTarget() or saBrick.getCameraTarget()
+    local carrierId,kind,targetId=controlCarrier.binding()
+    if vehicleId~=carrierId or kind~='gelua' then return nil end
+    local entry=geLua.get(targetId)
+    if entry then return entry.instance.getCameraTarget() end
   end
 end
 
@@ -411,19 +423,6 @@ local function removeCameraTargetHook()
   _G.envTrafficGetProceduralCameraTarget = nil
 end
 
--- One ambient audio policy for the standard population.
-local standardAmbientAudioEnabled=true
-local standardAmbientAudioRadius=50
-local function applyAmbientAudioSettings()
-  ambientAudio.setRadius(standardAmbientAudioRadius)
-  ambientAudio.setEnabled(standardAmbientAudioEnabled)
-end
-local function ambientAudioSnapshot()
-  local o=ambientAudio.snapshot(false)
-  o.standardEnabled=standardAmbientAudioEnabled
-  o.standardRadius=standardAmbientAudioRadius
-  return o
-end
 function M.saTriangleDebugSetEnabled(v) return M.liveTriangleDebug.setEnabled(v) end
 function M.saTriangleCollisionSetEnabled(v) return M.liveTriangleDebug.setCollisionEnabled(v) end
 function M.saTriangleDebugSetReference(v) return M.liveTriangleDebug.setReference(v) end
@@ -432,7 +431,8 @@ function M.saTriangleDebugSetNodes(v) return M.liveTriangleDebug.setNodes(v) end
 function M.saTriangleDebugSetNodeDotRadius(v) return M.liveTriangleDebug.setNodeDotRadius(v) end
 function M.saTriangleDebugSetThreshold(v) return M.liveTriangleDebug.setThreshold(v) end
 function M.getAircraftWaterTuning() return aircraftWaterTuning.snapshot() end
-function M.setHelicopterBuoyancyScale(value) return aircraftWaterTuning.set(value) end
+function M.setHelicopterBuoyancyScale(value) return aircraftWaterTuning.set('helicopterBuoyancyScale',value) end
+function M.setAircraftWaterTuning(key,value) return aircraftWaterTuning.set(key,value) end
 function M.getAircraftWaterTuningError() return aircraftWaterTuning.lastError() end
 function M.getBoatHandlingTuning() return boatHandlingTuning.snapshot() end
 function M.getBoatHandlingTuningError() return boatHandlingTuning.lastError() end
@@ -478,11 +478,20 @@ end
 -- Terrain tab is a consumer-facing presentation, not an environment index.
 function M.getTerrainSnapshot() return terraEnvironment.snapshot() end
 function M.getTerraStatus() return terraEnvironment.getStatus() end
+function M.getWaterWaveSettings() return terraEnvironment.getWaveSettings() end
+function M.setWaterWaveSetting(key,value) return terraEnvironment.setWaveSetting(key,value) end
 function M.getWaterSnapshot() return terraEnvironment.waterSnapshot() end
 function M.reloadWaterIndex() return terraEnvironment.reload('water') end
 function M.getWaterAt(x,y,z) return terraEnvironment.waterAt(x,y,z) end
 function M.getManualWaterProbe() return saBrick.getWaterProbe() end
 function M.reloadTerrainIndex() return terraEnvironment.reload('terrain') end
+
+function M.onEditorActivated()
+  if not M._mapActive then return end
+  terraEnvironment.reload('terrain')
+  terraEnvironment.reload('water')
+end
+M.onEditorDeactivated=M.onEditorActivated
 function M.setTerrainHoleExclusion(v) return terraEnvironment.setEnabled(v) end
 function M.getTerrainAt(x,y) return terraEnvironment.getTerrainAt(x,y) end
 -- UI-only: query Terra at existing wheel-ground positions, never perform
@@ -661,6 +670,16 @@ function M.getLabTrafficControls()
   local active,count,backend,maximum=saFleet.getLabTrafficControls()
   return active,count,backend,maximum,nightLighting.night
 end
+-- Explicit lab sample of the traffic reference owners.
+function M.sampleTrafficReferences(players,cameras)
+  if not M._mapActive then
+    players.count,players.complete=0,false
+    cameras.count,cameras.complete=0,false
+    return
+  end
+  driverFocus.collect(players)
+  require('envTraffic/presentation/lod').collectCameras(cameras)
+end
 function M.getSnapshot(fields)
   local full=fields==nil
   local focusKind,manualSnap
@@ -671,7 +690,7 @@ function M.getSnapshot(fields)
       or {active=false,headlightsOn=false,foglightsOn=false,indicator='off'}
   end
   return {
-    version="V1310",
+    version="V1484",
     trafficSimulationSpeed=trafficSimulationSpeed,
     nativePlayerCollision=(full or fields.nativePlayerCollision) and {atlas=playerAtlasCollision.getStatus(),workers=saFleet.getAtlasCollisionStatus()} or nil,
     triangleDebug=(full or fields.triangleDebug) and M.liveTriangleDebug.status() or nil,
@@ -740,11 +759,10 @@ function M.getSnapshot(fields)
     } or nil,
     saHeli=(full or fields.saHeli) and saHeli.getSnapshot() or nil,
     saFleet=(full or fields.saFleet) and saFleet.getSnapshot() or nil,
-    catalogManualCounts=(full or fields.catalogManualCounts) and saFleet.getCatalogManualCounts() or nil,
     profiler=(full or fields.profiler) and profiler.getSnapshot() or nil,
     radiusDebug=(full or fields.radiusDebug) and radiusDebug.getSnapshot() or nil,
     nativeAudio=(full or fields.nativeAudio) and nativeAudio.snapshot() or nil,
-    ambientAudio=(full or fields.ambientAudio) and ambientAudioSnapshot() or nil,
+    ambientAudio=(full or fields.ambientAudio) and ambientAudio.snapshot() or nil,
   }
 end
 
@@ -765,6 +783,8 @@ function M.status()
 end
 
 function M.onClientPostStartMission()
+  M._mapActive=true
+  M._splitAudioRecovery.start()
   vehicleCycler.reconcile()
   -- This module can outlive map-owned material registrations. Safe at the
   -- beginning of each new scene; does not enumerate world geometry.
@@ -791,8 +811,33 @@ local function clearWaterParticleResources(nativeTeardown)
   heliRotorWash.destroy()
 end
 
+function M.onWorldReadyState(state)
+  if state==2 then M._mapActive=true end
+end
+
+function M.onClientPreEndMission()
+  M._dedicatedVehicleOrder=nil
+  M.closeCarConfigView()
+  M._mapActive=false;M._nativeDelete.clear();vehicleCycler.cancelNativeHandoff()
+  M._nativeClone.clear("map_pre_end")
+  M._pauseHighlight.clear()
+end
+
 function M.onClientEndMission()
-  ambientStart.frames=0;ambientStart.error=nil
+  require('envTraffic/presentation/lod').invalidateCameraLayout()
+  M._dedicatedVehicleOrder=nil
+  M._carConfigLauncher.clear()
+  M._pauseHighlight.clear()
+  M._nativeDelete.clear()
+  M._nativeClone.clear("lifecycle")
+  M._nativeConfigSpawn.clear()
+  M._mapActive=false
+  carrierSwitchPending=nil;carrierSpawnProbe=nil
+  M._carrierCamera.clear()
+  M._splitGround.stop("map_end",true)
+  M._splitAudioRecovery.stop()
+  ambientStart.queuedTimer=nil;ambientStart.frames=0;ambientStart.onlyPath=nil;ambientStart.startDisabled=nil;ambientStart.error=nil
+  guihooks.trigger('EnvTrafficTrafficChanged')
   M.dragOpponentDial.clear()
   M.pmCollision.cancel()
   if missionVehicle.getLogging() then missionVehicle.trace('map.end') end
@@ -805,7 +850,7 @@ function M.onClientEndMission()
   managedAI.clear()
   saFleet.resetParkingSites()
   cosmeticsGizmo.disable()
-  clearResetBurst()
+  clearRecoveryState()
   walkingEntry.reset()
   pmMaterialFirst.reset()
   vehicleCycler.reset()
@@ -826,8 +871,7 @@ function M.onClientEndMission()
   customSfx.destroy()
   skidmarks.clear()
   aircraftComponents.resetDebris()
-  primaryFireHeld=false
-  secondaryFireHeld=false
+  M._clearWeaponInput()
   tankShell.clear()
   -- Native emitters may outlive nodes; server.destroy deletes datablocks after MissionCleanup.
   explosionBody.destroy(true)
@@ -879,29 +923,127 @@ function M.saExplosionClearPreview() explosionBody.clearPreview() end
 function M.saExplosionClear() explosionBody.clear() end
 function M.saExplosionCount() return explosionBody.count() end
 
+-- Primary player transition boundary. Actor inventory selection does not enter a
+-- native carrier or own a camera. Keep the V1313 transition ordering here.
+function M._selectGeLuaActor(id,deferCamera,wasFree)
+  local target=geLua.get(id)
+  if not target then return false,'unknown GELua vehicle ID '..tostring(id) end
+  if not target.playerSelectable then return false,'Pursuit Manager helicopter is not player-selectable' end
+  local _,oldKind,oldId=controlCarrier.binding()
+  local oldControl=oldKind=='gelua' and geLua.get(oldId)
+  if oldId~=id or oldKind~='gelua' then M._clearWeaponInput(0) end
+  remoteView=nil
+  local ok,why=controlCarrier.enter(target,missionVehicle.active())
+  if not ok then
+    log('W','EnvTraffic.OwnershipTrace','ENTER_FAILED requested='..target.id..' reason='..tostring(why))
+    return false,why
+  end
+  -- While the legacy inspector retains its last selection, it can leave a
+  -- detached actor behind. Prefer the actual previous binding whenever present.
+  local previous=oldControl or geLua.selected()
+  if previous and previous~=target then
+    previous.instance.releaseControls()
+    -- A vehicle handoff is not a camera-toggle operation. Never restore the
+    -- outgoing actor's pre-entry camera into the incoming actor's context.
+    previous.instance.onPlayerVehicleSwitched(true)
+  end
+  geLua.select(target.id)
+  if not deferCamera then
+    ok,why=target.instance.setCameraEnabled(true)
+    if ok and not missionVehicle.active() then M._carrierCamera.enter(controlCarrier.playerIndex(),wasFree) end
+  end
+  log(ok and 'I' or 'W','EnvTraffic.OwnershipTrace',string.format(
+    'ENTER_END player=0 oldControl=%s selected=%d cameraAttached=%s deferred=%s ok=%s reason=%s',
+    tostring(oldId),target.id,tostring(target.instance.isCameraAttached()),tostring(deferCamera),tostring(ok),tostring(why)))
+  return ok,why
+end
+function M._deselectGeLuaActor(nativeOwnsCamera,leaving)
+  M._carrierCamera.forget(controlCarrier.playerIndex())
+  local _,kind,id=controlCarrier.binding()
+  local current=leaving or (kind=='gelua' and geLua.get(id)) or geLua.selected()
+  if current then
+    current.instance.releaseControls()
+    if nativeOwnsCamera then current.instance.onPlayerVehicleSwitched(true)
+    else current.instance.setCameraEnabled(false) end
+    log('I','EnvTraffic.OwnershipTrace','LEAVE player=0 actor='..current.id..' nativeOwnsCamera='..tostring(nativeOwnsCamera))
+  end
+  return geLua.deselect()
+end
+
+-- Native router commits this hook after the menu input maps are updated.
+function M.onUiChangedState(state)
+  M._nativeDelete.route(M,state)
+  local launch=M._carConfigLauncher.pending
+  if launch and launch.phase=='navigate' and state=='pause.vehicle' and M.selectorSplitActive() then
+    M.selectorSetCustomizePlayer(launch.player)
+  end
+  M._carConfigLauncher.routeChanged(state)
+  if state~='pause' and (not state or state:sub(1,6)~='pause.') then M.closeCarConfigView() end
+  if M._actionMasks.setUiRoute(state) then M._clearWeaponInput() end
+end
+
+function M.onVehicleSelectorOpen() M._nativeDelete.selectorOpen(M) end
+function M.onVehicleSelectorClosed() M._nativeDelete.selectorClose() end
+function M.onBeforeRadialOpened() M._nativeDelete.radialOpen(M) end
+function M.onQuickAccessOpened() M._nativeDelete.radialOpen(M) end
+function M.onHideRadialMenu() M._nativeDelete.radialClose() end
+function M.onQuickAccessItemSelected(item) M._nativeDelete.item(M,item) end
+function M.trackNewVeh() M._nativeDelete.confirm('radial') end
+
 function M.onExtensionLoaded()
+  require('envTraffic/presentation/lod').invalidateCameraLayout()
+  M._mapActive=worldReadyState==2
+  M._actionMasks.apply(controlCarrier.playerIndex())
+  local route=ui_router and ui_router.getCurrent and ui_router.getCurrent()
+  M.onUiChangedState(route and route.request.name)
   setExtensionUnloadMode("envTrafficShaderAtlas", "manual")
   extensions.load("envTrafficShaderAtlas")
   vehicleCycler.configure({
-    native=function(id) return M.nativeVehicleControl(id) end,
-    gelua=function(id) return M.geLuaSelect(id) end,
+    native=function(id,wasFree) return M.nativeVehicleControl(id,wasFree) end,
+    gelua=function(id,wasFree) return M.geLuaSelect(id,nil,wasFree) end,
+    split=function(player,kind,id) return M._selectSplitVehicle(player,kind,id) end,
   })
   geLua.setLifecycleHooks({
-    afterSpawn=function(e)
-      local ok,why=controlCarrier.ensure()
+    afterSpawn=function(e,skipPrimaryCarrier)
+      local ok,why=true,nil
+      if not skipPrimaryCarrier then ok,why=controlCarrier.ensure() end
       if ok then customSfx.windInit(e.kind,e.id) end
       return ok,why
     end,
-    beforeRemove=function(e)
+    beforeRemove=function(e,wasSelected)
+      local player=controlCarrier.ownerOfActor(e.id)
+      if player~=nil then M._clearWeaponInput(player) end
+      M._splitGround.removedActor(e.id)
+      local _,kind,targetId=controlCarrier.binding()
+      if wasSelected or (kind=='gelua' and targetId==e.id) then e.instance.setCameraEnabled(false) end
       M._pursuitRemoved('gelua',e.id)
       if remoteView and remoteView.kind=='gelua' and remoteView.id==e.id then remoteView=nil end
       managedAI.removed('gelua',e.id)
       customSfx.windRelease(e.kind,e.id)
-      controlCarrier.forget(e.id)
+      for _,c in controlCarrier.each() do c.forget(e.id) end
       destructionVfx.extinguishVehicle('gelua',e.id)
       destructionVfx.extinguishCarSmoke(e.id)
     end,
-    onReset=function(e) destructionVfx.extinguishVehicle('gelua',e.id);destructionVfx.extinguishCarSmoke(e.id) end,
+    onDormant=function(e)
+      missionVehicle.holdActorHost(nativeAudio.carrierId(e.id))
+      registeredDebris.setMissionDormant(e.instance,true)
+      customSfx.windRelease(e.kind,e.id)
+      if e.kind=='helicopter' then customSfx.releaseHelicopter(e.id)
+      elseif e.kind=='plane' or e.kind=='hovercraft' then customSfx.releaseAirplane(e.id) end
+      destructionVfx.extinguishVehicle('gelua',e.id)
+      destructionVfx.extinguishCarSmoke(e.id)
+      e.aircraftSmoking=false
+    end,
+    onWake=function(e)
+      registeredDebris.setMissionDormant(e.instance,false)
+      customSfx.windInit(e.kind,e.id)
+      e.nextCarSmokeAt=0;e.nextAircraftSmokeAt=0
+    end,
+    onReset=function(e)
+      local player=controlCarrier.ownerOfActor(e.id)
+      if player~=nil then M._clearWeaponInput(player) end
+      destructionVfx.extinguishVehicle('gelua',e.id);destructionVfx.extinguishCarSmoke(e.id)
+    end,
     onCarSmoke=function(e) return destructionVfx.carSmoke(e.id) end,
     onCarSmokeStop=function(e) destructionVfx.extinguishCarSmoke(e.id) end,
     onAircraftSmoke=function(e)
@@ -915,10 +1057,6 @@ function M.onExtensionLoaded()
       local ok=M.explodeDamageVehicle('gelua',e.id,secondary)
       if ok then destructionVfx.extinguishAircraftSmoke(e.id) end
     end,
-    beforeSelect=function(e)
-      remoteView=nil
-      return controlCarrier.enter(e,missionVehicle.active())
-    end,
     onEmpty=function() controlCarrier.park() end,
   })
   inputLimiterSettings.load()
@@ -929,10 +1067,9 @@ function M.onExtensionLoaded()
   surfaceDustSettings.get()
   collisionAudioSettings.load()
   bodySlidingSettings.setAll(configStorage.readSetting('body_sliding.json') or {})
-  customSfxSettings.load()
+  vehicleRuntimeSettings.load()
   local savedAmbientAudio=configStorage.readSetting('ambient_audio.json')
-  standardAmbientAudioEnabled=not savedAmbientAudio or savedAmbientAudio.enabled~=false
-  applyAmbientAudioSettings()
+  ambientAudio.setEnabled(not savedAmbientAudio or savedAmbientAudio.enabled~=false)
   population.loadSettings()
   saFleet.refreshVehicleList()
   spotlights.loadSettings()
@@ -967,6 +1104,10 @@ function M.onExtensionLoaded()
   local skinDeleted,skinFailed=hybridNative.resetLevelMaterialCache()
   sweepStalePlateMaps()
   saFleet.setSimulationSpeed(trafficSimulationSpeed)
+  do
+    local saved=configStorage.readSetting('traffic_stall_watch.json')
+    saFleet.setStallWatchEnabled(saved~=nil and saved.enabled==true)
+  end
   local deleted,failed=hybridNative.cleanupActorScripts()
   if deleted>0 or failed>0 then
     logI(string.format('Cleaned %d stale hybrid actor scripts from /temp (%d failed)',deleted,failed))
@@ -974,7 +1115,7 @@ function M.onExtensionLoaded()
   if skinDeleted>0 or skinFailed>0 then
     logI(string.format('Cleaned %d stale custom skin materials from /temp (%d failed)',skinDeleted,skinFailed))
   end
-  driverFocus.setProvider(getProceduralDriverFocus)
+  driverFocus.setProvider(getProceduralDriverFocus,getOwnedDriverFocus)
   installCameraTargetHook()
   if geLua.count()>0 then
     local ok,why=controlCarrier.ensure()
@@ -982,11 +1123,15 @@ function M.onExtensionLoaded()
   end
   nativeAudio.reconcile(geLua) -- attach any surviving cars during extension reload
   syncManualAudio()
-  logI("EnvTraffic V1310 loaded")
+  M._splitAudioRecovery.start()
+  guihooks.trigger('EnvTrafficSplitScreenChanged',M.selectorSplitActive()==true)
+  logI("EnvTraffic V1484 loaded")
 end
 
 local function processCarrierSwitch(dt)
+  if core_multiseat.isApplyingConfiguration() or core_multiseat.isConfigurationEditActive() then return end
   local probe=carrierSpawnProbe
+  if probe and (M._nativeClone.handles(probe.id) or M._nativeConfigSpawn.handles(probe.id)) then carrierSpawnProbe=nil;probe=nil end
   if probe then
     probe.age=probe.age+dt
     local active=be:getPlayerVehicle(0)
@@ -1005,21 +1150,42 @@ local function processCarrierSwitch(dt)
   end
 
   local pending=carrierSwitchPending
+  if pending and (M._nativeClone.handles(pending.id) or M._nativeConfigSpawn.handles(pending.id)) then carrierSwitchPending=nil;pending=nil end
   if pending then
     pending.age=pending.age+dt
     local active=be:getPlayerVehicle(0)
     if active and active:getID()==pending.id and active:getJBeamFilename()=='envtrafficcontrol' then
-      local nearest=geLua.nearestTo(active:getPosition())
+      if settings.getValue('multiseat') then
+        local assigned=nativeVehicles.assignedVehicles()[0]
+        if not assigned or assigned:getID()~=pending.id or
+          (not pending.targetId and M._nativeConfig.isSelector(pending.id)) then carrierSwitchPending=nil;return end
+      end
+      local owner=controlCarrier.byNativeId(pending.id)
+      if owner and owner~=controlCarrier then
+        carrierSwitchPending=nil
+        M._splitGround.request()
+        return
+      end
+      local nearest
+      local launch=M._carConfigLauncher.pending
+      -- A parts Apply respawns the same host; restore the requesting actor, not a nearby one.
+      local targetId=pending.targetId or (launch and launch.phase~='navigate' and launch.host==pending.id
+        and M._carConfigEnabled() and launch.actor)
+      if targetId then nearest=geLua.get(targetId)
+      else nearest=geLua.nearestTo(active:getPosition()) end
       carrierSwitchPending=nil
       if nearest then
         controlCarrier.adoptSelected(active)
         -- Selecting the same GELua target again must reattach its camera too.
-        if geLua.selectedId()==nearest.id then geLua.deselect() end
-        local ok,reason=M.geLuaSelect(nearest.id)
+        if geLua.selectedId()==nearest.id then M._deselectGeLuaActor(true) end
+        local ok,reason
+        if settings.getValue('multiseat') then
+          ok,reason=M._selectGeLuaActor(nearest.id)
+          if ok then M._syncPrimarySplitPresence(true) end
+        else ok,reason=M.geLuaSelect(nearest.id) end
         if ok then
-          carrierCameraRebind={carrierId=active:getID(),targetId=nearest.id,age=0,check=0,
-            first=false,late=false}
-          log('I',TAG,'Native carrier switch: restored nearest GELua '..nearest.id)
+          log('I',TAG,'Native carrier switch: restored GELua '..nearest.id)
+          if settings.getValue('multiseat') then M._splitGround.request() end
         else
           log('E',TAG,'Native carrier switch: GELua selection failed: '..tostring(reason))
         end
@@ -1032,28 +1198,13 @@ local function processCarrierSwitch(dt)
       log('W',TAG,'Native carrier switch expired without a selected carrier')
     end
   end
+end
 
-  local rebind=carrierCameraRebind
-  if not rebind then return end
-  rebind.age=rebind.age+dt
-  rebind.check=rebind.check+dt
-  local active=be:getPlayerVehicle(0)
-  if not active or active:getID()~=rebind.carrierId or
-    geLua.selectedId()~=rebind.targetId or commands.isFreeCamera() or
-    rebind.age>CARRIER_CAMERA_REBIND_SECONDS then
-    carrierCameraRebind=nil
-    return
-  end
-  if rebind.check>=0.1 then
-    rebind.check=0
-    local afterLoad=rebind.age>=1.6 and not rebind.late
-    if not rebind.first or afterLoad or core_camera.getActiveCamName()~='ellexiumOrbit' then
-      core_camera.setByName(0,'ellexiumOrbit',true)
-      log('I',TAG,'Restored ellexiumOrbit after native carrier switch')
-    end
-    rebind.first=true
-    if afterLoad then rebind.late=true end
-  end
+-- Explicit split-screen adoption must complete before the next reconciliation.
+-- Reuse the existing switch transaction; never infer a nearby actor for it.
+local function splitPrimaryHandoff(id,targetId)
+  requestCarrierSwitch(id,targetId)
+  if targetId and M._nativeConfig.isSelector(id) then processCarrierSwitch(0) end
 end
 
 local function updateManualAudio(e,dt)
@@ -1063,28 +1214,79 @@ local function updateManualAudio(e,dt)
     elseif e.kind=='helicopter' then
       local heliState,heliDescriptor,rx,ry,rz=e.instance.getSoundState()
       customSfx.windStep(e.kind,e.id,heliState,dt)
-      customSfx.helitick(heliState,heliDescriptor,e.id,dt,rx,ry,rz)
-    elseif e.kind=='plane' or e.kind=='hovercraft' then
-      local planeState,planeDescriptor,anchors=e.instance.getSoundState()
+      customSfx.helitick(heliState,heliDescriptor,e.id,dt,e.health,rx,ry,rz)
+    elseif e.kind=='plane' then
+      local planeState,planeDescriptor,propRate=e.instance.getSoundState()
       customSfx.windStep(e.kind,e.id,planeState,dt)
-      customSfx.planeTick(planeState,planeDescriptor,anchors,e.id,dt,e.kind)
+      customSfx.planeTick(planeState,planeDescriptor,e.id,dt,e.health,propRate)
+    elseif e.kind=='hovercraft' then
+      local state,fanRate=e.instance.getSoundState()
+      customSfx.windStep(e.kind,e.id,state,dt)
+      customSfx.hovercraftTick(state,fanRate,e.id,dt,controlCarrier.ownerOfActor(e.id)~=nil)
     elseif e.kind=='boat' then
       local boatState=e.instance.getSoundState()
       customSfx.windStep(e.kind,e.id,boatState,dt)
     end
 end
 
+function M._stashMissionActors(transition,first,changed,resumed)
+  local retained=transition.retainedId
+  if changed then
+    local _,kind,id=controlCarrier.binding()
+    if kind=='gelua' and id~=retained and (first or id==transition.id) then
+      local leaving=geLua.get(id)
+      if leaving then M._deselectGeLuaActor(true,leaving) end
+      controlCarrier.release(true)
+      groundControls.destroy()
+      nativeAudio.select(nil)
+      M._clearWeaponInput(0)
+    end
+    geLua.cancelGrab()
+    remoteView=nil
+    cosmeticsGizmo.disable()
+    local count=geLua.stashForMission(retained,not first and transition.id or nil)
+    log('I','EnvTraffic.MissionTransition',string.format('ACTORS_STASHED mission=%s count=%d retained=%s original=%s pending=%s',transition.missionId,count,tostring(retained),tostring(transition.id),tostring(transition.pendingActorId)))
+  end
+  if retained and not transition.pendingActorId then
+    -- A late native keepPlayer decision can reactivate the original host
+    -- without emitting a player switch. Restore its exact logical binding.
+    if geLua.restoreMissionActor(retained) then
+      missionVehicle.releaseActorHost(nativeAudio.carrierId(retained))
+    end
+    local active=be:getPlayerVehicle(0)
+    if active and active:getActive() and active:getID()==transition.carrierId then
+      if controlCarrier.matchesSelectedTarget(transition.carrierId,'gelua',retained) and geLua.selectedId()==retained then
+        if resumed then controlCarrier.controllerReady(transition.carrierId) end
+      else
+        M._restoreMissionTarget(transition,true)
+        missionVehicle.requestRebind(transition.carrierId)
+      end
+    end
+    if resumed then log('I','EnvTraffic.MissionTransition','ACTOR_RETENTION_CONFIRMED mission='..transition.missionId..' id='..retained) end
+  end
+end
+
+function M._resolveMissionActors(started,missionId)
+  local transition,first,changed,resumed=missionVehicle.resolveActors(started,missionId)
+  if transition then M._stashMissionActors(transition,first,changed,resumed) end
+end
+
 function M.onMissionStartWithFade(mission,userSettings)
-  if mission.background or missionVehicle.active() then return end
+  if mission.background then return end
+  local transition=missionVehicle.begin(mission,userSettings,controlCarrier.status())
+  if not transition then return end
+  M.closeCarConfigView()
+  M._nativeClone.clear("mission")
+  M._carrierCamera.clear()
+  M._clearWeaponInput()
+  M._splitGround.stop("native_mission",false)
   local inspectorId=saFleet.getManualControlId()
   if inspectorId then M.saTrafficSetManualControl(inspectorId,false) end
   M._releasePursuitCamera(true)
-  local transition=missionVehicle.begin(mission,userSettings,controlCarrier.status())
-  if not transition then return end
-  carrierSwitchPending=nil;carrierSpawnProbe=nil;carrierCameraRebind=nil
-  clearResetBurst()
+  carrierSwitchPending=nil;carrierSpawnProbe=nil
+  clearRecoveryState()
   vehicleCycler.stop()
-  controlCarrier.setRecoveryInputEnabled(false)
+  if transition.keepTraffic and transition.previousKeepTraffic==false then saFleet.restoreMissionTraffic() end
   if not transition.keepTraffic then
     if missionVehicle.getLogging() then missionVehicle.trace('traffic.stash.before') end
     ambientAudio.releaseAll()
@@ -1099,9 +1301,8 @@ do
   local function yieldForMissionOutro(missionId)
     local transition=missionVehicle.beginOutro(missionId)
     if not transition then return end
-    carrierSwitchPending=nil;carrierSpawnProbe=nil;carrierCameraRebind=nil
-    primaryFireHeld=false;secondaryFireHeld=false
-    M.saTankCameraAimHold(false)
+    carrierSwitchPending=nil;carrierSpawnProbe=nil
+    M._clearWeaponInput()
     if missionVehicle.getLogging() then missionVehicle.trace('outro.release.before') end
     groundControls.destroy()
     local entry=transition.id and geLua.get(transition.id)
@@ -1146,7 +1347,10 @@ do
     end
   end
   function M.onAnyMissionChanged(state,mission)
-    if state=='started' and not mission.background then missionStarted(mission.id) end
+    if state=='started' and not mission.background then
+      M._resolveMissionActors(true,mission.id)
+      missionStarted(mission.id)
+    end
   end
   -- Retry within a flowgraph does not start a new foreground mission.
   -- Its native race-start event is the handback boundary, not a reset event.
@@ -1179,6 +1383,7 @@ end
 -- Drag data is initialized synchronously before the mission enters opponent generation.
 M.setDragOpponentDial=M.dragOpponentDial.set
 function M.onDragDataSet(data)
+  M._resolveMissionActors(false)
   if data.context~='activity' or data.dragType~='headsUpRace' then return end
   local carrierId=be:getPlayerVehicleID(0)
   if not missionVehicle.ownsCarrier(carrierId) then return end
@@ -1195,15 +1400,24 @@ function M.onDragDataSet(data)
 end
 
 -- Native placement is consumed by the existing logical placement owner.
-local function applyNativeTeleport(onlyPending,force,explicitOnly)
-  local kind,id,pose,repair,source=controlCarrier.takeNativeTeleport(onlyPending,force,explicitOnly)
-  if not id then return end
-  clearRecoveryOffer()
+local function applyNativeTeleport(onlyPending,force,explicitOnly,c)
+  c=c or controlCarrier
+  local launch=M._carConfigLauncher.pending
+  if launch and launch.phase=='reset' and c.contains(launch.host) then return end
+  if c==controlCarrier then
+    M._resolveMissionActors(false)
+    if missionVehicle.pendingActorId() then return end
+  end
+  local kind,id,pose,repair,source=c.takeNativeTeleport(onlyPending,force,explicitOnly)
+  if not id or missionVehicle.discardsPlacement(id) then return end
   local ok,why=geLua.teleport(id,pose,repair)
   if not ok then
     log('W',TAG,'Could not teleport EnvTraffic vehicle '..id..': '..tostring(why))
-  elseif missionVehicle.getLogging() then
-    missionVehicle.trace('placement.applied','source=%s target=%s:%d repair=%s',source,kind,id,tostring(repair))
+  else
+    c.commitNativeResetAnchor(id)
+    if missionVehicle.getLogging() then
+      missionVehicle.trace('placement.applied','source=%s target=%s:%d repair=%s',source,kind,id,tostring(repair))
+    end
   end
   return ok,why
 end
@@ -1247,7 +1461,32 @@ function M._advanceMissionTransition(dt)
   if step=='traffic' then
     saFleet.restoreMissionTraffic()
   elseif step=='target' then
-    transition.restored=M._restoreMissionTarget(transition,true)
+    local count=geLua.restoreMissionActors()
+    if transition.actorsResolved then
+      log('I','EnvTraffic.MissionTransition',string.format('ACTORS_RESTORED mission=%s count=%d original=%s',transition.missionId,count,tostring(transition.id)))
+    end
+    if transition.id and missionVehicle.discardsPlacement(transition.id) and geLua.get(transition.id) then
+      -- Native missions may opt out of restoring startingInfo. The suspended
+      -- logical actor still owns the requested freeroam return destination.
+      local original=be:getObjectByID(transition.carrierId)
+      if original and original:getJBeamFilename()=='envtrafficcontrol' then
+        if not original:getActive() then original:setActive(1) end
+        if be:getPlayerVehicleID(0)~=transition.carrierId then be:enterVehicle(0,original) end
+      end
+      transition.restored=M._restoreMissionTarget(transition,true)
+      if not transition.restored then
+        transition.restored=M.geLuaSelect(transition.id,true)
+        if transition.restored then
+          transition.carrierId=controlCarrier.binding()
+          be:getObjectByID(transition.carrierId).playerUsable=true
+        end
+      end
+      -- Consume the native mission's return placement without applying it to
+      -- the unchanged dormant physics state, including repair teleports.
+      if transition.restored then controlCarrier.takeNativeTeleport(false,true) end
+    else
+      transition.restored=M._restoreMissionTarget(transition,true)
+    end
   elseif step=='teleport' then
     if transition.restored and controlCarrier.matchesSelectedTarget(transition.carrierId,'gelua',transition.id) then
       applyNativeTeleport(false,true)
@@ -1269,12 +1508,13 @@ function M._advanceMissionTransition(dt)
     local carrierSelected=controlCarrier.isSelected()
     local restored=transition.restored
     if missionVehicle.getLogging() then missionVehicle.trace('finish.after','restored=%s carrierSelected=%s',tostring(restored),tostring(carrierSelected)) end
+    if restored and missionVehicle.discardsPlacement(transition.id) then controlCarrier.takeNativeTeleport(false,true) end
     missionVehicle.clear()
+    M._carrierCamera.layout('mission_finished')
     if carrierSelected then
       local entry=geLua.selected()
       if entry and controlCarrier.targetType()=='gelua' then
         controlCarrier.syncHome(entry)
-        controlCarrier.setRecoveryInputEnabled(true)
       end
     end
     if carrierSelected and not restored then
@@ -1286,38 +1526,57 @@ function M._advanceMissionTransition(dt)
   if missionVehicle.getLogging() then missionVehicle.trace(step..'.after') end
 end
 
-function M._rebindCollisionMeshes(replacements)
-  geLua.each(function(e) e.instance.rebindCollisionMeshes(replacements) end)
-  saBrick.rebindCollisionMeshes(replacements)
-  saHeli.rebindCollisionMeshes(replacements)
-  saPlane.rebindCollisionMeshes(replacements)
-  saHover.rebindCollisionMeshes(replacements)
-  saBoat.rebindCollisionMeshes(replacements)
-  require('envTraffic/presentation/fleetVisuals').rebindCollisionMeshes(replacements)
-  registeredDebris.rebindCollisionMeshes(replacements)
-end
 
 function M.onUpdate(realDt,simDt)
-  M.pmCollision.onUpdate(realDt,M._rebindCollisionMeshes)
+  if not M._mapActive then return end
+  M.pmCollision.onUpdate(realDt)
+  if M.pmCollision.active then
+    if ambientStart.frames>0 then M._advanceAmbientStart() end
+    M._releasePursuitCamera(false)
+    return
+  end
+  if M._nativeDelete.pending() then M._nativeDelete.advance(M) end
+  if vehicleCycler.pendingNativeHandoff() then
+    vehicleCycler.advanceNativeHandoff(missionVehicle.active() or core_multiseat.isApplyingConfiguration() or core_multiseat.isConfigurationEditActive())
+  end
+  if not missionVehicle.active() then
+    M._splitGround.advance(M._splitSpawnReady,splitPrimaryHandoff,M._retirePrimaryCarrier,M._syncPrimarySplitPresence,M.geLuaDelete,M._registerSpawnedGeLua)
+    M._splitAudioRecovery.advance()
+  end
   if ambientStart.frames>0 then M._advanceAmbientStart() end
-  if M.pmCollision.active then M._releasePursuitCamera(false);return end
+  if M._nativeClone.active() then
+    local fallback=M._nativeClone.advance(M,realDt or simDt or 0)
+    if fallback then considerCarrierSpawn(fallback) end
+  end
+  M._nativeConfigSpawn.advance(realDt or simDt or 0,M._splitSpawnReady,M._registerSpawnedGeLua,M.geLuaSelect,M.geLuaDelete)
   -- Explicit native placements remain valid during cinematic ownership.
   applyNativeTeleport(true)
+  if not missionVehicle.active() then
+    for _,c in controlCarrier.each() do if c~=controlCarrier then applyNativeTeleport(true,nil,nil,c) end end
+  end
   M._advanceMissionTransition(realDt or simDt or 0)
   local outro=missionVehicle.outro()
+  local pendingActorId=missionVehicle.pendingActorId()
   if not outro then
     processCarrierSwitch(realDt or simDt or 0)
+    local launch=M._carConfigLauncher.pending
+    if launch then
+      local owner=controlCarrier.forPlayer(launch.player)
+      local host,kind,actor
+      if owner then host,kind,actor=owner.binding() end
+      M._carConfigLauncher.advance(realDt or 0,M._carConfigEnabled(),host,kind,actor,
+        owner and owner.isSelected(),be:getPlayerVehicleID(launch.player),geLua.get(launch.actor)~=nil)
+    end
+    if not missionVehicle.active() then
+      if not carrierSwitchPending then M._splitGround.cleanupEndedSession(M.geLuaDelete,M._retirePrimaryCarrier,M._restoreBaseCarrier,realDt or simDt or 0) end
+      -- Native solo view redirects camera-context lookups to its editing player.
+      -- During solo view repair only the editing player.
+      M._carrierCamera.advance(realDt or simDt or 0,M._carConfigSession.soloPlayer)
+      if M._carConfigSession.cameraRestore then M._carConfigSession.observeCamera() end
+    end
     materialMotionBlur.update(realDt or simDt or 0,geLua.count()>0)
   end
-  if recoveryOffer then
-    local selected=geLua.selected()
-    if not selected or selected.id~=recoveryOffer.id or not controlCarrier.isSelected()
-      or recoveryTimer:stop()/1000-recoveryOffer.at>RECOVERY_REPEAT_SECONDS then
-      clearRecoveryOffer()
-    end
-  end
   if resetAllPending then
-    clearRecoveryOffer()
     resetAllPending=false
     local focused=geLua.selectedId()
     local restored=0
@@ -1330,24 +1589,23 @@ function M.onUpdate(realDt,simDt)
       if e.id~=focused then resetOne(e.id) end
     end)
     if focused then resetOne(focused) end
-    log('I',TAG,'Reset All detected from native carriers; restored '..restored..' GELua vehicle(s)')
+    log('I',TAG,'Explicit Reset All; restored '..restored..' GELua vehicle(s)')
   end
-  if not outro then
-    walkingEntry.update(M._enterClosestWalkGELua,controlCarrier.isSelected())
-    walkingEntry.updatePrompt(realDt or simDt or 0,controlCarrier.isSelected(),geLua,controlCarrier)
-  end
+  local walkingAllowed=not outro and not missionVehicle.active() and not core_multiseat.isApplyingConfiguration() and not core_multiseat.isConfigurationEditActive()
+  walkingEntry.update(M._enterClosestWalkGELua,walkingAllowed)
+  walkingEntry.updatePrompt(realDt or simDt or 0,walkingAllowed)
   particleTime.update(realDt or 0,simDt or 0)
   if not missionVehicle.active() then vehicleCycler.start() end
   manualCapture.poll(realDt or simDt)
   worldCapture.tick(simDt or realDt,realDt)
   nightLighting.update()
   local dt=simDt or realDt or 0
+  terraEnvironment.advanceWaves(dt)
   boatParticles.setPaused(dt<=0)
   heliRotorWash.setPaused(dt<=0)
-  local selected=geLua.selected()
+  local selected=controlCarrier.controlledEntry(geLua)
   local carrierTraffic=controlCarrier.targetType()=='traffic' and controlCarrier.isSelected()
-  local cameraGround=not carrierTraffic and selected and selected.kind=='car' and controlCarrier.isSelected()
-    and selected.instance.isCameraAttached()
+  local cameraGround=not carrierTraffic and selected and selected.kind=='car' and selected.instance.isCameraAttached()
   local cameraBoat=not carrierTraffic and selected and selected.kind=='boat' and selected.instance.isCameraAttached()
   local focusMode,focusId,focusRig='off',nil,nil
   if cameraGround then
@@ -1372,62 +1630,22 @@ function M.onUpdate(realDt,simDt)
   if not outro then
     groundControls.sync(focusMode,focusId,focusRig,saFleet)
     groundControls.tick(dt)
+    M._splitGround.update(dt,realDt or dt,saFleet)
   end
   tankShell.update(dt,geLua)
-  -- Primary aircraft weapons repeat at their configured reload rate while held.
-  -- Tanks retain one cannon shot per click.
-  if not outro and selected and (selected.kind=='plane' or selected.kind=='helicopter')
-      and selected.instance.isCameraAttached() then
-    if primaryFireHeld then M.saPrimaryFire(true) end
-    if secondaryFireHeld then M.saSecondaryFire(true) end
-  end
+  if not outro then M._tickPlayerWeapons(dt) end
   destructionVfxSettings.tick(dt)
   destructionVfx.update(dt)
-  local fragmentPlayerId
-  if selected and not carrierTraffic then
-    if (selected.kind=='car' and cameraGround) or
-      (selected.kind~='car' and selected.instance.isCameraAttached()) then
-      fragmentPlayerId=selected.id
-    end
-  end
   local grabs=vehicleGrabber.constraints(dt)
-  registeredDebris.update(dt,fragmentPlayerId,grabs)
-  -- Camera aiming belongs to the currently controlled tank only. Never drive
-  -- other traffic turrets just because they are visible to this camera.
-  if not outro and tankCameraAimHeld and dt>0 and core_camera and type(core_camera.getForward)=='function' then
-    local ok,f=pcall(core_camera.getForward)
-    if ok and f then
-      -- Turret motors follow simulation time, including slow motion and pause.
-      local aimDt=dt
-      if saFleet.hasManualControl() then
-        saFleet.aimManualTankAtCamera(f,aimDt)
-      elseif selected and selected.kind=='car' and selected.instance
-          and selected.instance.aimTurretAtCamera then
-        selected.instance.aimTurretAtCamera(f,aimDt)
-      else
-        saBrick.aimTurretAtCamera(f,aimDt)
-      end
-    end
-  end
-  -- Single selected-tank motor mixer; physical yaw/pitch speed controls fades.
-  local motor,pos
-  if selected and selected.kind=='car' and selected.instance then
-    if selected.instance.getTurretState then motor=selected.instance.getTurretState() end
-    if motor and selected.instance.getTankFiringTransform then pos=selected.instance.getTankFiringTransform() end
-  elseif saFleet.hasManualControl() then
-    motor=saFleet.getManualTankMotorState()
-    if motor then pos=saFleet.getManualTankFiringTransform() end
-  else
-    motor=saBrick.getTurretState()
-    if motor then pos=saBrick.getTankFiringTransform() end
-  end
-  customSfx.tankMotorTick(motor,pos,realDt or dt,tankSettings.get())
+  registeredDebris.update(dt,grabs)
+  M._tickTankAudio(realDt or dt)
   local soundStart=profiler.begin(false)
   collisionSfx.tick(dt,realDt)
   skidSfx.tick(dt,realDt)
   terrainSfx.tick(dt,realDt)
   terrainSfxSettings.tick(realDt or dt)
   scrapeSfx.tick(dt,realDt)
+  vehicleRuntimeSettings.tick(realDt or dt)
   customSfx.tick(dt,realDt)
   profiler.finish('audio.sfxTick',soundStart,nil,1)
   local geluaStart=profiler.begin(false)
@@ -1437,8 +1655,8 @@ function M.onUpdate(realDt,simDt)
   managedAI.update(dt,missionVehicle.active())
   M._pursuitCameraTick(dt)
   M._pursuitRespawnTick(dt)
-  local frozenId=outro and outro.id or controlCarrier.frozenGELuaId()
-  geLua.update(dt,grabs,frozenId)
+  local frozenId=outro and outro.id or pendingActorId or controlCarrier.frozenGELuaId()
+  geLua.update(dt,grabs,frozenId,M._splitGround.frozenIds())
   -- Selected GELua aircraft report GE ground/world contact state to the same
   -- opt-in forensic session used by manual cars. Zero work when disabled.
   if worldCapture.active() then
@@ -1473,14 +1691,15 @@ function M.onUpdate(realDt,simDt)
   tireSmoke.tick(dt)
   surfaceDust.tick(dt)
   profiler.finish('gelua.instanceUpdate',geluaStart,nil,geLua.count())
-  if not outro and not missionVehicle.hostsParked() then nativeAudio.update(dt) end
-  if not outro and not missionVehicle.hostsParked() then controlCarrier.follow(realDt or dt,geLua,saFleet) end
+  if not outro and not pendingActorId and not missionVehicle.hostsParked() then nativeAudio.update(dt,missionVehicle.active() and geLua or nil) end
+  if not outro and not pendingActorId and not missionVehicle.hostsParked() then controlCarrier.follow(realDt or dt,geLua,saFleet) end
   local heliAudioStart=profiler.begin(false)
+  customSfx.beginAircraftAudioFrame()
   geLua.each(updateManualAudio,dt)
   profiler.finish('audio.helicopterRotors',heliAudioStart,nil,geLua.count())
   -- Follow completed worker physics steps, not merely requested acceleration.
   local managedSpeed=trafficSimulationSpeed<=1 and 1 or math.min(trafficSimulationSpeed,saFleet.getAchievedSimulationSpeed())
-  local manualBodies=geLua.collisionBodies()
+  local manualBodies=geLua.collisionBodies(pendingActorId)
   local trafficBodyCount=#manualBodies -- exclude projectile/debris appended afterward
   tankShell.appendCollisionBodies(manualBodies)
   -- Keep native Atlas sampling/box comparison available with ONLY the new
@@ -1510,10 +1729,9 @@ function M.onUpdate(realDt,simDt)
   profiler.finish('vlua.fleetDriverAndWorker',vluaStart,nil,1)
   crashSnapshot.tick(realDt,simDt,saFleet)
   if manualCapture.active() then saBrick.captureFrame(dt) end
-  local ta=profiler.begin(false)
   local poolStart=profiler.begin(false)
-  if workerActive then ambientAudio.update(dt,saFleet.forEachAudioCar,false,nil) end
-  profiler.finish('audio.poolUpdate.fleet',poolStart,nil,1)
+  if workerActive then ambientAudio.update(dt,saFleet.forEachAudioCar) end
+  profiler.finish('audio.poolUpdate',poolStart,nil,1)
   ambientHonkTimer=ambientHonkTimer+(tonumber(realDt) or dt)
   if ambientHonkTimer>=0.24 then
     local hornStart=profiler.begin(false)
@@ -1521,9 +1739,7 @@ function M.onUpdate(realDt,simDt)
     profiler.finish('audio.ambientHornEval',hornStart,nil,1)
     ambientHonkTimer=0
   end
-  profiler.finish("audio.poolUpdate",ta,nil,1)
   if trafficCamera.carId and not saFleet.hasCarId(trafficCamera.carId) then detachTrafficCamera(true) end
-  if ambientStartup.active then ambientStartup.poll() end
 end
 
 -- The fleet drawer shares its opt-in labels with all manual GELua vehicles.
@@ -1567,8 +1783,8 @@ local function presentManualVehicleAudio(e)
   end
   customSfx.windPresentation(e.kind,e.id,windPose)
   if e.kind=='plane' or e.kind=='hovercraft' then
-    local state,_,anchors=e.instance.getSoundState(true)
-    customSfx.planePresentation(state,anchors,e.id)
+    local state=windPose
+    customSfx.planePresentation(state,e.id)
     if e.kind=='plane' then
       local key=e._scrapeKey
       if not key then key='rigid-plane_'..e.id;e._scrapeKey=key end
@@ -1589,20 +1805,26 @@ local function presentManualVehicleAudio(e)
 end
 
 function M.onPreRender(dtReal,dtSim)
-  if M.pmCollision.active then
-    if not M.pmCollision.canSubmitMeshes() then return end
-    M.pmCollision.meshesSubmitted(pmMaterialFirst.onPreRender())
-    return
-  end
+  if not M._mapActive then return end
+  if M.pmCollision.active then return end
   local outro=missionVehicle.outro()
   applyNativeTeleport(false,nil,outro~=nil)
-  if ambientStartup.active then ambientStartup.renderFrame(dtReal) end
+  if not missionVehicle.active() then
+    for _,c in controlCarrier.each() do if c~=controlCarrier then applyNativeTeleport(false,nil,nil,c) end end
+  end
+  local pendingActorId=missionVehicle.pendingActorId()
   pmMaterialFirst.onPreRender()
   if carrierCapture.active() then carrierCapture.tick(dtReal,dtSim) end
   spotlights.beginManualFrame()
+  heliGroundWash.beginFrame()
   local geluaStart=profiler.begin(false)
-  local frozenId=outro and outro.id or controlCarrier.frozenGELuaId()
-  geLua.render(dtReal,dtSim,saFleet.isDebugEnabled(),saFleet.isPoseComparisonOverlayEnabled(),saFleet.isDebugDummiesEnabled(),frozenId)
+  local frozenId=outro and outro.id or pendingActorId or controlCarrier.frozenGELuaId()
+  geLua.render(dtReal,dtSim,saFleet.isDebugEnabled(),saFleet.isPoseComparisonOverlayEnabled(),saFleet.isDebugDummiesEnabled(),frozenId,M._splitGround.frozenIds())
+  if M._pauseHighlight.active then
+    if M._pauseHighlight.routeActive() and M._pauseManageEnabled() then
+      M._pauseHighlight.draw(geLua)
+    else M._pauseHighlight.clear() end
+  end
   cosmeticsGizmo.draw()
   registeredDebris.render(dtSim)
   explosionBody.draw()
@@ -1611,11 +1833,12 @@ function M.onPreRender(dtReal,dtSim)
     aircraftComponents.draw(componentSelection.instance,componentSelection.kind)
   end
   local dropPos,dropForward
-  if not outro and not missionVehicle.hostsParked() and (not missionVehicle.active() or controlCarrier.isSelected()) then
+  if not outro and not pendingActorId and not missionVehicle.hostsParked() and (not missionVehicle.active() or controlCarrier.isSelected()) then
     dropPos,dropForward=controlCarrier.followPresentation(geLua,saFleet)
   end
+  if not outro and not missionVehicle.hostsParked() then M._splitGround.present(saFleet) end
   if dropPos then
-    local selected=geLua.selected()
+    local selected=controlCarrier.controlledEntry(geLua)
     if selected then
       local ok,reason=M.geLuaDropAtCamera(selected.id,dropPos,dropForward)
       if ok then
@@ -1661,7 +1884,7 @@ function M.onPreRender(dtReal,dtSim)
   if manualCapture.active() then saBrick.capturePresentation() end
   -- Position only: match the manual car's final render pose each frame.
   -- The native engine target/RPM remains on its independent 20 Hz bridge.
-  if not outro and not missionVehicle.hostsParked() then nativeAudio.updatePresentation(dtSim) end
+  if not outro and not pendingActorId and not missionVehicle.hostsParked() then nativeAudio.updatePresentation(dtSim,missionVehicle.active() and geLua or nil) end
   local vluaRenderStart=profiler.begin(false)
   local nativePairDebugCars=saFleet.onPreRender(dtReal,(dtSim or 0)*math.min(trafficSimulationSpeed,20),
     (saFleet.isDebugEnabled() or saFleet.isDebugDummiesEnabled()) and collectManualTrafficDebug() or nil)
@@ -1697,11 +1920,9 @@ function M.onPreRender(dtReal,dtSim)
   managedAI.drawDebug(saFleet.eachNavigationDebugCar)
   M.liveTriangleDebug.draw()
   -- Render-predicted PM poses are current after fleet.onPreRender.
-  local emittersStart=profiler.begin(false)
   if not missionVehicle.hostsParked() and (not outro or missionVehicle.keepsTraffic()) then
-    ambientAudio.updatePresentation(dtReal or dtSim,false,nil)
+    ambientAudio.updatePresentation()
   end
-  profiler.finish('audio.ambientCarrierPresentation',emittersStart,nil,1)
   radiusDebug.onPreRender(dtReal,dtSim)
   roadWidthViewer.onPreRender()
   if profiler.isEnabled() then profiler.recordFrame(dtReal,saFleet.getHitchCounters()) end
@@ -1745,11 +1966,46 @@ function M._crashSnapshotReceiveNative(sessionId,vid,jsonText)
   return crashSnapshot.receiveNative(sessionId,vid,jsonText)
 end
 function M.onVehicleSwitched(oldId,newId,playerId)
+  M._nativeDelete.switched(M,oldId,newId,playerId)
+  guihooks.trigger('EnvTrafficManageRosterChanged','switch')
+  if playerId and playerId>=0 then
+    M._clearWeaponInput(playerId)
+    walkingEntry.vehicleSwitched(playerId,newId)
+  end
+  if playerId==0 and M._nativeClone.switched(oldId,newId) then
+    playerAtlasCollision.onVehicleSwitched()
+    return -- temporary native clone is never a logical carrier owner
+  end
+  if settings.getValue("multiseat") then
+    M._splitGround.request()
+    if not missionVehicle.active() then
+      if playerId and playerId>=0 then
+        if controlCarrier.byNativeId(newId) then M._carrierCamera.enter(playerId)
+        else M._carrierCamera.forget(playerId) end
+      end
+      if playerId==0 then
+        remoteView=nil
+        playerAtlasCollision.onVehicleSwitched()
+        if not controlCarrier.isEntering() and not controlCarrier.byNativeId(newId) then
+          local switched=newId and be:getObjectByID(newId)
+          if switched and switched:getJBeamFilename()=='envtrafficcontrol' then requestCarrierSwitch(newId) end
+        end
+      end
+      return
+    end
+  end
   if playerId~=0 then return end
+  local owner=controlCarrier.byNativeId(newId)
+  if owner and owner~=controlCarrier then
+    M._splitGround.request()
+    log('W',TAG,'Primary assigned secondary carrier; waiting for native ownership reconciliation')
+    playerAtlasCollision.onVehicleSwitched()
+    return
+  end
   if missionVehicle.getLogging() and missionVehicle.active() then missionVehicle.trace('vehicle.switch','old=%s new=%s',tostring(oldId),tostring(newId)) end
   if newId and not controlCarrier.isEntering() then
     local switched=be:getObjectByID(newId)
-    if switched and switched:getJBeamFilename()=='envtrafficcontrol' then
+    if switched and switched:getJBeamFilename()=='envtrafficcontrol' and not M._nativeConfigSpawn.handles(newId) then
       if missionVehicle.active() then
         missionVehicle.requestRebind(newId)
       else
@@ -1766,26 +2022,35 @@ function M.onVehicleSwitched(oldId,newId,playerId)
     end
   end
   local leftCarrier=controlCarrier.contains(oldId)
-  if leftCarrier then walkingEntry.carrierExited() end
   if controlCarrier.isSelected() or controlCarrier.isEntering() then
     playerAtlasCollision.onVehicleSwitched()
     return -- Entering our anchor must not detach the procedural camera.
   end
   local keepView=newId and remoteView and remoteView.drivenNativeId==newId
   if not keepView then remoteView=nil end
-  controlCarrier.release(missionVehicle.ownsCarrier(oldId) or missionVehicle.hostsParked())
-  geLua.deselect(missionVehicle.active())
+  local _,leavingKind,leavingId=controlCarrier.binding()
+  local leaving=leavingKind=='gelua' and geLua.get(leavingId)
+  -- BeamNG has already transferred the player and owns the new camera.
+  -- Do not restore a previous actor's historical FreeCam/orbit state.
+  if leavingKind then controlCarrier.release(missionVehicle.ownsCarrier(oldId) or missionVehicle.hostsParked()) end
+  M._deselectGeLuaActor(true,leaving)
+  log('I','EnvTraffic.CameraHandoff',string.format('NATIVE_SWITCH old=%s new=%s actual=%s free=%s',
+    tostring(oldId),tostring(newId),tostring((core_camera.getActiveCamName(0))),tostring((commands.isFreeCamera()))))
   local native=be:getPlayerVehicle(0)
-  if native and not missionVehicle.active() then controlCarrier.parkNear(geLua,native:getPosition()) end
+  if native and not missionVehicle.active() then
+    local host=controlCarrier.binding()
+    if host and nativeVehicles.occupiedByOther(host,controlCarrier.playerIndex()) then controlCarrier.clearParkedEntry()
+    else controlCarrier.parkNear(geLua,native:getPosition()) end
+  end
   vehicleCycler.notePlayer()
   nativeAudio.select(nil)
   groundControls.destroy()
   playerAtlasCollision.onVehicleSwitched()
   local nativeOwnsCamera=missionVehicle.active()
-  saHeli.onPlayerVehicleSwitched(nativeOwnsCamera)
-  saPlane.onPlayerVehicleSwitched(nativeOwnsCamera)
-  saHover.onPlayerVehicleSwitched(nativeOwnsCamera)
-  saBoat.onPlayerVehicleSwitched(nativeOwnsCamera)
+  saHeli.onPlayerVehicleSwitched(true)
+  saPlane.onPlayerVehicleSwitched(true)
+  saHover.onPlayerVehicleSwitched(true)
+  saBoat.onPlayerVehicleSwitched(true)
   detachTrafficCamera(false)
   if saBrick and saBrick.onPlayerVehicleSwitched then
     pcall(saBrick.onPlayerVehicleSwitched)
@@ -1821,7 +2086,22 @@ end
 function M.saHeliSetHandlingLine(line) return saHeli.setFlyingHandlingLine(line) end
 function M.saHeliSetBaseHandlingLine(line) return saHeli.setBaseHandlingLine(line) end
 function M.saHeliSetInput(name,value) return saHeli.setInput(name,value) end
-function M.saHeliSetKey(name,down) return saHeli.setKey(name,down) end
+function M._flightEntry(player)
+  if missionVehicle.outro() then return end
+  local c=controlCarrier.forPlayer(player or controlCarrier.playerIndex())
+  if not c then return end
+  local e=c.controlledEntry(geLua)
+  if not e or e.instance.managedControl then return end
+  if settings.getValue('multiseat') then
+    if core_multiseat.isApplyingConfiguration() or core_multiseat.isConfigurationEditActive() then return end
+    if gameplay_seatOccupants.getDriverPlayer(c.binding())~=c.playerIndex() then return end
+  end
+  return e
+end
+function M.saHeliSetKey(name,down,player)
+  local e=M._flightEntry(player)
+  return e and e.kind=='helicopter' and e.instance.setKey(name,down) or false
+end
 function M.saHeliSetCollective(value) return saHeli.setCollective(value) end
 function M.saHeliSetCameraEnabled(value)
   if value then
@@ -1849,25 +2129,23 @@ function M.saAudioSetTracking(value) return nativeAudio.setTracking(value) end
 function M.saAudioReceiveDebug(...) return nativeAudio.receiveDebug(...) end
 function M.saAudioAuditionPreset(key) return nativeAudio.setSoundPreset(key) end
 function M.saAudioAmbientSetEnabled(v)
-  standardAmbientAudioEnabled=v==true
-  local ok,err=configStorage.writeSetting('ambient_audio.json',{version=1,enabled=standardAmbientAudioEnabled})
+  local enabled=ambientAudio.setEnabled(v)
+  local ok,err=configStorage.writeSetting('ambient_audio.json',{version=3,enabled=enabled})
   if not ok then log('W',TAG,'Standard engine audio save failed: '..tostring(err)) end
-  return ambientAudio.setEnabled(standardAmbientAudioEnabled)
+  if enabled and saFleet.getSnapshot().count>0 then ambientAudio.prewarm(saFleet.forEachEngineAudioCar) end
+  guihooks.trigger("EnvTrafficTrafficChanged")
+  return enabled
 end
+function M.saAudioAmbientSetGain(v) return ambientAudio.setGain(v) end
 function M.saAudioAmbientSetCapacity(v) return ambientAudio.setCapacity(v) end
-function M.saAudioAmbientSetRadius(v)
-  standardAmbientAudioRadius=math.max(10,math.min(200,math.floor(tonumber(v) or 50)))
-  ambientAudio.setRadius(standardAmbientAudioRadius)
-  return standardAmbientAudioRadius
-end
-function M.saAudioAmbientReset() return ambientAudio.reset() end
+function M.saAudioAmbientSetRadius(v) return ambientAudio.setRadius(math.floor(tonumber(v) or 50)) end
+function M.saAudioAmbientReset() return ambientAudio.reset(saFleet.forEachEngineAudioCar) end
 
 local function requireTerraGround()
   if missionVehicle.active() then return false,'EnvTraffic spawning is unavailable during a mission' end
-  local state=terraEnvironment.getStatus()
-  if state.status~='unavailable' and
-     state.terrainStatus~='unavailable' and state.terrainStatus~='scene_api_unavailable' then return true end
-  local why='terra_environment_unavailable:'..tostring(state.reason or state.terrainStatus or 'scene_not_ready')
+  local ready,why=terraEnvironment.checkGroundReadiness()
+  if ready then return true end
+  why='terra_environment_unavailable:'..tostring(why)
   log('E',TAG,'Cannot start traffic physics: '..why)
   return false,why
 end
@@ -1877,12 +2155,34 @@ local function requireSpawnReady()
   end
   return requireTerraGround()
 end
+function M._retirePrimaryCarrier(retainHost,skipNativeCommands)
+  local host,kind,id=controlCarrier.binding()
+  local actor=kind~='traffic' and (id or controlCarrier.replacementTargetId()) or nil
+  local entry=kind=='gelua' and geLua.get(id)
+  M._carrierCamera.forget(controlCarrier.playerIndex())
+  if entry then M._deselectGeLuaActor(true,entry) end
+  if kind=='traffic' then saFleet.setManualControl(id,false) end
+  M._releasePursuitCamera(false)
+  remoteView=nil
+  detachTrafficCamera(false)
+  M._clearWeaponInput(0)
+  groundControls.destroy()
+  nativeAudio.select(nil)
+  local v=host and be:getObjectByID(host)
+  local valid=v and v:getJBeamFilename()=='envtrafficcontrol'
+  controlCarrier.release(skipNativeCommands or not valid)
+  controlCarrier.destroy(true,retainHost or not valid)
+  M._refreshControlLegend(true)
+  log('I','EnvTraffic.OwnershipTrace','PRIMARY_RETIRED carrier='..tostring(host)..' actor='..tostring(actor)..' retainHost='..tostring(retainHost))
+  return actor
+end
+M._splitSpawnReady=requireSpawnReady
 function M._refreshControlLegend(announce)
   local entry,trafficTank
   if controlCarrier.isSelected() then
     local kind=controlCarrier.targetType()
     if kind=='gelua' then
-      local selected=geLua.selected()
+      local selected=controlCarrier.controlledEntry(geLua)
       if selected and selected.instance.isCameraAttached() then entry=selected end
     elseif kind=='traffic' and saFleet.hasManualControl() then
       trafficTank=saFleet.getManualTankFiringTransform()~=nil
@@ -1890,7 +2190,70 @@ function M._refreshControlLegend(announce)
   end
   require('envTraffic/manual/controlLegend').refresh(entry,trafficTank,announce)
 end
+function M.onMultiseatSettingsApplied(changes,result)
+  if result.success and settings.getValue('multiseat') then
+    for player,v in pairs(nativeVehicles.assignedVehicles()) do
+      M._nativeConfig.trace("ROSTER_APPLIED",v:getID(),player)
+    end
+  end
+  if M._splitGround.settingsApplied(changes,result) then
+    M._nativeClone.clear("multiseat")
+    M._nativeConfigSpawn.clear()
+    carrierSwitchPending=nil
+    carrierSpawnProbe=nil
+  end
+end
+function M.onSplitScreenChanged(enabled,count,layout,mode)
+  require('envTraffic/presentation/lod').invalidateCameraLayout()
+  if not enabled and not missionVehicle.active() and M._carConfigSession.soloPlayer==nil then
+    M._carrierCamera.restorePrimaryOrbit(M._carrierCamera.capturePrimaryOrbit())
+  end
+  guihooks.trigger('EnvTrafficSplitScreenChanged',enabled==true)
+  if enabled then
+    M._nativeClone.clear("split_screen");M._nativeConfigSpawn.clear();require('envTraffic/ui/cosmeticsAdjustmentTab').setVueShortcutActive(false);cosmeticsGizmo.disable()
+  else
+    M._customizePlayer=nil
+    -- Native disable owns restoration and clears its solo state itself.
+    M._carConfigSession.soloPlayer=nil
+  end
+  if M._carConfigSession.active then guihooks.trigger('EnvTrafficCarConfigChanged') end
+  M._actionMasks.setLegacyActive('EnvTrafficCosmeticsGizmo',not enabled)
+  M._actionMasks.syncCycling()
+  M._splitAudioRecovery.splitChanged(enabled,count)
+  M._splitGround.request()
+  M._actionMasks.trace("SPLIT_CHANGED")
+  if not missionVehicle.active() then M._carrierCamera.layout(enabled and 'split_changed' or 'split_exit') end
+end
+function M.onSplitScreenLayoutChanged()
+  require('envTraffic/presentation/lod').invalidateCameraLayout()
+  if not missionVehicle.active() then M._carrierCamera.layout('layout_changed') end
+end
+function M.onLocalParticipantsChanged(revision)
+  M._splitAudioRecovery.participantsChanged()
+  M._actionMasks.syncCycling()
+  M._splitGround.request()
+  if M._carConfigSession.active then
+    local player=M._carConfigSession.soloPlayer
+    if player~=nil and not M._carConfigPlayerJoined(player) then M._carConfigSession.setSoloPlayer(nil) end
+    guihooks.trigger('EnvTrafficCarConfigChanged')
+  end
+end
+function M.onPlayerVehiclePresenceChanged(player,old,new)
+  if not new or new.permissionMode=='passenger' or (old and old.vehicleId~=new.vehicleId) then
+    M._clearWeaponInput(player)
+  end
+  M._splitGround.request()
+end
+function M.onCameraChanged(player,name,id)
+  if not missionVehicle.active() then M._carrierCamera.changed(player,name,id) end
+end
+function M.onSettingsChanged()
+  M._splitGround.settingsChanged()
+end
 function M.onInputBindingsChanged()
+  walkingEntry.bindingsChanged()
+  M._actionMasks.syncCycling()
+  M._actionMasks.trace("BINDINGS_CHANGED")
   M._refreshControlLegend(controlCarrier.isSelected())
 end
 local function bindSelectedGeLua(skipLegend)
@@ -1904,7 +2267,331 @@ local function bindSelectedGeLua(skipLegend)
   if not skipLegend then M._refreshControlLegend(true) end
   return e
 end
+function M._restoreBaseCarrier(v)
+  local pose=M._carrierCamera.capturePrimaryOrbit()
+  local ok,why=controlCarrier.transferBaseHost(v)
+  if not ok then return false,why end
+  if carrierSpawnProbe and carrierSpawnProbe.id==v:getID() then carrierSpawnProbe=nil end
+  local e=controlCarrier.controlledEntry(geLua)
+  if e then
+    M._syncPrimarySplitPresence(true)
+    vehicleCycler.noteFocus('gelua',e.id)
+    M._carrierCamera.restorePrimaryOrbit(pose)
+  end
+  return true
+end
+function M._syncPrimarySplitPresence(active)
+  if not active then
+    M._deselectGeLuaActor(true)
+    M._clearWeaponInput(0)
+    nativeAudio.select(nil)
+    M._carrierCamera.enter(controlCarrier.playerIndex())
+  else
+    local e=controlCarrier.controlledEntry(geLua)
+    if e then
+      geLua.select(e.id)
+      e.instance.setCameraEnabled(true)
+      bindSelectedGeLua()
+      M._carrierCamera.enter(controlCarrier.playerIndex())
+    end
+  end
+  M._refreshControlLegend(true)
+end
 function M.geLuaGetVehicles() return geLua.list() end
+-- Dedicated vehicle management and native lifecycle scope. Actor identity comes from
+-- actual carrier ownership, not the inspector's last selected actor.
+function M._pauseManageEnabled()
+  return M._mapActive and not missionVehicle.active() and not settings.getValue('multiseat') and
+    not core_multiseat.isMultiseatActive() and not core_multiseat.isApplyingConfiguration() and
+    not core_multiseat.isConfigurationEditActive() and not multiplayer_permissions and
+    core_gamestate.state.state=='freeroam'
+end
+-- Configuration and vehicle management have different multiseat contracts.
+function M._carConfigEnabled()
+  return M._mapActive and not missionVehicle.active() and not multiplayer_permissions and
+    not core_multiseat.isApplyingConfiguration() and not core_multiseat.isConfigurationEditActive() and
+    (M.selectorSplitActive() or (not settings.getValue('multiseat') and not core_multiseat.isMultiseatActive() and core_gamestate.state.state=='freeroam'))
+end
+function M.onPartsTreeConfigChanged(tree,respawn)
+  if not M._carConfigEnabled() then return end
+  local target=extensions.core_vehicle_configTarget.resolveVehicleId()
+  local owner=target and controlCarrier.byNativeId(target)
+  if not owner or owner.isEntering() or (not M.selectorSplitActive() and owner~=controlCarrier) then return end
+  local entry=owner.controlledEntry(geLua)
+  if entry then
+    M._carConfigLauncher.begin(tree,respawn,target,entry.id,owner.playerIndex())
+  end
+end
+-- Both editors use the same player selection and actual carrier ownership.
+function M._carConfigViewEntry()
+  if not M._carConfigEnabled() then return end
+  local owner=controlCarrier
+  if M.selectorSplitActive() then owner=controlCarrier.forPlayer(M._customizePlayer or controlCarrier.playerIndex()) end
+  local e=owner and owner.controlledEntry(geLua)
+  if e and e==M._customizeEntry() then return e end
+end
+-- Direct configuration entry must explicitly choose a joined player. The launcher supplies
+-- the exact actor and player instead; both routes validate live ownership here.
+function M.selectCarConfigViewPlayer(player,actor)
+  if not M._carConfigEnabled() or not M.selectorSplitActive() then return {ok=false,reason='Split-screen customization unavailable'} end
+  for _,p in ipairs(M.selectorSplitPlayers()) do
+    if p==player then
+      local owner=controlCarrier.forPlayer(p)
+      local e=owner and owner.controlledEntry(geLua)
+      local nativeId=M._nativeCarConfigTarget(p)
+      if (e and e.id==actor) or (nativeId and actor=='native:'..nativeId) then
+        M.selectorSetCustomizePlayer(p)
+        M._carConfigSession.confirmedActor=actor
+        return {ok=true}
+      end
+      break
+    end
+  end
+  return {ok=false,reason='Player vehicle changed'}
+end
+function M._carConfigPlayerJoined(player)
+  if not M.selectorSplitActive() then return false end
+  for _,p in ipairs(M.selectorSplitPlayers()) do if p==player then return true end end
+  return false
+end
+-- Native vehicle configuration announces its target before acquiring solo view.
+function M.onVehicleConfigTargetChanged(current,previous,reason)
+  if current and reason=='begin' and M._carConfigSession.soloPlayer~=nil then M.closeCarConfigView() end
+end
+-- Native paint editor is deliberately separate from logical actor ownership.
+function M._nativeCarConfigTarget(player)
+  if not M._carConfigEnabled() then return end
+  if M.selectorSplitActive() then
+    player=player or M._customizePlayer
+    if player==nil or not M._carConfigPlayerJoined(player) then return end
+  else player=0 end
+  local id=be:getPlayerVehicleID(player)
+  local v=id and id>=0 and be:getObjectByID(id)
+  if v and not M._pauseInternal(id,v:getJBeamFilename()) and M._pauseNativeEligible(v,v:getJBeamFilename()) then return id,v,player end
+end
+-- Resolve live ownership for both editor transitions and read-only snapshots.
+function M._resolveCarConfigTarget(confirmed)
+  local split=M.selectorSplitActive()
+  local e,nativeId,nativeVehicle,player
+  if not split or confirmed==true then
+    e=M._carConfigViewEntry()
+    if not e then nativeId,nativeVehicle=M._nativeCarConfigTarget() end
+    if split then
+      local actor=M._carConfigSession.confirmedActor
+      if e and e.id~=actor then e=nil end
+      if nativeId and actor~='native:'..nativeId then nativeId=nil;nativeVehicle=nil end
+      if e or nativeId then
+        player=M._customizePlayer or controlCarrier.playerIndex()
+        if not M._carConfigPlayerJoined(player) then e=nil;nativeId=nil;nativeVehicle=nil;player=nil end
+      end
+    elseif e or nativeId then player=controlCarrier.playerIndex() end
+  end
+  local host=player~=nil and be:getPlayerVehicleID(player) or nil
+  return e,nativeId,nativeVehicle,player,split,host
+end
+function M._readCarConfigSnapshot(e,nativeId,nativeVehicle,player,split,section,part)
+  if split and not e and not nativeId then
+    local players={}
+    if M._carConfigEnabled() then
+      for _,p in ipairs(M.selectorSplitPlayers()) do
+        local owner=controlCarrier.forPlayer(p)
+        local entry=owner and owner.controlledEntry(geLua)
+        local id=M._nativeCarConfigTarget(p)
+        players[#players+1]={id=p,actor=entry and entry.id or (id and 'native:'..id or 'unavailable'),label=M.selectorPlayerLabel(p)}
+      end
+    end
+    return {available=false,split=true,players=players}
+  end
+  local result
+  if nativeId then result=require('envTraffic/ui/nativePaintView').read(nativeId,nativeVehicle,section)
+  else result=require('envTraffic/ui/carConfigView').read(M,e,section,part) end
+  if split then result.split=true;result.player=player end
+  return result
+end
+-- Explicit lifecycle transition: entry, section/part navigation or ownership invalidation.
+function M.updateCarConfigSession(section,part,confirmed)
+  local e,id,v,player,split,host=M._resolveCarConfigTarget(confirmed)
+  local session=M._carConfigSession
+  local changed=session.reconcileTarget(e,v,player,split,host)
+  local result=M._readCarConfigSnapshot(e,id,v,player,split,section,part)
+  local gizmoChanged=session.reconcileGizmo(M,result,e,split)
+  if changed or gizmoChanged then result.inputReset=true end
+  session.projectGizmo(result,e,split)
+  return result
+end
+-- Ordinary parameter/history reads never acquire or release camera, solo or gizmo ownership.
+function M.getCarConfigView(section,part,confirmed)
+  local e,id,v,player,split,host=M._resolveCarConfigTarget(confirmed)
+  local session=M._carConfigSession
+  if not session.matches(e and e.id,v,player,split,host) then return {available=false,sessionChanged=true} end
+  local result=M._readCarConfigSnapshot(e,id,v,player,split,section,part)
+  session.projectGizmo(result,e,split)
+  return result
+end
+function M.setCarConfigHistoryKeyboard(active)
+  M._carConfigSession.setHistory(active==true and M._carConfigSession.active==true and M._carConfigViewEntry()~=nil)
+end
+function M.carConfigHistoryShortcut(action)
+  if M._carConfigSession.historyActive and M._carConfigSession.active and M._carConfigViewEntry() then
+    guihooks.trigger('EnvTrafficCarConfigHistoryShortcut',action)
+  end
+end
+function M.setCarConfigGizmoKeyboard(blocked)
+  if M._carConfigSession.active then require('envTraffic/ui/cosmeticsAdjustmentTab').setVueKeyboardBlocked(blocked==true) end
+end
+function M.setCarConfigGizmoMode(actor,part,mode)
+  if not cosmeticsGizmo.isActive(actor,part,'vue') then return false,'Gizmo unavailable' end
+  cosmeticsGizmo.setMode(mode,'vue')
+  return true
+end
+function M.setCarConfigGizmoPointer(blocked)
+  if M._carConfigSession.active then cosmeticsGizmo.setViewPointerBlocked(blocked==true) end
+end
+function M.carConfigViewSettled()
+  local current=ui_router.getCurrent()
+  local route=current and current.request.name
+  if M._carConfigSession.active and M._carConfigEnabled() and route and (route=='pause' or route:sub(1,6)=='pause.') and simTimeAuthority.getPause() then
+    simTimeAuthority.pause(false)
+  end
+end
+function M.closeCarConfigView()
+  M._carConfigSession.close()
+end
+function M._notifyCarConfigChanged(id)
+  if M._carConfigSession.active and not cosmeticsGizmo.isViewDragging(id) then guihooks.trigger('EnvTrafficCarConfigChanged',id) end
+end
+function M.getCarConfigChoices(actor,kind,key)
+  if not M._carConfigSession.active or (M.selectorSplitActive() and M._carConfigSession.confirmedActor~=actor) then return end
+  local e=M._carConfigViewEntry()
+  if e and e.kind=='car' and e.id==actor then return require('envTraffic/ui/carConfigView').choices(M,kind,key) end
+end
+function M.carConfigViewAction(actor,action,payload)
+  if not M._carConfigSession.active then return {ok=false,reason='Configuration session closed'} end
+  if type(actor)=='string' and actor:sub(1,7)=='native:' then
+    local id,v,player=M._nativeCarConfigTarget()
+    if M.selectorSplitActive() and M._carConfigSession.confirmedActor~=actor then return {ok=false,reason='Player vehicle changed'} end
+    if not id or actor~='native:'..id then return {ok=false,reason='Current vehicle changed'} end
+    if action=='openNativeConfig' and M.selectorSplitActive() then
+      local api=extensions.ui_multiseat_multiseatVehicles
+      local ok=api and api.configurePlayerVehicle(v,player)
+      return {ok=ok==true,reason=not ok and 'Native configuration navigation declined' or nil}
+    end
+    return require('envTraffic/ui/nativePaintView').action(id,v,action,payload)
+  end
+  if M.selectorSplitActive() and M._carConfigSession.confirmedActor~=actor then return {ok=false,reason='Player vehicle changed'} end
+  return require('envTraffic/ui/carConfigView').action(M,M._carConfigViewEntry(),actor,action,payload)
+end
+function M._pauseManageReady()
+  return not M._nativeClone.active() and not controlCarrier.isEntering() and
+    not core_input_actionFilter.isActionBlocked('switch_next_vehicle') and
+    not core_input_actionFilter.isActionBlocked('switch_previous_vehicle')
+end
+function M._pauseInternal(id,model)
+  return model=='envtrafficcontrol' or model=='envtrafficcarrier' or model=='envtrafficaudio' or trafficWorkers.isCarrierVehicle(id)
+end
+-- Destruction may arrive after the SimObject is gone. Unknown IDs must still invalidate.
+function M._notifyNativeRosterChanged(reason,id)
+  local v=be:getObjectByID(id)
+  local model=v and v:getJBeamFilename()
+  if model~='envtrafficcontrol' and M._pauseInternal(id,model) then return end
+  guihooks.trigger('EnvTrafficManageRosterChanged',reason)
+end
+function M._pauseNativeEligible(v,model)
+  return model~='unicycle' and v:getActive()==true and v.playerUsable==true
+end
+function M._pauseCurrentKey(current)
+  if current then return 'gelua:'..current.id end
+  local id=be:getPlayerVehicleID(0)
+  if id and id>=0 then
+    local v=be:getObjectByID(id)
+    if v and not M._pauseInternal(id,v:getJBeamFilename()) then return 'native:'..id end
+  end
+end
+function M._pauseNativeIds()
+  local nativeIds={}
+  nativeVehicles.scan(function(v,id,model,hidden,eligible)
+    if not hidden and eligible and M._pauseNativeEligible(v,model) then
+      nativeIds[#nativeIds+1]=id
+    end
+  end,M._pauseInternal)
+  table.sort(nativeIds)
+  return nativeIds
+end
+-- Hover is a presentation request, not a vehicle selection or control action.
+function M.setDedicatedVehicleHighlight(key)
+  if key==nil or key=='' then M._pauseHighlight.clear();return true end
+  if not M._pauseManageEnabled() or not M._pauseHighlight.routeActive() or type(key)~='string' then
+    M._pauseHighlight.clear();return false
+  end
+  local nativeId=tonumber(key:match('^native:(%d+)$'))
+  if nativeId then
+    local v=be:getObjectByID(nativeId)
+    if v then
+      local model=v:getJBeamFilename()
+      if not M._pauseInternal(nativeId,model) and M._pauseNativeEligible(v,model) then
+        return M._pauseHighlight.setNative(nativeId,v)==true
+      end
+    end
+  else
+    local id=tonumber(key:match('^gelua:(%d+)$'))
+    local actor=id and geLua.get(id)
+    if actor and (actor.playerSelectable or M._isPursuitActor(id) or actor==controlCarrier.controlledEntry(geLua)) then
+      return M._pauseHighlight.set(actor)==true
+    end
+  end
+  M._pauseHighlight.clear();return false
+end
+-- Dedicated vehicle manager snapshot; no native roster projection.
+function M.getDedicatedVehicleRoster()
+  if not M._pauseManageEnabled() then return {enabled=false} end
+  local current=controlCarrier.controlledEntry(geLua)
+  local data={enabled=true,actors={},nativeRows={},
+    currentKey=M._pauseCurrentKey(current),manageable=M._pauseManageReady()}
+  local catalog=require('envTraffic/catalog/catalog')
+  geLua.each(function(e)
+    local model=e.instance.getModel()
+    local _,name=catalog.getVehicleMetadata(e.kind,model)
+    data.actors[#data.actors+1]={id=e.id,kind=e.kind,name=name~='' and name or model,
+      selectable=e.playerSelectable==true,pursuit=M._isPursuitActor(e.id)}
+  end)
+  nativeVehicles.scan(function(v,id,model,hidden,eligible)
+    if not hidden and eligible and M._pauseNativeEligible(v,model) then
+      local name=core_quickAccess and core_quickAccess.getVehicleName and core_quickAccess.getVehicleName(v)
+      data.nativeRows[#data.nativeRows+1]={id=id,name=name and name~='' and name or model,selectable=true}
+    end
+  end,M._pauseInternal)
+  table.sort(data.nativeRows,function(a,b) return a.id<b.id end)
+  -- Keep presentation order separate from the vehicle cycling registry.
+  if M._dedicatedVehicleOrder then
+    local live,order={},{}
+    for _,row in ipairs(data.nativeRows) do live['native:'..row.id]=true end
+    for _,row in ipairs(data.actors) do live['gelua:'..row.id]=true end
+    for _,key in ipairs(M._dedicatedVehicleOrder) do
+      if live[key] then order[#order+1]=key;live[key]=nil end
+    end
+    for _,row in ipairs(data.nativeRows) do
+      local key='native:'..row.id
+      if live[key] then order[#order+1]=key end
+    end
+    for _,row in ipairs(data.actors) do
+      local key='gelua:'..row.id
+      if live[key] then order[#order+1]=key end
+    end
+    M._dedicatedVehicleOrder=order
+    data.order=order
+  end
+  return data
+end
+function M.setDedicatedVehicleOrder(keys)
+  if not M._pauseManageEnabled() or not M._pauseManageReady() or type(keys)~='table' then return false end
+  local order,seen={},{}
+  for _,key in ipairs(keys) do
+    if type(key)~='string' or not (key:match('^gelua:%d+$') or key:match('^native:%d+$')) or seen[key] then return false end
+    order[#order+1]=key;seen[key]=true
+  end
+  M._dedicatedVehicleOrder=order
+  return true
+end
 function M.getGeLuaControlCarrierStatus() return controlCarrier.status() end
 local rotorWashSettings=require('envTraffic/config/heliRotorWashSettings')
 local heliRotorVisualSettings=require('envTraffic/config/heliRotorVisualSettings')
@@ -1944,19 +2631,48 @@ function M.setGT4LimiterSetting(name,value) return inputLimiterSettings.set(name
 function M.setGT4LimiterStep(name,value) return inputLimiterSettings.step(name,value) end
 function M._vluaControlCarrierAxes(carrierId,id,epoch,sequence,throttle,brake,steering,parking)
   if missionVehicle.outro() then return false end
-  return controlCarrier.axes(carrierId,id,epoch,sequence,throttle,brake,steering,parking,geLua,saFleet)
+  local c=controlCarrier.byNativeId(carrierId)
+  return c and c.axes(carrierId,id,epoch,sequence,throttle,brake,steering,parking,geLua,saFleet) or false
 end
 function M._vluaControlCarrierAction(carrierId,id,epoch,sequence,name,value)
   if missionVehicle.outro() then return false end
-  return controlCarrier.action(carrierId,id,epoch,sequence,name,value,geLua,saFleet)
+  local c=controlCarrier.byNativeId(carrierId)
+  return c and c.action(carrierId,id,epoch,sequence,name,value,geLua,saFleet) or false
 end
 function M._vluaControlCarrierTargetAck(carrierId,id,epoch)
-  local accepted=controlCarrier.targetAck(carrierId,id,epoch)
+  local c=controlCarrier.byNativeId(carrierId)
+  if not c then return false end
+  local accepted=c.targetAck(carrierId,id,epoch)
   if missionVehicle.getLogging() and accepted and missionVehicle.active() then missionVehicle.trace('target.ack','carrier=%d target=%d epoch=%d',carrierId,id,epoch) end
   return accepted
 end
+-- The actor owns the checkpoint, independent of the native host lifetime.
+function M._vluaControlCarrierRecoveryHistory(carrierId,id,epoch,drop,keep,rows)
+  local e=geLua.get(id)
+  if not e or e.recoveryCarrier~=carrierId or e.recoveryEpoch~=epoch then return false end
+  local h=e.recoveryHistory
+  local count=h.last-h.first+1
+  if drop<0 or keep<0 or drop+keep>count then
+    log('E','EnvTraffic.ControlCarrier','Recovery checkpoint rejected actor='..id..' epoch='..epoch..' count='..count..' drop='..drop..' keep='..keep)
+    return false
+  end
+  local start=h.first+drop
+  local finish=start+keep-1
+  for i=h.first,start-1 do h[i]=nil end
+  for i=finish+1,h.last do h[i]=nil end
+  for i=1,#rows do h[finish+i]=rows[i] end
+  h.first,h.last=start,finish+#rows
+  return true
+end
+function M._vluaControlCarrierRecoveryAck(carrierId,id,epoch)
+  local c=controlCarrier.byNativeId(carrierId)
+  return c and c.recoveryAck(carrierId,id,epoch) or false
+end
 function M._vluaControlCarrierFreeze(carrierId,id,epoch,frozen)
-  local kind,targetId=controlCarrier.setNativeFreeze(carrierId,id,epoch,frozen)
+  local c=controlCarrier.byNativeId(carrierId)
+  if not c then return end
+  local kind,targetId=c.setNativeFreeze(carrierId,id,epoch,frozen)
+  if c~=controlCarrier then return end
   if kind then
     if missionVehicle.getLogging() and missionVehicle.active() then missionVehicle.trace('native.freeze','carrier=%d target=%d epoch=%d frozen=%s',carrierId,id,epoch,tostring(frozen)) end
     if not frozen then missionVehicle.nativeThawed(carrierId) end
@@ -1971,15 +2687,21 @@ end
 function M.setMissionTransitionLogging(value) missionVehicle.setLogging(value) end
 function M.getMissionTransitionLogging() return missionVehicle.getLogging() end
 function M._vluaControlCarrierReady(carrierId)
-  local ok=controlCarrier.controllerReady(carrierId)
-  if missionVehicle.active() then missionVehicle.requestRebind(carrierId) end
+  if M._nativeClone.controllerReady(carrierId) or M._nativeConfigSpawn.controllerReady(carrierId) then return false end
+  local c=controlCarrier.byNativeId(carrierId)
+  if not missionVehicle.active() and settings.getValue('multiseat') then
+    if c and M._splitGround.configurationChanged(carrierId,c) then M._splitGround.request();return false end
+    if not c and M._nativeConfig.isSelector(carrierId) then M._splitGround.nativeChanged(carrierId);return false end
+  end
+  local ok=c and c.controllerReady(carrierId) or false
+  if missionVehicle.active() and (not c or c==controlCarrier) then missionVehicle.requestRebind(carrierId) end
   return ok
 end
 function M._vluaControlCarrierHomeSaved(carrierId,id,epoch,sequence)
   if missionVehicle.active() then return false end
-  local ok=controlCarrier.nativeHomeSaved(carrierId,id,epoch,sequence,geLua)
-  if ok then clearRecoveryOffer() end
-  return ok
+  local c=controlCarrier.byNativeId(carrierId)
+  if not c then return false end
+  return c.nativeHomeSaved(carrierId,id,epoch,sequence,geLua)
 end
 function M.geLuaGetTypes() return geLua.getTypes() end
 local function releaseVLuaManualControl()
@@ -2036,32 +2758,35 @@ function M.selectorNativePaint(id,paint)
   return true
 end
 
-local function preserveFreeCamera(wasFree)
-  if wasFree and commands and commands.isFreeCamera and
-     not commands.isFreeCamera() then
-    if not commands.setFreeCamera then error('Free camera restoration API missing') end
-    commands.setFreeCamera()
+local function applyCameraIntent(wasFree,kind,id)
+  -- Capture intent before any ownership/camera changes, not after teardown.
+  local before=commands.isFreeCamera()
+  if wasFree and not before then commands.setFreeCamera()
+  elseif wasFree==false and before then
+    commands.setGameCamera()
+    if kind=='gelua' then core_camera.setByName(0,'ellexiumOrbit',true) end
   end
+  log('I','EnvTraffic.CameraHandoff',string.format('SELECT kind=%s id=%s desiredFree=%s beforeFree=%s actual=%s free=%s',
+    kind,tostring(id),tostring(wasFree),tostring(before),tostring((core_camera.getActiveCamName(0))),tostring((commands.isFreeCamera()))))
 end
-function M.nativeVehicleControl(id)
+function M.nativeVehicleControl(id,wasFree)
+  if settings.getValue('multiseat') and not missionVehicle.active() then return M._selectSplitVehicle(0,'native',id) end
+  if nativeVehicles.occupiedByOther(tonumber(id),0) then return false,'Vehicle is occupied by another local player' end
   -- Preflight the target before releasing GELua camera ownership.
   local vehicle,err=nativeVehicles.find(id)
   if not vehicle then return false,err end
+  if wasFree==nil then wasFree=commands.isFreeCamera() end
   local released,why=releaseVLuaManualControl()
   if not released then return false,why end
-  primaryFireHeld=false;secondaryFireHeld=false
-  local wasFree=commands and commands.isFreeCamera and commands.isFreeCamera()
+  M._clearWeaponInput(0)
   remoteView=nil
   detachTrafficCamera(false)
-  geLua.deselect()
-  controlCarrier.release()
-  nativeAudio.select(nil)
-  groundControls.destroy()
+  -- The native player-switch notification is the sole carrier release
+  -- boundary. Pre-releasing here duplicates the synchronous callback.
   local ok,reason=nativeVehicles.control(id)
   if ok then
-    controlCarrier.parkNear(geLua,vehicle:getPosition())
     vehicleCycler.noteFocus('native',id)
-    preserveFreeCamera(wasFree)
+    applyCameraIntent(wasFree,'native',id)
   else M._refreshControlLegend(true) end
   return ok,reason
 end
@@ -2073,9 +2798,17 @@ function M.nativeVehicleReset(id) return nativeVehicles.reset(id) end
 function M.nativeVehicleDelete(id)
   local vehicle,why=nativeVehicles.find(id)
   if not vehicle then return false,why end
-  vehicleCycler.reconcile()
+  if settings.getValue('multiseat') then
+    for _,v in pairs(nativeVehicles.assignedVehicles()) do
+      if v:getID()==vehicle:getID() then return false,'Assigned split-screen vehicles must be changed using Replace Current' end
+    end
+    for _,player in ipairs(core_multiseat.getJoinedPlayers()) do
+      if be:getPlayerVehicleID(player)==vehicle:getID() then return false,'Vehicle is being viewed by a local player' end
+    end
+  end
   local selected=be:getPlayerVehicle(0)
   local wasSelected=selected and selected:getID()==vehicle:getID()
+  if wasSelected then vehicleCycler.reconcile() end
   local fallback=wasSelected and vehicleCycler.fallback('native',id) or nil
   -- Enter the replacement before deleting the native player: no freecam gap.
   if fallback then
@@ -2083,7 +2816,7 @@ function M.nativeVehicleDelete(id)
     if not entered then return false,'Cannot hand off before deletion: '..tostring(reason) end
   end
   vehicleCycler.beginNativeDelete(id)
-  local executed,ok,reason=pcall(nativeVehicles.remove,id,true)
+  local executed,ok,reason=pcall(nativeVehicles.remove,id)
   vehicleCycler.finishNativeDelete(id)
   if not executed then error(ok) end
   if not ok then return false,reason end
@@ -2091,38 +2824,125 @@ function M.nativeVehicleDelete(id)
   return true
 end
 
-function M.walkingEnterKey()
-  local selected=controlCarrier.isSelected()
-  walkingEntry.keyDown(selected)
-end
-function M.walkingEnterKeyUp() walkingEntry.keyUp(controlCarrier.isSelected()) end
+function M.walkingEnterKey(player) walkingEntry.keyDown(player) end
+function M.walkingEnterKeyUp(player) walkingEntry.keyUp(player) end
 
-function M._enterClosestWalkGELua(position)
-  local nearest=controlCarrier.nearestEntry(geLua,position,12.25)
-  if not nearest then return false end
-  return M.geLuaSelect(nearest.id)
+-- Commit the native presence and persona to the same host as our binding.
+function M._adoptSplitCarrier(player,c)
+  local host=be:getPlayerVehicle(player)
+  return host and c.contains(host:getID()) and
+    gameplay_seatOccupants.requestUnseatedPresence(player,host:getID(),'unrestricted') and
+    extensions.ui_multiseat_multiseatVehicles.adoptFreeroamVehicle(player,host)
+end
+function M._selectSplitVehicle(player,kind,id)
+  if missionVehicle.active() or core_multiseat.isApplyingConfiguration() or core_multiseat.isConfigurationEditActive() then return false,'Native configuration or mission owns selection' end
+  local joined=false
+  for _,p in ipairs(core_multiseat.getJoinedPlayers()) do if p==player then joined=true;break end end
+  if not joined then return false,'Player is no longer joined' end
+  if kind=='native' then return nativeVehicles.cyclePresence(player,id) end
+  local entry=geLua.get(id)
+  if not entry then return false,'Unknown GELua vehicle' end
+  local owner,c=controlCarrier.ownerOfActor(id)
+  if not c then
+    local own=controlCarrier.forPlayer(player)
+    if own then
+      local _,boundKind,boundId=own.binding()
+      if boundKind=='gelua' and boundId then return false,'Player already has an assigned GELua vehicle' end
+    end
+    return M._enterClosestWalkGELua(player,entry,true)
+  end
+  local host=c.binding()
+  local v=be:getObjectByID(host)
+  if not v then return false,'Assigned control carrier is unavailable' end
+  local mode=owner==player and 'unrestricted' or 'passenger'
+  local ok,why=nativeVehicles.enterPresence(player,v,mode)
+  if ok then
+    M._splitGround.request()
+    M._carrierCamera.enter(player)
+    log('I','EnvTraffic.OwnershipTrace','PRESENCE_ENTRY player='..player..' owner='..owner..' actor='..id..' carrier='..host..' mode='..mode)
+  end
+  return ok,why
+end
+function M._enterClosestWalkGELua(player,entry,claimUnassigned)
+  if settings.getValue('multiseat') and not claimUnassigned then return M._selectSplitVehicle(player,'gelua',entry.id) end
+  if controlCarrier.ownerOfActor(entry.id) or not entry.playerSelectable then return false,'Vehicle already occupied or unavailable' end
+  local primary=player==controlCarrier.playerIndex()
+  local multi=settings.getValue('multiseat')==true
+  if multi then
+    local joined=false
+    for _,p in ipairs(core_multiseat.getJoinedPlayers()) do if p==player then joined=true;break end end
+    if not joined then return false,'Player is no longer joined' end
+    local owner=extensions.ui_multiseat_multiseatVehicles
+    if not owner or not owner.adoptFreeroamVehicle then return false,'Native multiseat vehicle adoption API unavailable' end
+  elseif not primary then return false,'Player is no longer joined' end
+  local c=controlCarrier.forPlayer(player)
+  if multi and c and M._nativeConfig.isSelector(c.binding()) then return false,'Use the native vehicle selector to change your assigned vehicle' end
+  if c and c.binding() and nativeVehicles.occupiedByOther(c.binding(),player) then return false,'Carrier is assigned to another player' end
+  local walkPos,walkRot=gameplay_walk.getPosRot(player)
+  local previous=be:getPlayerVehicle(player)
+  local created=not c
+  if created then c=controlCarrier.create(player) end
+  local function restoreWalking()
+    -- Roll back the transaction even if native walking is currently blocked.
+    local restored
+    if walkPos then restored=gameplay_walk.setWalkingMode(true,walkPos,walkRot,true,player)
+    elseif previous then be:enterVehicle(player,previous);restored=be:getPlayerVehicleID(player)==previous:getID() end
+    if not restored then log('W',TAG,'Walking entry rollback failed for player '..player) end
+    if multi then M._splitGround.request() end
+  end
+  local ok,reason
+  if primary then
+    if multi then
+      ok,reason=M._selectGeLuaActor(entry.id)
+      if ok then bindSelectedGeLua() end
+    else ok,reason=M.geLuaSelect(entry.id) end
+  else ok,reason=c.enter(entry,false) end
+  -- Entry can fail after native selection; never destroy an occupied host.
+  if not ok then
+    if c.isSelected() then
+      restoreWalking()
+    elseif created then controlCarrier.remove(player,true,false) end
+    return false,reason
+  end
+  if not primary then
+    entry.playerSelectable=false
+    M._splitGround.syncGround(c,entry)
+    M._carrierCamera.enter(player)
+  end
+  if multi then
+    if not M._adoptSplitCarrier(player,c) then
+      -- Native walking owns the transition back to the character. Let roster
+      -- reconciliation retire an unoccupied host, never delete it here.
+      restoreWalking()
+      return false,'Native roster rejected walking entry'
+    end
+    M._splitGround.request()
+  end
+  return true
 end
 
-function M.geLuaSelect(id,deferCamera)
+function M.geLuaSelect(id,deferCamera,wasFree)
+  if settings.getValue('multiseat') and not missionVehicle.active() then return M._selectSplitVehicle(0,'gelua',id) end
   local target=geLua.get(id)
   if not target then return false,'unknown GELua vehicle ID '..tostring(id) end
   if not target.playerSelectable then return false,'Pursuit Manager helicopter is not player-selectable' end
-  primaryFireHeld=false;secondaryFireHeld=false
+  if wasFree==nil then wasFree=commands.isFreeCamera() end
+  M._clearWeaponInput(0)
   local released,reason=releaseVLuaManualControl()
   if not released then return false,reason end
-  local wasFree=commands and commands.isFreeCamera and commands.isFreeCamera()
   detachTrafficCamera(false)
-  local ok,why=geLua.select(id,deferCamera)
+  local ok,why=M._selectGeLuaActor(id,deferCamera,wasFree)
   if ok then
     bindSelectedGeLua()
     vehicleCycler.noteFocus('gelua',id)
-    if not deferCamera then preserveFreeCamera(wasFree) end
+    if not deferCamera then applyCameraIntent(wasFree,'gelua',id) end
   end
   return ok,why
 end
 -- Control ownership still belongs to the normal carrier/registry. Only the
 -- orbit camera target is overridden; viewed rigs do not retain action maps.
 function M.selectKeepView(kind,id)
+  if settings.getValue('multiseat') then return M._selectSplitVehicle(0,kind,id) end
   local selectVehicle=kind=='gelua' and M.geLuaSelect or M.nativeVehicleControl
   local anchor=remoteView
   local wasFree=commands.isFreeCamera()
@@ -2152,12 +2972,18 @@ function M.selectKeepView(kind,id)
   return true
 end
 function M.geLuaSelectKeepView(id) return M.selectKeepView('gelua',id) end
-function M.geLuaDelete(id)
+function M.geLuaDelete(id,preferGeLua)
+  if settings.getValue('multiseat') and controlCarrier.ownerOfActor(tonumber(id)) then
+    return false,'Assigned split-screen vehicles must be changed using Replace Current'
+  end
+  if M._splitGround.ownsActor(tonumber(id)) then return false,'Vehicle is controlled by another local player' end
   local e=geLua.get(id)
   if not e then return false,'unknown GELua ID '..tostring(id) end
   local kind=e.kind
   local wasSelected=geLua.selectedId()==e.id
-  local fallback=wasSelected and vehicleCycler.fallback('gelua',id) or nil
+  local _,boundKind,boundId=controlCarrier.binding()
+  local wasControlled=boundKind=='gelua' and boundId==e.id
+  local fallback=wasControlled and ((preferGeLua and vehicleCycler.fallback('gelua',id,'gelua')) or vehicleCycler.fallback('gelua',id)) or nil
   -- Handoff while the old rig and carrier still exist, then tear it down.
   if fallback then
     local entered,why=vehicleCycler.activate(fallback)
@@ -2174,21 +3000,20 @@ function M.geLuaDelete(id)
     nativeAudio.detach(id)
     if kind=='helicopter' then customSfx.releaseHelicopter(id)
     elseif kind=='plane' or kind=='hovercraft' or kind=='boat' then customSfx.releaseAirplane(id) end
-    if wasSelected and not fallback and geLua.count()>0 then controlCarrier.park() end
-    bindSelectedGeLua(not wasSelected or fallback~=nil)
+    if wasControlled and not fallback and geLua.count()>0 then controlCarrier.park() end
+    bindSelectedGeLua(not (wasControlled or wasSelected) or fallback~=nil)
   end
   return ok,reason
 end
 
-function M.geLuaReset(id,destination)
+function M.geLuaReset(id)
   local e=geLua.get(id)
   if not e then return false,'unknown GELua ID '..tostring(id) end
   if e.kind=='plane' or e.kind=='hovercraft' or e.kind=='boat' then customSfx.releaseAirplane(e.id) end
-  local ok,why
-  if destination=='recovery' then ok,why=geLua.resetToRecovery(e.id)
-  else ok,why=geLua.reset(e.id) end
-  if ok and geLua.selectedId()==e.id then
-    geLua.select(e.id)
+  local ok,why=geLua.reset(e.id)
+  local _,boundKind,boundId=controlCarrier.binding()
+  if ok and boundKind=='gelua' and boundId==e.id and controlCarrier.isSelected() then
+    M._selectGeLuaActor(e.id)
     bindSelectedGeLua()
     -- The camera target keeps its existing orbit across GELua resets. Rebase
     -- EllexCam behind the newly restored checkpoint heading, just as F7 does.
@@ -2224,27 +3049,19 @@ function M.geLuaRepair(id)
   local ok,why=e.instance.repair()
   if ok then
     geLua.restoreHealth(e)
+    M._notifyCarConfigChanged(e.id)
   end
   return ok,why
 end
 M.geLuaRepairAtCurrentPosition=M.geLuaRecoverInPlace
--- Insert is the sole writer of the per-vehicle recovery checkpoint.
-function M.groundInsertRecovery()
-  if missionVehicle.active() or not controlCarrier.isSelected() or controlCarrier.targetType()~='gelua' then return false end
-  local e=geLua.selected()
-  if not e then return false end
-  clearRecoveryOffer()
-  local ok,why=M.geLuaRecoverInPlace(e.id)
-  if not ok then return false,why end
-  ok,why=geLua.saveRecovery(e.id)
-  if ok then ui_message('Recovery point saved.',2,'envTrafficRecoveryRepeat') end
-  return ok,why
-end
 function M.geLuaSaveHome(id)
   local e=geLua.get(id)
   if not e then return false,'Save Home requires a spawned GELua vehicle' end
   local ok,why=geLua.saveHome(e.id)
-  if ok then controlCarrier.syncHome(e) end
+  if ok then
+    local _,c=controlCarrier.ownerOfActor(e.id)
+    if c then c.syncHome(e) end
+  end
   return ok,why
 end
 function M.geLuaDropAtCamera(id,position,forward)
@@ -2262,13 +3079,15 @@ function M.groundRepair()
   if not e then return false,why end
   return M.geLuaRepair(e.id)
 end
-function M.groundSaveHome()
-  local e=geLua.selected()
+function M.groundSaveHome(player)
+  local c=player~=nil and controlCarrier.forPlayer(player)
+  local e=player==nil and geLua.selected() or c and c.controlledEntry(geLua)
   if not e then return false,'Select a GELua vehicle to save Home' end
   return M.geLuaSaveHome(e.id)
 end
-function M.groundRespawn()
-  local e=geLua.selected()
+function M.groundRespawn(player)
+  local c=player~=nil and controlCarrier.forPlayer(player)
+  local e=player==nil and geLua.selected() or c and c.controlledEntry(geLua)
   if not e then return false,'Select a GELua vehicle to respawn' end
   return M.geLuaReset(e.id)
 end
@@ -2299,21 +3118,7 @@ function M.selectorGetGELuaPaint(id)
   local e=geLua.get(id)
   if not e then return nil end
   local model=e.instance.getManagerStatus().model
-  local def,name
-  if e.kind=='car' then
-    def=require('envTraffic/catalog/catalog').getDefinition(model)
-    name=def and def.name or model
-  else
-    local discovered=require('envTraffic/catalog/discovery').get()
-    local key=({helicopter='helicopters',plane='planes',boat='boats',hovercraft='hovercrafts'})[e.kind]
-    for _,item in ipairs(discovered[key]) do
-      if item.model==model then
-        def=item.descriptor
-        break
-      end
-    end
-    name=def and def.displayName or model
-  end
+  local def,name=require('envTraffic/catalog/catalog').getVehicleMetadata(e.kind,model)
   local spec=e.instance.getPaintSelection()
   return {id=e.id,kind=e.kind,model=model,name=name,colors=spec.colors,
     paintSlots=(def and def.paintSlots) or {1,2},finish=spec.finish,
@@ -2322,6 +3127,55 @@ end
 local customizeHistory=require('envTraffic/manual/customizeHistory')
 local carConfigState=require('envTraffic/manual/carConfigState')
 local carConfigs=require('envTraffic/config/carConfigs')
+M._customizePlayer=nil
+function M.selectorSplitActive()
+  return settings.getValue('multiseat') and core_multiseat.isMultiseatActive()
+end
+function M.selectorGetCustomizePlayer() return M._customizePlayer end
+function M.selectorSplitPlayers()
+  if not M.selectorSplitActive() then return nil end
+  return core_multiseat.getJoinedPlayers()
+end
+function M._selectorPlayerEntry(player)
+  local c=controlCarrier.forPlayer(player)
+  if not c then return end
+  local _,kind,id=c.binding()
+  return kind=='gelua' and geLua.get(id) or nil
+end
+function M._customizeEntry()
+  if not M.selectorSplitActive() then return geLua.selected() end
+  return M._selectorPlayerEntry(M._customizePlayer or controlCarrier.playerIndex())
+end
+function M.selectorSetCustomizePlayer(player)
+  if M._customizePlayer==player then return end
+  local previous=M._customizeEntry()
+  if previous and previous.kind=='car' then
+    previous.instance.endCosmeticAdjustmentGesture()
+    customizeHistory.finish(previous.id)
+  end
+  M._customizePlayer=player
+  if M._carConfigSession.active then guihooks.trigger('EnvTrafficCarConfigChanged') end
+end
+function M.selectorPlayerLabel(player)
+  local v=be:getPlayerVehicle(player)
+  local name='No vehicle'
+  if v then
+    local c=controlCarrier.byNativeId(v:getID())
+    local e
+    if c then
+      local _,kind,id=c.binding()
+      if kind=='gelua' then e=geLua.get(id) end
+    end
+    if e then
+      local _,displayName=require('envTraffic/catalog/catalog').getVehicleMetadata(e.kind,e.instance.getManagerStatus().model)
+      name=displayName
+    else
+      name=nativeVehicles.displayName(v:getJBeamFilename())
+    end
+  end
+  return 'Player '..(player+1)..' - '..name
+end
+
 local function copyCustom(value)
   if type(value)~='table' then return value end
   local out={}
@@ -2337,7 +3191,9 @@ local function recordCustom(e,kind,target,before,after,gesture,detail)
     entry.partName=detail.partName
     entry.variantChange=detail.variantChange
   end
-  customizeHistory.record(e.id,entry,gesture)
+  if customizeHistory.record(e.id,entry,gesture) then
+    M._notifyCarConfigChanged(e.id)
+  end
 end
 local function paintState(instance)
   local p=instance.getPaintSelection()
@@ -2345,6 +3201,7 @@ local function paintState(instance)
 end
 local function upgradeState(instance,category)
   return {part=instance.getInstalledUpgrades()[category],
+    installMode=instance.getUpgradeInstallMode(category),
     adjustments=instance.captureAllCosmeticAdjustments()}
 end
 function M.selectorListGELuaConfigs(model)
@@ -2365,7 +3222,7 @@ function M.selectorDeleteGELuaConfig(model,name)
   return true
 end
 function M.selectorSaveCurrentGELuaConfig(name)
-  local e=geLua.selected()
+  local e=M._customizeEntry()
   if not e or e.kind~='car' then return false,'Select a GELua car' end
   local model=e.instance.getManagerStatus().model
   local current,reason=carConfigs.get(model,name)
@@ -2378,10 +3235,19 @@ function M.selectorSaveCurrentGELuaConfig(name)
   recordCustom(e,'configSave',name,current,payload)
   return true
 end
-local function applyCurrentCarConfig(e,data)
-  local before=carConfigState.capture(e.instance,'Undo state')
+local function applyCurrentCarConfig(e,data,repairBeforeLoad)
   local valid,reason=carConfigState.validate(data,e.instance.getManagerStatus().model)
   if not valid then return false,reason end
+  -- Explicit saved-config loads repair in place before touching detached parts.
+  -- History replay does not implicitly repair the vehicle.
+  if repairBeforeLoad then
+    local repaired,why=e.instance.repair()
+    if not repaired then return false,'Repair before loading configuration: '..tostring(why) end
+    geLua.restoreHealth(e)
+    destructionVfx.extinguishVehicle('gelua',e.id)
+    destructionVfx.extinguishCarSmoke(e.id)
+  end
+  local before=carConfigState.capture(e.instance,'Undo state')
   local ok,err=carConfigState.apply(e.instance,data)
   if not ok then
     local reverted,why=carConfigState.apply(e.instance,before)
@@ -2391,19 +3257,19 @@ local function applyCurrentCarConfig(e,data)
   return true,before
 end
 function M.selectorLoadCurrentGELuaConfig(name)
-  local e=geLua.selected()
+  local e=M._customizeEntry()
   if not e or e.kind~='car' then return false,'Select a GELua car' end
   local data,reason=carConfigs.get(e.instance.getManagerStatus().model,name)
   if not data then return false,reason end
   e.instance.endCosmeticAdjustmentGesture()
   customizeHistory.finish(e.id)
-  local ok,before=applyCurrentCarConfig(e,data)
+  local ok,before=applyCurrentCarConfig(e,data,true)
   if not ok then return false,before end
   recordCustom(e,'configLoad',name,before,carConfigState.capture(e.instance,name))
   return true
 end
 function M.selectorCurrentGELuaPaint()
-  local e=geLua.selected()
+  local e=M._customizeEntry()
   return e and M.selectorGetGELuaPaint(e.id) or nil
 end
 function M.selectorApplyGELuaPaint(id,paint)
@@ -2413,7 +3279,7 @@ function M.selectorApplyGELuaPaint(id,paint)
 end
 
 function M.selectorApplyCurrentGELuaPaintjob(id)
-  local e=geLua.selected()
+  local e=M._customizeEntry()
   if not e or e.kind~='car' then return false,'Select a GELua car' end
   local before=paintState(e.instance)
   local ok,reason=e.instance.applyPaintJobSelection(id)
@@ -2426,11 +3292,11 @@ function M.selectorGELuaLicensePlateDesigns()
   return licensePlates.listDesigns()
 end
 function M.selectorCurrentGELuaLicensePlate()
-  local e=geLua.selected()
+  local e=M._customizeEntry()
   return e and e.kind=='car' and e.instance.getLicensePlate() or nil
 end
 function M.selectorSetCurrentGELuaLicensePlate(text,design)
-  local e=geLua.selected()
+  local e=M._customizeEntry()
   if not e or e.kind~='car' then return false,'Select a GELua car' end
   local old=e.instance.getLicensePlate()
   if not old then return false,'License plate is not ready' end
@@ -2443,11 +3309,11 @@ function M.selectorSetCurrentGELuaLicensePlate(text,design)
   return ok,reason
 end
 function M.selectorCurrentGELuaExtras()
-  local e=geLua.selected()
+  local e=M._customizeEntry()
   return e and e.kind=='car' and e.instance.getExtraChoices() or nil
 end
 function M.selectorApplyCurrentGELuaExtras(key)
-  local e=geLua.selected()
+  local e=M._customizeEntry()
   if not e or e.kind~='car' then return false,'Select a GELua car' end
   local before=e.instance.getExtraChoices().selected
   local ok,reason=e.instance.setExtraChoice(key)
@@ -2455,7 +3321,7 @@ function M.selectorApplyCurrentGELuaExtras(key)
   return ok,reason
 end
 function M.selectorCurrentGELuaUpgrades()
-  local e=geLua.selected()
+  local e=M._customizeEntry()
   if not e or e.kind~='car' then return nil end
   local groups,count,assets,errors=e.instance.getUpgradeChoices()
   return {id=e.id,model=e.instance.getManagerStatus().model,groups=groups,
@@ -2463,7 +3329,7 @@ function M.selectorCurrentGELuaUpgrades()
     allowAll=e.instance.getAllowAllUpgrades()}
 end
 function M.selectorSetCurrentGELuaAllowAllUpgrades(value)
-  local e=geLua.selected()
+  local e=M._customizeEntry()
   if not e or e.kind~='car' then return false,'Select a GELua car' end
   local before=e.instance.getAllowAllUpgrades()
   local ok,reason=e.instance.setAllowAllUpgrades(value)
@@ -2471,7 +3337,7 @@ function M.selectorSetCurrentGELuaAllowAllUpgrades(value)
   return ok,reason
 end
 function M.selectorApplyCurrentGELuaUpgrade(category,part)
-  local e=geLua.selected()
+  local e=M._customizeEntry()
   if not e or e.kind~='car' then return false,'Select a GELua car' end
   local before=upgradeState(e.instance,category)
   local ok,reason=e.instance.setUpgrade(category,part)
@@ -2479,11 +3345,11 @@ function M.selectorApplyCurrentGELuaUpgrade(category,part)
   return ok,reason
 end
 function M.selectorCurrentGELuaOtherCosmetics()
-  local e=geLua.selected()
+  local e=M._customizeEntry()
   return e and e.kind=='car' and e.instance.getOtherCosmetics() or nil
 end
 function M.selectorAddCurrentGELuaOtherCosmetic(model,part,duplicateId)
-  local e=geLua.selected()
+  local e=M._customizeEntry()
   if not e or e.kind~='car' then return false,'Select a GELua car' end
   local state=duplicateId and e.instance.captureOtherCosmetic(duplicateId)
   if duplicateId and not state then return false,'Original custom part is unavailable' end
@@ -2496,7 +3362,7 @@ function M.selectorAddCurrentGELuaOtherCosmetic(model,part,duplicateId)
   return ok,id
 end
 function M.selectorAddCurrentGELuaOtherUpgrade(category,part,duplicateId)
-  local e=geLua.selected()
+  local e=M._customizeEntry()
   if not e or e.kind~='car' then return false,'Select a GELua car' end
   local state=duplicateId and e.instance.captureOtherCosmetic(duplicateId)
   if duplicateId and (not state or state.source~='upgrade' or
@@ -2512,7 +3378,7 @@ function M.selectorAddCurrentGELuaOtherUpgrade(category,part,duplicateId)
   return ok,id
 end
 function M.selectorCycleCurrentGELuaOtherCosmetic(id,direction)
-  local e=geLua.selected()
+  local e=M._customizeEntry()
   if not e or e.kind~='car' then return false,'Select a GELua car' end
   local before=e.instance.captureOtherCosmetic(id)
   if not before then return false,'Custom part is unavailable' end
@@ -2525,7 +3391,7 @@ function M.selectorCycleCurrentGELuaOtherCosmetic(id,direction)
   return ok,reason
 end
 function M.selectorDeleteCurrentGELuaOtherCosmetic(id)
-  local e=geLua.selected()
+  local e=M._customizeEntry()
   if not e or e.kind~='car' then return false,'Select a GELua car' end
   local before=e.instance.captureOtherCosmetic(id)
   if not before then return false,'Custom part is unavailable' end
@@ -2545,23 +3411,24 @@ function M.selectorDeleteCurrentGELuaOtherCosmetic(id)
   return ok,reason
 end
 function M.selectorCurrentGELuaCosmeticAdjustments()
-  local e=geLua.selected()
+  local e=M._customizeEntry()
   if not e or e.kind~='car' then return nil end
   local custom,body=e.instance.getCosmeticAdjustmentChoices()
   return {id=e.id,parts=custom,bodyParts=body}
 end
 function M.selectorCurrentGELuaCosmeticGizmo(id,vehicleId)
-  local e=geLua.selected()
+  if M.selectorSplitActive() or multiplayer_permissions then return nil end
+  local e=M._customizeEntry()
   if not e or e.kind~='car' or e.id~=vehicleId then return nil end
   return e.instance.getCosmeticGizmoPose(id)
 end
 function M.selectorCurrentGELuaCosmeticAdjustment(id)
-  local e=geLua.selected()
+  local e=M._customizeEntry()
   if not e or e.kind~='car' then return nil end
   return e.instance.getCosmeticAdjustmentState(id)
 end
 function M.selectorSetCurrentGELuaCosmeticAdjustment(id,field,value,gesture,partName)
-  local e=geLua.selected()
+  local e=M._customizeEntry()
   if not e or e.kind~='car' then return false,'Select a GELua car' end
   local before=e.instance.captureCosmeticAdjustment(id)
   local ok,reason=e.instance.setCosmeticAdjustment(id,field,value,gesture)
@@ -2573,37 +3440,45 @@ function M.selectorSetCurrentGELuaCosmeticAdjustment(id,field,value,gesture,part
   return ok,reason
 end
 function M.selectorUndoCurrentGELuaCosmeticAdjustment()
-  local e=geLua.selected()
+  local e=M._customizeEntry()
   if not e or e.kind~='car' then return false,'Select a GELua car' end
   return e.instance.undoCosmeticAdjustment()
 end
 function M.selectorRedoCurrentGELuaCosmeticAdjustment()
-  local e=geLua.selected()
+  local e=M._customizeEntry()
   if not e or e.kind~='car' then return false,'Select a GELua car' end
   return e.instance.redoCosmeticAdjustment()
 end
-function M.selectorEndCurrentGELuaCosmeticAdjustmentGesture()
-  local e=geLua.selected()
+function M.selectorEndCurrentGELuaCosmeticAdjustmentGesture(actor)
+  local e=actor and geLua.get(actor) or not actor and M._customizeEntry()
   if e and e.kind=='car' then
     e.instance.endCosmeticAdjustmentGesture()
     customizeHistory.finish(e.id)
   end
 end
 function M.selectorCurrentGELuaHandling()
-  local e=geLua.selected()
+  local e=M._customizeEntry()
   if not e or e.kind~='car' then return nil end
   return e.instance.getHandlingEditSnapshot()
 end
 function M.selectorSetCurrentGELuaHandling(id,value,gesture)
-  local e=geLua.selected()
+  local e=M._customizeEntry()
   if not e or e.kind~='car' then return false,'Select a GELua car' end
   local before=e.instance.getHandlingEditSnapshot()
   local ok,reason=e.instance.setHandlingEdit(id,value)
   if ok then recordCustom(e,'handling',id,before,e.instance.getHandlingEditSnapshot(),gesture) end
   return ok,reason
 end
+function M.selectorResetCurrentGELuaHandlingField(id)
+  local e=M._customizeEntry()
+  if not e or e.kind~='car' then return false,'Select a GELua car' end
+  local before=e.instance.getHandlingEditSnapshot()
+  local ok,reason=e.instance.resetHandlingEditField(id)
+  if ok then recordCustom(e,'handling',id,before,e.instance.getHandlingEditSnapshot()) end
+  return ok,reason
+end
 function M.selectorResetCurrentGELuaHandling()
-  local e=geLua.selected()
+  local e=M._customizeEntry()
   if not e or e.kind~='car' then return false,'Select a GELua car' end
   local before=e.instance.getHandlingEditSnapshot()
   local ok,reason=e.instance.resetHandlingEdits()
@@ -2611,13 +3486,13 @@ function M.selectorResetCurrentGELuaHandling()
   return ok,reason
 end
 function M.selectorCurrentGELuaWheels()
-  local e=geLua.selected()
+  local e=M._customizeEntry()
   if not e or e.kind~='car' then return nil end
   local slots,options,installed,categories=e.instance.getWheelChoices()
   return {slots=slots,options=options,installed=installed,categories=categories}
 end
 function M.selectorApplyCurrentGELuaWheel(id,part)
-  local e=geLua.selected()
+  local e=M._customizeEntry()
   if not e or e.kind~='car' then return false,'Select a GELua car' end
   local _,_,before=e.instance.getWheelChoices()
   local old=before[id]
@@ -2632,7 +3507,7 @@ function M.selectorRefreshGELuaUpgrades()
   return require('envTraffic/catalog/upgrades').refresh()
 end
 function M.selectorApplyCurrentGELuaPaint(paint)
-  local e=geLua.selected()
+  local e=M._customizeEntry()
   if not e then return false,'No SAndreasNG vehicle focused' end
   local before=paintState(e.instance)
   local ok,reason=M.selectorApplyGELuaPaint(e.id,paint)
@@ -2640,11 +3515,11 @@ function M.selectorApplyCurrentGELuaPaint(paint)
   return ok,reason
 end
 function M.selectorCurrentGELuaCustomizeHistory()
-  local e=geLua.selected()
-  return e and e.kind=='car' and customizeHistory.status(e.id) or nil
+  local e=M._customizeEntry()
+  return e and customizeHistory.status(e.id) or nil
 end
 function M.selectorEndCurrentGELuaCustomizeHistoryGesture()
-  local e=geLua.selected()
+  local e=M._customizeEntry()
   if e then customizeHistory.finish(e.id) end
 end
 local function replayCustomization(e,entry,values)
@@ -2660,7 +3535,7 @@ local function replayCustomization(e,entry,values)
     if not ok then return ok,reason end
     return instance.applyPaintSelection(values.colors,values.finish)
   elseif entry.kind=='upgrade' then
-    local ok,reason=instance.setUpgrade(entry.target,values.part)
+    local ok,reason=instance.setUpgrade(entry.target,values.part,values.installMode)
     if not ok then return ok,reason end
     return instance.restoreAllCosmeticAdjustments(values.adjustments)
   elseif entry.kind=='wheel' then
@@ -2682,20 +3557,24 @@ local function replayCustomization(e,entry,values)
   return false,'Unknown customization operation'
 end
 function M.selectorUndoCurrentGELuaCustomization()
-  local e=geLua.selected()
-  if not e or e.kind~='car' then return false,'Select a GELua car' end
-  e.instance.endCosmeticAdjustmentGesture()
-  return customizeHistory.step(e.id,true,function(entry,values)
+  local e=M._customizeEntry()
+  if not e then return false,'Select a SAndreasNG vehicle' end
+  if e.instance.endCosmeticAdjustmentGesture then e.instance.endCosmeticAdjustmentGesture() end
+  local ok,reason=customizeHistory.step(e.id,true,function(entry,values)
     return replayCustomization(e,entry,values)
   end)
+  if ok then M._notifyCarConfigChanged(e.id) end
+  return ok,reason
 end
 function M.selectorRedoCurrentGELuaCustomization()
-  local e=geLua.selected()
-  if not e or e.kind~='car' then return false,'Select a GELua car' end
-  e.instance.endCosmeticAdjustmentGesture()
-  return customizeHistory.step(e.id,false,function(entry,values)
+  local e=M._customizeEntry()
+  if not e then return false,'Select a SAndreasNG vehicle' end
+  if e.instance.endCosmeticAdjustmentGesture then e.instance.endCosmeticAdjustmentGesture() end
+  local ok,reason=customizeHistory.step(e.id,false,function(entry,values)
     return replayCustomization(e,entry,values)
   end)
+  if ok then M._notifyCarConfigChanged(e.id) end
+  return ok,reason
 end
 function M.selectorRepairGELua(id)
   local e=geLua.get(id)
@@ -2724,6 +3603,7 @@ function M.selectorRepairGELua(id)
 end
 
 function M.selectorReplaceCurrent(kind,model,carSelection)
+  if settings.getValue('multiseat') then return false,'Use the native vehicle selector during split-screen' end
   -- A saved configuration of the car we are currently driving is an edit,
   -- not a new GELua instance. Default and different models retain replacement.
   if kind=='Cars' and carSelection and carSelection.configData then
@@ -2736,7 +3616,7 @@ function M.selectorReplaceCurrent(kind,model,carSelection)
       local saved=carSelection.configData
       local ok,reason=carConfigState.validate(saved,model)
       if not ok then return false,reason end
-      local loaded,before=applyCurrentCarConfig(current,saved)
+      local loaded,before=applyCurrentCarConfig(current,saved,true)
       if not loaded then return false,before end
       recordCustom(current,'configLoad',saved.name,before,
         carConfigState.capture(current.instance,saved.name))
@@ -2806,7 +3686,7 @@ function M.selectorReplaceCurrent(kind,model,carSelection)
     -- The replacement is already selected; do not activate the native
     -- deletion command's unrelated fallback vehicle.
     vehicleCycler.beginNativeDelete(previousId)
-    removed,why=nativeVehicles.remove(previousId,true)
+    removed,why=nativeVehicles.remove(previousId)
     vehicleCycler.finishNativeDelete(previousId)
   else removed,why=saFleet.deleteSelectorReplacedTraffic(previousId) end
   if not removed then
@@ -2815,7 +3695,7 @@ function M.selectorReplaceCurrent(kind,model,carSelection)
   return true,id,reason
 end
 
-local function registerSpawnedGeLua(id)
+function M._registerSpawnedGeLua(id)
   local e=geLua.get(id)
   local rig=e.instance
   if e.kind=='helicopter' or e.kind=='plane' then
@@ -2833,9 +3713,181 @@ local function registerSpawnedGeLua(id)
   if e.kind=='car' and not e.audioCarrierDisabled then nativeAudio.attach(id,rig) end
 end
 
+-- The dedicated manager and native clone event share one capture/spawn implementation.
+function M._captureLogicalClone(entry)
+  local ready,why=requireSpawnReady()
+  if not ready then return nil,why end
+  local rig=entry.instance
+  local model=rig.getModel()
+  local def=require('envTraffic/catalog/catalog').getVehicleMetadata(entry.kind,model)
+  if not def then return nil,'Clone descriptor is unavailable' end
+  local config,selection,extent
+  if entry.kind=='car' then
+    config=carConfigState.capture(rig,'Pause clone')
+    config.licensePlate=nil
+    selection={path=config.vehicle.path,variant=config.vehicle.variant,extras=config.extras,
+      customColors=config.paint.colors,customFinish=config.paint.finish}
+    extent=math.max(def.lineupHalfDepth,def.halfWidth)
+  else
+    local paint=rig.getPaintSelection()
+    selection={model=model,customColors=paint.colors,customFinish=paint.finish}
+    local bounds=def.geometry and (def.geometry.bounds or def.geometry.chassisBounds)
+    local lo,hi=bounds and bounds.minimum,bounds and bounds.maximum
+    if not lo or not hi or not tonumber(lo[1]) or not tonumber(lo[2]) or
+      not tonumber(hi[1]) or not tonumber(hi[2]) then return nil,'Clone geometry bounds are unavailable' end
+    extent=math.max(math.abs(lo[1]),math.abs(lo[2]),math.abs(hi[1]),math.abs(hi[2]))
+  end
+  local pose=rig.getResetPose()
+  if not pose then return nil,'Clone source has no active pose' end
+  local f=pose.forward
+  local length=math.sqrt(f.x*f.x+f.y*f.y)
+  if length<1e-6 then return nil,'Clone requires a horizontal source heading' end
+  local forward={x=f.x/length,y=f.y/length,z=0}
+  local distance=2*extent+3
+  local placement={pos={x=pose.pos.x+forward.x*distance,y=pose.pos.y+forward.y*distance,z=pose.pos.z},forward=forward}
+  return {kind=entry.kind,selection=selection,placement=placement,config=config,audioEnabled=not entry.audioCarrierDisabled}
+end
+function M._createLogicalClone(plan)
+  local ready,why=requireSpawnReady()
+  if not ready then return false,why end
+  local ok,newId=geLua.spawn(plan.kind,plan.selection,plan.placement,plan.audioEnabled)
+  if not ok then return false,newId end
+  if plan.config then
+    local fresh=geLua.get(newId).instance
+    local applied,err=carConfigState.applyToFresh(fresh,plan.config)
+    if applied then applied,err=geLua.placeAt(newId,fresh.getResetPose()) end
+    if not applied then geLua.remove(newId);return false,err end
+  end
+  M._registerSpawnedGeLua(newId)
+  return true,newId
+end
+
+-- Pause UI action boundary: re-resolve the logical target at execution time.
+-- No synthetic UI identity reaches the native vehicle provider.
+function M.pauseManageAction(action,key)
+  local function run()
+    if not M._pauseManageEnabled() or not M._pauseManageReady() then
+      return false,'Vehicle management is unavailable in this context'
+    end
+    local kind,id
+    if type(key)=='string' then
+      kind,id=key:match('^(%a+):(%d+)$')
+      id=tonumber(id)
+    end
+    if not id or (kind~='gelua' and kind~='native') then return false,'Invalid vehicle identity' end
+    local entry,vehicle,pursuit
+    if kind=='gelua' then
+      entry=geLua.get(id)
+      pursuit=entry and M._isPursuitActor(id)
+      if not entry or (not entry.playerSelectable and not (pursuit and (action=='repair' or action=='delete'))) then
+        return false,'GELua vehicle is no longer selectable'
+      end
+    else
+      vehicle=nativeVehicles.find(id)
+      if not vehicle or trafficWorkers.isCarrierVehicle(id) or not M._pauseNativeEligible(vehicle,vehicle:getJBeamFilename()) then
+        return false,'Native vehicle is no longer manageable'
+      end
+    end
+    if action=='select' then
+      if kind=='gelua' then return M.geLuaSelect(id) end
+      return M.nativeVehicleControl(id)
+    elseif action=='configure' then
+      if not M._carConfigEnabled() then return false,'Vehicle configuration is unavailable' end
+      if key~=M._pauseCurrentKey(controlCarrier.controlledEntry(geLua)) then
+        local ok,why
+        if kind=='gelua' then ok,why=M.geLuaSelect(id) else ok,why=M.nativeVehicleControl(id) end
+        if not ok then return false,why end
+      end
+      if key~=M._pauseCurrentKey(controlCarrier.controlledEntry(geLua)) then
+        return false,'Configuration target selection not confirmed'
+      end
+      if kind=='gelua' then
+        if M._carConfigViewEntry()~=entry then return false,'Logical configuration target changed' end
+        guihooks.trigger('EnvTrafficOpenCarConfig',{actor=id,player=0})
+        return true
+      end
+      if be:getPlayerVehicleID(0)~=id then return false,'Native configuration target changed' end
+      local result=ui_router.navigate('pause.vehicle.configurationcombined:pause-tab-combined-parts')
+      if not result or result.success~=true then return false,'Native configuration navigation declined' end
+      return true
+    elseif action=='repair' then
+      if pursuit then return M.selectorRepairGELua(id) end
+      if kind=='gelua' then return M.geLuaRepair(id) end
+      return M.nativeVehicleRepair(id)
+    elseif action=='respawn' then
+      if kind=='gelua' then return M.geLuaReset(id) end
+      return M.nativeVehicleReset(id)
+    elseif action=='delete' then
+      if kind=='gelua' then return M.geLuaDelete(id,true) end
+      return M.nativeVehicleDelete(id)
+    end
+    local current=controlCarrier.controlledEntry(geLua)
+    if action=='others' then
+      if key~=M._pauseCurrentKey(current) then return false,'Current vehicle changed; reopen the action' end
+      -- Snapshot only user-selectable actors and ordinary playable native vehicles.
+      -- Their respective deletion owners handle cleanup; never enumerate raw hosts for deletion.
+      local actorIds={}
+      geLua.each(function(e) if e.playerSelectable or e==current then actorIds[#actorIds+1]=e.id end end)
+      local nativeIds=M._pauseNativeIds()
+      for _,actorId in ipairs(actorIds) do
+        if kind~='gelua' or actorId~=id then
+          local ok,why=M.geLuaDelete(actorId)
+          if not ok then return false,why end
+        end
+      end
+      for _,nativeId in ipairs(nativeIds) do
+        if kind~='native' or nativeId~=id then
+          if trafficWorkers.isCarrierVehicle(nativeId) then return false,'Native roster changed during deletion' end
+          local ok,why=M.nativeVehicleDelete(nativeId)
+          if not ok then return false,why end
+        end
+      end
+      return true
+    elseif action=='clone' then
+      if kind=='native' then
+        if key~=M._pauseCurrentKey(current) then
+          local selected,why=M.nativeVehicleControl(id)
+          if not selected then return false,why end
+          if be:getPlayerVehicleID(0)~=id then return false,'Native clone target selection not confirmed' end
+        end
+        if type(core_vehicles.cloneCurrent)~='function' then return false,'Native clone API unavailable' end
+        local clone=core_vehicles.cloneCurrent()
+        if not clone then return false,'Native clone did not complete' end
+        return true
+      end
+      local plan,why=M._captureLogicalClone(entry)
+      if not plan then return false,why end
+      local ok,newId=M._createLogicalClone(plan)
+      if not ok then return false,newId end
+      local entered,err=M.geLuaSelect(newId)
+      if not entered then return false,'Clone spawned, but selection failed: '..tostring(err) end
+      return true
+    end
+    return false,'Unknown pause management action'
+  end
+  local function execute()
+    if extensions.envTraffic~=M then return {ok=false,reason='EnvTraffic no longer owns this action'} end
+    -- External UI callback must return an acknowledgement even if a changed engine API throws.
+    local called,ok,why=xpcall(run,debug.traceback)
+    if not called then why=ok;ok=false end
+    log(ok and 'I' or 'W','EnvTraffic.VehicleManager','ACTION '..tostring(action)..' '..tostring(key)..' result='..tostring(ok)..' reason='..tostring(why))
+    if ok then
+      extensions.hook('trackNewVeh')
+    elseif why then ui_message(called and why or 'Vehicle management failed; see log.',5,'envTrafficPauseManage') end
+    guihooks.trigger('EnvTrafficManageRosterChanged')
+    return {ok=ok==true,reason=not ok and why or nil}
+  end
+  if action=='clone' and gameplay_lowPerformance and type(gameplay_lowPerformance.confirmSpawn)=='function' then
+    -- The stock warning may invoke the closure later; run() rechecks the current key.
+    return gameplay_lowPerformance.confirmSpawn(execute) or {ok=false,reason='Spawn confirmation pending'}
+  end
+  return execute()
+end
+
 -- Dedicated public pursuit helicopter; the managed AI registry owns its assignment.
 ;(function()
   local pursuitId,autoView,activationRange=nil,false,100
+  function M._isPursuitActor(id) return pursuitId~=nil and id==pursuitId end
   local view,previousView,previousCam
   local elapsed,cameraUnavailable=0,false
   local sightSamples,sightKind,sightId=0,nil,nil
@@ -2878,12 +3930,15 @@ end
     if mode and e and not crashed(e)
         and not missionVehicle.active() and not M.pmCollision.active then
       autoView=false
+      guihooks.trigger('EnvTrafficTrafficChanged')
     end
     releaseView(false)
     return false
   end
-  function M.cycleVehicle(direction)
+  function M.cycleVehicle(direction,player)
     if missionVehicle.active() then return false,'Vehicle switching is managed by the mission' end
+    if settings.getValue('multiseat') then return vehicleCycler.cycle(direction,true,player or 0) end
+    if player and player~=0 then return false,'Only the primary player is active' end
     local tracking=reconcileView()
     local ok,reason=vehicleCycler.cycle(direction,tracking)
     if ok and tracking then
@@ -2975,6 +4030,8 @@ end
     if previousView and ((previousView.kind==kind and previousView.id==id) or (kind=='native' and previousView.drivenNativeId==id)) then previousView=nil end
     if kind=='gelua' and id==pursuitId then
       releaseView(true);pursuitId=nil;cameraUnavailable=false;elapsed=0;clearRespawn()
+      guihooks.trigger('EnvTrafficManageRosterChanged','pursuit_removed')
+      guihooks.trigger('EnvTrafficTrafficChanged')
     elseif view and kind==view.playerKind and id==view.playerId then
       releaseView(false)
     end
@@ -2982,39 +4039,47 @@ end
   function M._resetPursuit()
     releaseView(false);pursuitId=nil;autoView=false;activationRange=100;cameraUnavailable=false;elapsed=0
     autoRespawn=true;respawnDelay=15;clearRespawn()
+    guihooks.trigger('EnvTrafficTrafficChanged')
   end
-  function M.getPursuitState()
+  function M.getPursuitState(liveOnly)
     local e=pursuitId and geLua.get(pursuitId)
     local mode=pursuitId and managedAI.assignment('gelua',pursuitId)
-    local cameraActive=reconcileView()
     local disabled=e and crashed(e)
-    return {id=pursuitId,model=e and e.instance.getModel(),mode=mode,autoCamera=autoView,range=activationRange,
-      cameraActive=cameraActive,disabled=disabled,autoRespawn=autoRespawn,respawnDelay=respawnDelay,
-      respawnRemaining=disabled and mode and respawnAge and math.max(0,math.ceil(respawnDelay-respawnAge)),
-      cameraAvailable=M.hasEllexiumSupport()}
+    local state={id=pursuitId,model=e and e.instance.getModel(),mode=mode,autoCamera=autoView,
+      cameraActive=viewActive(),disabled=disabled,
+      respawnRemaining=disabled and mode and respawnAge and math.max(0,math.ceil(respawnDelay-respawnAge))}
+    if not liveOnly then
+      state.range,state.autoRespawn,state.respawnDelay=activationRange,autoRespawn,respawnDelay
+      state.cameraAvailable=M.hasEllexiumSupport()
+    end
+    return state
   end
   function M.setPursuitCamera(enabled)
     if type(enabled)~='boolean' then return false,'Invalid camera option' end
     autoView=enabled;cameraUnavailable=false;elapsed=.1
     sightSamples,sightKind,sightId=0,nil,nil
     if not enabled then releaseView(true) end
+    guihooks.trigger('EnvTrafficTrafficChanged')
     return true
   end
   function M.setPursuitRange(value)
     if type(value)~='number' or value~=value then return false,'Invalid camera distance' end
     activationRange=math.max(50,math.min(150,math.floor(value+.5)))
+    guihooks.trigger('EnvTrafficTrafficChanged')
     return true
   end
   function M.setPursuitRespawn(enabled)
     if type(enabled)~='boolean' then return false,'Invalid respawn option' end
     autoRespawn=enabled
     if not enabled then clearRespawn() end
+    guihooks.trigger('EnvTrafficTrafficChanged')
     return true
   end
   function M.setPursuitRespawnDelay(value)
     if type(value)~='number' or value~=value then return false,'Invalid respawn delay' end
     respawnDelay=math.max(5,math.min(120,math.floor(value+.5)))
     retryIn=0
+    guihooks.trigger('EnvTrafficTrafficChanged')
     return true
   end
   local function deploy(model,mode,kind,id,wreck,cam,bounds)
@@ -3100,7 +4165,7 @@ end
     if not wreck and simTimeAuthority.getPause() then simTimeAuthority.pause(false) end
     local ok,actor=geLua.spawn('helicopter',model,placement,nil,false)
     if not ok then return false,actor end
-    registerSpawnedGeLua(actor)
+    M._registerSpawnedGeLua(actor)
     local assigned,reason=managedAI.command('gelua',actor,mode,'player',0)
     if not assigned then M.geLuaDelete(actor);return false,reason end
     -- The old actor stays until the replacement has a valid AI assignment.
@@ -3109,12 +4174,14 @@ end
       if not removed then M.geLuaDelete(actor);return false,why end
     end
     pursuitId=actor;cameraUnavailable=false;elapsed=.1;clearRespawn()
+    guihooks.trigger('EnvTrafficManageRosterChanged','pursuit_deployed')
+    guihooks.trigger('EnvTrafficTrafficChanged')
     return true
   end
   function M.deployPursuit(model,mode)
     if pursuitId then return false,'Delete the deployed helicopter first' end
     if not models[model] or (mode~='follow' and mode~='pursue') then return false,'Invalid helicopter or behavior' end
-    if missionVehicle.active() or M.pmCollision.active then return false,'Pursuit is unavailable during missions or PM isolation' end
+    if missionVehicle.active() or M.pmCollision.active then return false,'Pursuit is unavailable during missions or PM collision recovery' end
     local kind,id=managedAI.playerTarget()
     if not kind then return false,'Enter a playable vehicle or walking mode first' end
     if (kind=='gelua' or kind=='native') and managedAI.status(kind,id) then return false,'Select a player-controlled vehicle first' end
@@ -3146,7 +4213,9 @@ end
     if not pursuitId or (mode~='follow' and mode~='pursue') then return false,'No active pursuit helicopter or invalid mode' end
     local currentMode=managedAI.assignment('gelua',pursuitId)
     if not currentMode then return false,'AI assignment ended; delete and redeploy the helicopter' end
-    return managedAI.command('gelua',pursuitId,mode,'player',0)
+    local ok,why=managedAI.command('gelua',pursuitId,mode,'player',0)
+    if ok then guihooks.trigger('EnvTrafficTrafficChanged') end
+    return ok,why
   end
   function M.deletePursuit()
     if not pursuitId then return true end
@@ -3154,7 +4223,16 @@ end
   end
 end)()
 
+-- Player-facing spawns explicitly request control after the actor exists.
+function M._spawnAndSelectGeLua(kind,selection)
+  local ok,id=geLua.spawn(kind,selection)
+  if not ok then return false,id end
+  local entered,why=M._selectGeLuaActor(id)
+  return true,id,not entered and why or nil
+end
+
 function M.geLuaSpawnCar(path)
+  if settings.getValue('multiseat') then return false,'Use the native vehicle selector during split-screen' end
   local ready,why=requireSpawnReady()
   if not ready then return false,why end
   local saved=type(path)=='table' and path.configData
@@ -3167,34 +4245,35 @@ function M.geLuaSpawnCar(path)
   if not released then return false,reason end
   local previous=geLua.selectedId()
   detachTrafficCamera(false)
-  local ok,id,cameraReason=geLua.spawnCar(path)
+  local ok,id,cameraReason=M._spawnAndSelectGeLua('car',path)
   if ok and saved then
     local entry=geLua.get(id)
     local loaded,loadError=carConfigState.apply(entry.instance,saved)
     if not loaded then
       geLua.remove(id)
       if previous and geLua.get(previous) then
-        geLua.select(previous)
+        M._selectGeLuaActor(previous)
         bindSelectedGeLua()
       end
       return false,'Saved car config failed: '..tostring(loadError)
     end
   end
   if ok then
-    registerSpawnedGeLua(id)
+    M._registerSpawnedGeLua(id)
     bindSelectedGeLua()
   end
   return ok,ok and id or id,cameraReason
 end
 function M.geLuaSpawnHelicopter(model)
+  if settings.getValue('multiseat') then return false,'Use the native vehicle selector during split-screen' end
   local ready,why=requireSpawnReady()
   if not ready then return false,why end
   local released,reason=releaseVLuaManualControl()
   if not released then return false,reason end
   detachTrafficCamera(false)
-  local ok,id,cameraReason=geLua.spawnHelicopter(model)
+  local ok,id,cameraReason=M._spawnAndSelectGeLua('helicopter',model)
   if ok then
-    registerSpawnedGeLua(id)
+    M._registerSpawnedGeLua(id)
     bindSelectedGeLua()
   end
   return ok,ok and id or id,cameraReason
@@ -3204,6 +4283,7 @@ end
 -- Airplane catalog: the model and its original GTA base/$ handling travel
 -- together through vehicle.json, as they do in the helicopter catalog.
 function M.geLuaSpawnPlane(model)
+  if settings.getValue('multiseat') then return false,'Use the native vehicle selector during split-screen' end
   local ready,why=requireSpawnReady()
   if not ready then return false,why end
   local released,reason=releaseVLuaManualControl()
@@ -3211,9 +4291,9 @@ function M.geLuaSpawnPlane(model)
   detachTrafficCamera(false)
   model=model or planeSpawnModel or aircraftAssets.catalog('plane')[1]
   if not model then return false,'No airplane models found under /EnvTraffic_Airplanes/' end
-  local ok,id,cameraReason=geLua.spawnPlane(model)
+  local ok,id,cameraReason=M._spawnAndSelectGeLua('plane',model)
   if ok then
-    registerSpawnedGeLua(id)
+    M._registerSpawnedGeLua(id)
     bindSelectedGeLua()
   end
   return ok,ok and id or id,cameraReason
@@ -3246,12 +4326,12 @@ function M.saPlaneSetCameraEnabled(enabled)
   M._refreshControlLegend(true)
   return ok,why
 end
-function M.saPlaneSetKey(name,value)
-  local e=geLua.selected()
+function M.saPlaneSetKey(name,value,player)
+  local e=M._flightEntry(player)
   return e and (e.kind=='plane' or e.kind=='hovercraft' or e.kind=='boat') and e.instance.setKey(name,value) or false
 end
-function M.saPlaneToggleGear()
-  local e=geLua.selected()
+function M.saPlaneToggleGear(player)
+  local e=M._flightEntry(player)
   return e and e.kind=='plane' and e.instance.toggleGear() or false
 end
 function M.saPlaneSetInput(name,value)
@@ -3310,6 +4390,7 @@ end
 -- Hovercraft catalog. Its independent frozen VORTEX physics remains in P07;
 -- appearance, physical COL and handling are sourced from converted descriptors.
 function M.geLuaSpawnHovercraft(model)
+  if settings.getValue('multiseat') then return false,'Use the native vehicle selector during split-screen' end
   local ready,why=requireSpawnReady()
   if not ready then return false,why end
   local released,reason=releaseVLuaManualControl()
@@ -3317,15 +4398,16 @@ function M.geLuaSpawnHovercraft(model)
   detachTrafficCamera(false)
   model=model or hoverSpawnModel or aircraftAssets.catalog('hovercraft')[1]
   if not model then return false,'No hovercraft models found under /EnvTraffic_Hovercraft/' end
-  local ok,id,cameraReason=geLua.spawnHovercraft(model)
+  local ok,id,cameraReason=M._spawnAndSelectGeLua('hovercraft',model)
   if ok then
-    registerSpawnedGeLua(id)
+    M._registerSpawnedGeLua(id)
     bindSelectedGeLua()
   end
   return ok,ok and id or id,cameraReason
 end
 -- Dedicated GELua boats. All model and handling data are converter-authored.
 function M.geLuaSpawnBoat(model)
+  if settings.getValue('multiseat') then return false,'Use the native vehicle selector during split-screen' end
   local ready,why=requireSpawnReady()
   if not ready then return false,why end
   local released,reason=releaseVLuaManualControl()
@@ -3333,9 +4415,9 @@ function M.geLuaSpawnBoat(model)
   detachTrafficCamera(false)
   model=model or boatSpawnModel or boatAssets.catalog()[1]
   if not model then return false,'No boat models found under /EnvTraffic_Boats/' end
-  local ok,id,cameraReason=geLua.spawnBoat(model)
+  local ok,id,cameraReason=M._spawnAndSelectGeLua('boat',model)
   if ok then
-    registerSpawnedGeLua(id)
+    M._registerSpawnedGeLua(id)
     bindSelectedGeLua()
   end
   return ok,ok and id or id,cameraReason
@@ -3381,7 +4463,7 @@ function M.spawnLabVehiclePack(rows,spawnAudio)
       local placement={pos={x=x,y=y,z=z},forward=forward}
       local ok,id=geLua.spawn(row.kind,row.kind=='car' and row.path or row.model,placement,spawnAudio)
       if ok then
-        registerSpawnedGeLua(id)
+        M._registerSpawnedGeLua(id)
         spawned=spawned+1
         edge=distance+extent+3
       else failures[#failures+1]=row.model..': '..tostring(id) end
@@ -3534,59 +4616,61 @@ function M.saBrickSetInput(name,value)
   if saFleet.hasManualControl() then return saFleet.setManualInput(name,value) end
   return saBrick.setInput(name,value)
 end
--- Hold left Ctrl and move the orbit camera to aim the selected tank.
--- Releasing the action preserves the most recent turret yaw and elevation.
-function M.saTankCameraAimHold(value)
-  if missionVehicle.outro() and (value==true or (tonumber(value) or 0)>0) then return false end
-  local wasHeld=tankCameraAimHeld
-  tankCameraAimHeld=(value==true or (tonumber(value) or 0)>0)
-  if wasHeld and not tankCameraAimHeld then
-    -- Stop angular momentum when Ctrl is released, retaining achieved pose.
-    saFleet.stopManualTankAim()
-    local selected=geLua.selected()
-    if selected and selected.kind=='car' and selected.instance and selected.instance.stopTurretAim then
-      selected.instance.stopTurretAim()
-    end
-    saBrick.stopTurretAim()
+-- Resolve control ownership independently of the primary camera or registry selection.
+local function controlledWeaponVehicle(player)
+  local c=controlCarrier.forPlayer(player)
+  return c and c.controlledEntry(geLua)
+end
+local function weaponOwner(player)
+  if M._actionMasks.pauseMenuOpen or missionVehicle.outro() or core_multiseat.isApplyingConfiguration() or core_multiseat.isConfigurationEditActive() then return end
+  local e=controlledWeaponVehicle(player)
+  if e then
+    if e.disabled or e.instance.managedControl or e.instance.isWaterDisabled() then return end
+    return e.instance,e
   end
+  if player==controlCarrier.playerIndex() and controlCarrier.isSelected() and
+      controlCarrier.targetType()=='traffic' and saFleet.hasManualControl() and not saFleet.isManualDisabled() then
+    return saFleet
+  end
+end
+local function stopTankAim(player)
+  local owner=tankAimHeld[player]
+  if not owner then return end
+  tankAimHeld[player]=nil
+  if owner==saFleet then saFleet.stopManualTankAim() else owner.stopTurretAim() end
+end
+function M._clearWeaponInput(player)
+  if player~=nil then
+    weaponHeld[player]=nil
+    stopTankAim(player)
+  else
+    for p in pairs(weaponHeld) do weaponHeld[p]=nil end
+    for p in pairs(tankAimHeld) do stopTankAim(p) end
+  end
+end
+function M.saTankCameraAimHold(value,player)
+  player=player or controlCarrier.playerIndex()
+  if not (value==true or (tonumber(value) or 0)>0) then stopTankAim(player);return true end
+  local owner,e=weaponOwner(player)
+  if not owner or (e and e.kind~='car') then return false end
+  if player~=0 and not core_camera.getContextIdForPlayer(player) then return false,'No independent player camera' end
+  local muzzle
+  if owner==saFleet then muzzle=saFleet.getManualTankFiringTransform()
+  else muzzle=owner.getTankFiringTransform() end
+  if not muzzle then return false end
+  tankAimHeld[player]=owner
   return true
 end
-local function controlledWeaponVehicle()
-  local focused=geLua.selected()
-  if not focused then return nil end
-  if focused.kind=='car' then
-    return controlCarrier.isSelected() and focused or nil
-  end
-  return focused.instance.isCameraAttached() and focused or nil
-end
-local function weaponBlocked()
-  local focused=controlledWeaponVehicle()
-  if focused then
-    if focused.disabled or focused.instance.getManagerStatus().waterDisabled then
-      return true
-    end
-  elseif saFleet.hasManualControl() and saFleet.isManualDisabled() then
-    return true
-  elseif saBrick.disabled or saBrick.getManagerStatus().waterDisabled then
-    return true
-  end
-  return false
-end
-local function fireTankWeapon()
-  local focused=controlledWeaponVehicle()
-  if focused and focused.kind~='car' then return false,'Selected vehicle is not a tank' end
-  local pos,dir,owner
-  if focused and focused.kind=='car' and focused.instance
-      and focused.instance.getTankFiringTransform then
-    pos,dir=focused.instance.getTankFiringTransform()
-    owner=focused.instance
-  elseif saFleet.hasManualControl() and saFleet.getManualTankFiringTransform then
+local function fireTankWeapon(owner)
+  local pos,dir,projectileOwner,reloadOwner
+  if owner==saFleet then
     pos,dir=saFleet.getManualTankFiringTransform()
+    reloadOwner=saFleet.getControlledDriverFocus(saFleet.getManualControlId())
   else
-    pos,dir=saBrick.getTankFiringTransform()
-    owner=saBrick
+    pos,dir=owner.getTankFiringTransform()
+    projectileOwner=owner
   end
-  local ok,err=tankShell.fire(pos,dir,owner,geLua)
+  local ok,err=tankShell.fire(pos,dir,projectileOwner,reloadOwner)
   if ok then
     local cfg=tankSettings.get()
     customSfx.tankFire(pos)
@@ -3594,122 +4678,107 @@ local function fireTankWeapon()
     local unit=math.sqrt(dirx*dirx+diry*diry+dirz*dirz)
     if unit>1e-8 and cfg.recoilImpulse>0 then
       local recoil={x=dirx/unit,y=diry/unit,z=dirz/unit}
-      local forceAt={x=pos.x,y=pos.y,z=pos.z+(cfg.recoilLeverHeight or 0)}
-      if owner and owner.applyTankShellImpact then
-        owner.applyTankShellImpact(forceAt,recoil,cfg.recoilImpulse)
-      elseif saFleet.hasManualControl() then
+      if owner==saFleet then
         saFleet.applyManualTankRecoil(pos,recoil,cfg.recoilImpulse,cfg.recoilLeverHeight)
+      else
+        owner.applyTankShellImpact({x=pos.x,y=pos.y,z=pos.z+(cfg.recoilLeverHeight or 0)},recoil,cfg.recoilImpulse)
       end
     end
   end
   return ok,err
 end
-local function fireAircraftMissile()
-  local focused=controlledWeaponVehicle()
-  if not focused or (focused.kind~='plane' and focused.kind~='helicopter') then
-    return false,'Select an airplane or helicopter'
+local function releaseWeapon(player,weapon)
+  local held=weaponHeld[player]
+  if held then
+    held[weapon]=nil
+    if not next(held) then weaponHeld[player]=nil end
   end
-  return tankShell.fireAircraftWeapon(focused.instance,true)
+  return true
 end
-local function fireAircraftMachineGun()
-  local focused=controlledWeaponVehicle()
-  if not focused or (focused.kind~='plane' and focused.kind~='helicopter') then
-    return false,'Select an airplane or helicopter'
+local function fireWeapon(player,weapon,repeated)
+  local owner,e=weaponOwner(player)
+  local held=weaponHeld[player]
+  if not owner or (player==0 and weapon=='primary' and geLua.grabOwnsMouse()) or
+      (repeated and (not held or held[weapon]~=owner)) then
+    releaseWeapon(player,weapon)
+    return false,'No controllable weapon owner'
   end
-  return tankShell.fireAircraftWeapon(focused.instance,false)
-end
-function M.saPrimaryFire(repeated)
-  if missionVehicle.outro() then return false end
-  local focused=controlledWeaponVehicle()
-  if focused and focused.instance.managedControl then primaryFireHeld=false;return false,'Managed AI owns controls' end
-  if geLua.grabOwnsMouse() then
-    primaryFireHeld=false
-    return false,'Vehicle grab owns left mouse input'
-  end
-  if primaryFireDebug then
+  local aircraft=e and (e.kind=='plane' or e.kind=='helicopter')
+  local missile=aircraft and owner.hasMissileWeapon()
+  local gun=aircraft and owner.hasMachineGunWeapon()
+  if aircraft then
+    if (weapon=='primary' and not missile and not gun) or (weapon=='secondary' and not (missile and gun)) then return false end
     if not repeated then
-      primaryFireRepeatCount=0
-      primaryTrace('INPUT',geLua.selected(),'pressed')
+      if not held then held={};weaponHeld[player]=held end
+      held[weapon]=owner
+    end
+  elseif weapon~='primary' or (e and e.kind~='car') then return false
+  elseif repeated then releaseWeapon(player,weapon);return false end
+  local debugPrimary=primaryFireDebug and player==0 and weapon=='primary'
+  if debugPrimary then
+    if not repeated then primaryFireRepeatCount=0;primaryTrace('INPUT',e,'pressed')
     else
       primaryFireRepeatCount=primaryFireRepeatCount+1
-      if primaryFireRepeatCount%120==0 then
-        primaryTrace('INPUT',geLua.selected(),'repeat '..primaryFireRepeatCount)
+      if primaryFireRepeatCount%120==0 then primaryTrace('INPUT',e,'repeat '..primaryFireRepeatCount) end
+    end
+  end
+  local useMissile=aircraft and missile and weapon=='primary'
+  local name=aircraft and (useMissile and 'missile' or 'machinegun') or 'tank'
+  if debugPrimary and not repeated then primaryTrace('DISPATCH',e,name) end
+  local ok,reason
+  if aircraft then ok,reason=tankShell.fireAircraftWeapon(owner,useMissile)
+  else ok,reason=fireTankWeapon(owner) end
+  if debugPrimary and not repeated then primaryTrace('RESULT',e,(ok and 'success' or 'failed')..' weapon='..name..' reason='..tostring(reason)) end
+  if not repeated and not ok and reason and reason~='Missile reloading' and reason~='Machine gun reloading' and reason~='Cannon reloading' then
+    log('W',TAG,'Player '..(player+1)..' '..weapon..' weapon: '..reason)
+  end
+  return ok,reason
+end
+function M.saPrimaryFire(repeated,player) return fireWeapon(player or controlCarrier.playerIndex(),'primary',repeated) end
+function M.saPrimaryFireRelease(player) return releaseWeapon(player or controlCarrier.playerIndex(),'primary') end
+function M.saSecondaryFire(repeated,player) return fireWeapon(player or controlCarrier.playerIndex(),'secondary',repeated) end
+function M.saSecondaryFireRelease(player) return releaseWeapon(player or controlCarrier.playerIndex(),'secondary') end
+function M.saAircraftWeaponButton(weapon,pressed,player)
+  player=player or controlCarrier.playerIndex()
+  if not pressed then return releaseWeapon(player,weapon) end
+  local e=controlledWeaponVehicle(player)
+  if not e or (e.kind~='plane' and e.kind~='helicopter') then return false end
+  return fireWeapon(player,weapon,false)
+end
+function M._tickPlayerWeapons(dt)
+  for player,held in pairs(weaponHeld) do
+    if held.primary then fireWeapon(player,'primary',true) end
+    if held.secondary then fireWeapon(player,'secondary',true) end
+  end
+  for player,owner in pairs(tankAimHeld) do
+    if weaponOwner(player)~=owner then stopTankAim(player)
+    elseif dt>0 then
+      local ctx=core_camera.getContextIdForPlayer(player)
+      if player~=0 and not ctx then stopTankAim(player)
+      else
+        local forward=core_camera.getForward(ctx)
+        if owner==saFleet then saFleet.aimManualTankAtCamera(forward,dt)
+        else owner.aimTurretAtCamera(forward,dt) end
       end
     end
   end
-  if weaponBlocked() then
-    primaryFireHeld=false
-    if primaryFireDebug and not repeated then primaryTrace('RESULT',geLua.selected(),'blocked disabled/submerged') end
-    return false,'Vehicle disabled or submerged'
-  end
-  if not repeated then primaryFireHeld=true end
-  local selected=controlledWeaponVehicle()
-  local ok,reason,weapon
-  if selected and (selected.kind=='plane' or selected.kind=='helicopter') then
-    if selected.instance.hasMissileWeapon() then
-      weapon='missile'
-      if primaryFireDebug and not repeated then primaryTrace('DISPATCH',selected,weapon) end
-      ok,reason=fireAircraftMissile()
-    else
-      weapon='machinegun'
-      if primaryFireDebug and not repeated then primaryTrace('DISPATCH',selected,weapon) end
-      ok,reason=fireAircraftMachineGun()
+end
+function M._tickTankAudio(dt)
+  customSfx.beginTankMotorFrame()
+  local limits=tankSettings.get()
+  for _,c in controlCarrier.each() do
+    local e=c.controlledEntry(geLua)
+    if e and e.kind=='car' then
+      local rig=e.instance
+      local motor=rig.getTurretState()
+      if motor then customSfx.tankMotorTick(rig,motor,rig.getTankFiringTransform(),dt,limits) end
     end
-  else
-    weapon='tank'
-    if primaryFireDebug and not repeated then primaryTrace('DISPATCH',selected,weapon) end
-    ok,reason=fireTankWeapon()
   end
-  if primaryFireDebug and not repeated then
-    primaryTrace('RESULT',selected,(ok and 'success' or 'failed')..' weapon='..weapon..' reason='..tostring(reason))
+  if controlCarrier.targetType()=='traffic' and controlCarrier.isSelected() and saFleet.hasManualControl() then
+    local motor=saFleet.getManualTankMotorState()
+    if motor then customSfx.tankMotorTick(saFleet,motor,saFleet.getManualTankFiringTransform(),dt,limits) end
   end
-  if not repeated and not ok and reason~='Missile reloading' and reason~='Machine gun reloading' then
-    log('W',TAG,'Primary weapon: '..tostring(reason))
-  end
-  return ok,reason
-end
-function M.saPrimaryFireRelease()
-  primaryFireHeld=false
-  return true
-end
-function M.saSecondaryFire(repeated)
-  if missionVehicle.outro() then return false end
-  local focused=controlledWeaponVehicle()
-  if focused and focused.instance.managedControl then secondaryFireHeld=false;return false,'Managed AI owns controls' end
-  if weaponBlocked() then
-    secondaryFireHeld=false
-    return false,'Vehicle disabled or submerged'
-  end
-  if not repeated then secondaryFireHeld=true end
-  local selected=controlledWeaponVehicle()
-  if not selected or (selected.kind~='plane' and selected.kind~='helicopter') then
-    return false,'Select an airplane or helicopter'
-  end
-  if not selected.instance.hasMissileWeapon() then return false,'Machine gun is primary for this aircraft' end
-  local ok,reason=fireAircraftMachineGun()
-  if not repeated and not ok and reason~='Machine gun reloading' then
-    log('W',TAG,'Secondary weapon: '..tostring(reason))
-  end
-  return ok,reason
-end
-function M.saSecondaryFireRelease()
-  secondaryFireHeld=false
-  return true
-end
-function M.saAircraftWeaponButton(weapon,pressed)
-  if not pressed then
-    if weapon=='primary' then return M.saPrimaryFireRelease() end
-    return M.saSecondaryFireRelease()
-  end
-  local e=controlledWeaponVehicle()
-  if not e or (e.kind~='plane' and e.kind~='helicopter') or e.instance.managedControl then return false end
-  local rig=e.instance
-  if weapon=='primary' then
-    if rig.hasMissileWeapon() or rig.hasMachineGunWeapon() then return M.saPrimaryFire() end
-  elseif rig.hasMissileWeapon() and rig.hasMachineGunWeapon() then
-    return M.saSecondaryFire()
-  end
-  return false
+  customSfx.endTankMotorFrame()
 end
 function M.saTankShellStatus() return tankShell.status() end
 function M.saGunAudioGetSettings() return gunAudioSettings.get() end
@@ -4008,48 +5077,27 @@ function M.saRoadWidthsSetNearbyRadius(v) return roadWidthViewer.setNearbyRadius
 function M.saRoadWidthsSelect(i) return roadWidthViewer.selectStretchIndex(i) end
 function M.saRoadWidthsSnapshot() return roadWidthViewer.getSnapshot() end
 
-function M.saTrafficSpawnCatalogManual(path)
-  local ready,why=requireSpawnReady()
-  if not ready then return false,why end
-  local ok,id=saFleet.spawnCatalogManual(path)
-  if ok then
-    -- New catalog driver selection owns only this traffic instance.
-    for _,name in ipairs({'throttle','reverse','brake','left','right','handbrake'}) do
-      saBrick.setInput(name,0)
-    end
-  end
-  if ok then
-    local attached,cameraError=M.saTrafficAttachCamera(id)
-    -- Spawn and control succeeded even if the optional camera mode is absent.
-    -- Preserve the spawned car and surface camera failure in the catalog row.
-    if not attached then return true,id,cameraError end
-  end
-  return ok,id
-end
-function M.saTrafficDeleteCatalogManualByPath(path)
-  local id=saFleet.getManualControlId()
-  local ok,reason=saFleet.deleteCatalogManualByPath(path)
-  if ok and id and not saFleet.hasCarId(id) and trafficCamera.carId==id then
-    detachTrafficCamera(true)
-  end
-  return ok,reason
-end
 function M.saTrafficSpawnVLua(count)
-  ambientStart.frames=0;ambientStart.error=nil
+  ambientStart.queuedTimer=nil;ambientStart.frames=0;ambientStart.onlyPath=nil;ambientStart.startDisabled=nil;ambientStart.error=nil
+  guihooks.trigger('EnvTrafficTrafficChanged')
   ambientStartup.finish('convoy_start')
   local ready,why=requireSpawnReady()
   if not ready then return false,why end
   detachTrafficCamera(true);ambientAudio.releaseAll()
   return saFleet.spawnVlua(count)
 end
-local function spawnAmbientRequest(pool)
+local function spawnAmbientRequest(pool,onlyPath,startDisabled)
   local ready,why=ambientStartup.call('GE.terraGround',requireSpawnReady)
   if not ready then return false,why end
-  ambientStartup.call('GE.detachCamera',detachTrafficCamera,true);ambientAudio.releaseAll()
-  local ok,err=saFleet.spawnAmbient(pool)
+  local ok,err
+  if onlyPath then
+    ok,err=saFleet.addCatalogueVehicle(onlyPath)
+  else
+    ambientStartup.call('GE.detachCamera',detachTrafficCamera,true);ambientAudio.releaseAll()
+    ok,err=saFleet.spawnAmbient(pool,nil,startDisabled)
+  end
   if ok then
-    ambientStartup.call('GE.audioSettings',applyAmbientAudioSettings)
-    local warm,warmErr=ambientAudio.prewarm()
+    local warm,warmErr=ambientAudio.prewarm(saFleet.forEachEngineAudioCar)
     if not warm then log('E',TAG,'Ambient audio preload failed: '..tostring(warmErr)) end
   end
   return ok,err
@@ -4065,31 +5113,45 @@ local function ambientNativeBenchmark()
   if not ready then return {status='skipped',reason=why} end
   return require('envTraffic/diagnostics/nativeActorBenchmark').runSelected()
 end
-function M.saTrafficSpawnAmbient(pool)
-  ambientStart.frames=0;ambientStart.error=nil
-  if ambientStartup.enabled then return ambientStartup.run(spawnAmbientRequest,pool,ambientNativeBenchmark) end
-  return spawnAmbientRequest(pool)
+function M.saTrafficSpawnAmbient(pool,onlyPath,startDisabled)
+  local queuedMs=ambientStart.frames==0 and ambientStart.queuedTimer and ambientStart.queuedTimer:stop() or nil
+  ambientStart.queuedTimer=nil;ambientStart.frames=0;ambientStart.onlyPath=nil;ambientStart.startDisabled=nil;ambientStart.error=nil
+  local ok,why
+  if ambientStartup.enabled then
+    if onlyPath or startDisabled then
+      ok,why=ambientStartup.run(function(n) return spawnAmbientRequest(n,onlyPath,startDisabled) end,pool,ambientNativeBenchmark,queuedMs)
+    else ok,why=ambientStartup.run(spawnAmbientRequest,pool,ambientNativeBenchmark,queuedMs) end
+  else ok,why=spawnAmbientRequest(pool,onlyPath,startDisabled) end
+  guihooks.trigger('EnvTrafficTrafficChanged')
+  return ok,why
 end
 -- UI requests defer heavy synchronous fleet creation until the status has
 -- had five GE updates to reach the mounted menu.
-function M.saTrafficQueueAmbient(pool)
+function M.saTrafficQueueAmbient(pool,onlyPath,startDisabled)
   if ambientStart.frames>0 then return false,'Traffic startup is already queued' end
-  if missionVehicle.active() or M.pmCollision.active then return false,'Traffic controls are unavailable during missions or PM isolation' end
+  if missionVehicle.active() or M.pmCollision.active then return false,'Traffic controls are unavailable during missions or PM collision recovery' end
+  ambientStart.queuedTimer=ambientStartup.enabled and hptimer() or nil
   ambientStart.frames=5;ambientStart.pool=pool;ambientStart.error=nil
+  ambientStart.onlyPath=onlyPath;ambientStart.startDisabled=startDisabled
+  guihooks.trigger('EnvTrafficTrafficChanged')
   if simTimeAuthority.getPause() then simTimeAuthority.pause(false) end
   return true
 end
 function M._advanceAmbientStart()
   if missionVehicle.active() or M.pmCollision.active then
-    ambientStart.frames=0;ambientStart.error='Traffic startup cancelled by mission or PM isolation'
+    ambientStart.queuedTimer=nil;ambientStart.frames=0;ambientStart.onlyPath=nil;ambientStart.startDisabled=nil;ambientStart.error='Traffic startup cancelled by mission or PM collision recovery'
+    guihooks.trigger('EnvTrafficTrafficChanged')
     return
   end
   ambientStart.frames=ambientStart.frames-1
   if ambientStart.frames==0 then
-    local ok,why=M.saTrafficSpawnAmbient(ambientStart.pool)
+    local pool,onlyPath,startDisabled=ambientStart.pool,ambientStart.onlyPath,ambientStart.startDisabled
+    ambientStart.onlyPath=nil;ambientStart.startDisabled=nil
+    local ok,why=M.saTrafficSpawnAmbient(pool,onlyPath,startDisabled)
     if not ok then
       ambientStart.error=why or 'Traffic startup failed'
       log('E',TAG,ambientStart.error)
+      guihooks.trigger('EnvTrafficTrafficChanged')
     end
   end
 end
@@ -4106,6 +5168,7 @@ function M.runNativeActorBenchmark(model,split,direct,repeats,firstSkinMode)
   if geLua.count()>0 or saFleet.getSnapshot().count>0 then return false,'Delete all EnvTraffic vehicles before benchmarking' end
   return require('envTraffic/diagnostics/nativeActorBenchmark').run(model,split,direct,repeats,firstSkinMode)
 end
+function M._ambientStartupWorkerEntered(token,attempt) ambientStartup.workerEntered(token,attempt) end
 function M._ambientStartupWorkerReport(token,attempt,data) ambientStartup.workerReport(token,attempt,data) end
 function M.saTrafficSetAmbientSetting(field,value)
   if ambientStart.frames>0 then return false,'Traffic startup is queued' end
@@ -4116,15 +5179,22 @@ function M.saTrafficGetAmbientControls() return saFleet.getAmbientControls() end
 function M.saTrafficForceAmbientRecycle() return saFleet.forceAmbientRecycle() end
 function M.saTrafficReset()
   if missionVehicle.active() then return false,'Traffic is managed by the mission' end
-  ambientStart.frames=0;ambientStart.error=nil
+  ambientStart.queuedTimer=nil;ambientStart.frames=0;ambientStart.onlyPath=nil;ambientStart.startDisabled=nil;ambientStart.error=nil
+  guihooks.trigger('EnvTrafficTrafficChanged')
   ambientStartup.finish('traffic_reset')
   detachTrafficCamera(true)
   ambientAudio.releaseAll()
   return saFleet.reset()
 end
-function M.saTrafficDelete() ambientStart.frames=0;ambientStart.error=nil; ambientStartup.finish('traffic_deleted'); detachTrafficCamera(true); ambientAudio.releaseAll(); return saFleet.destroy(geLua.count()>0) end
+function M.saTrafficDelete()
+  ambientStart.queuedTimer=nil;ambientStart.frames=0;ambientStart.onlyPath=nil;ambientStart.startDisabled=nil;ambientStart.error=nil
+  ambientStartup.finish('traffic_deleted');detachTrafficCamera(true);ambientAudio.releaseAll()
+  saFleet.destroy(geLua.count()>0)
+  guihooks.trigger('EnvTrafficTrafficChanged')
+end
 function M.saTrafficSetCount(count)
-  ambientStart.frames=0;ambientStart.error=nil
+  ambientStart.queuedTimer=nil;ambientStart.frames=0;ambientStart.onlyPath=nil;ambientStart.startDisabled=nil;ambientStart.error=nil
+  guihooks.trigger('EnvTrafficTrafficChanged')
   ambientStartup.finish('traffic_count_changed')
   if count and count>0 then
     local ready,why=requireSpawnReady()
@@ -4264,6 +5334,16 @@ end
 function M.saTrafficGetManualControlId() return saFleet.getManualControlId() end
 function M.saTrafficRecycleInspectorCar(id) return saFleet.recycleInspectorCar(id) end
 function M.saTrafficRespawnInspectorCar(id) return saFleet.respawnInspectorCar(id) end
+function M.saTrafficDeleteCatalogueVehicle(id)
+  local controlled=saFleet.getManualControlId()==id
+  local ok,why=saFleet.deleteCatalogueVehicle(id)
+  if ok then
+    if controlled then controlCarrier.releaseTraffic();M._refreshControlLegend(true) end
+    if trafficCamera.carId==id then detachTrafficCamera(true) end
+    guihooks.trigger('EnvTrafficTrafficChanged')
+  end
+  return ok,why
+end
 function M.saTrafficSetManualControl(id,value)
   if not value then
     local ok,why=saFleet.setManualControl(id,false)
@@ -4271,7 +5351,7 @@ function M.saTrafficSetManualControl(id,value)
     return ok,why
   end
   if missionVehicle.active() then return false,'AI Inspector control is unavailable during missions' end
-  primaryFireHeld=false;secondaryFireHeld=false
+  M._clearWeaponInput(0)
   local ok,why=saFleet.setManualControl(id,true)
   if not ok then return false,why end
   remoteView=nil
@@ -4306,7 +5386,7 @@ function M.saTrafficAttachCamera(id)
   end
   if saFleet.isAmbientDormant(id) then return false,'Dormant traffic cars cannot be followed until active' end
   remoteView=nil
-  primaryFireHeld=false;secondaryFireHeld=false
+  M._clearWeaponInput(0)
   local selected=geLua.selected()
   if selected then selected.instance.setCameraEnabled(false);M._refreshControlLegend(true) end
   if trafficCamera.carId==id then return true end
@@ -4447,6 +5527,15 @@ end
 function M._vluaAtlasCollisionStatus(carrierId,id,gen,serial,cars,withCOL,near,narrow,hits,manualNear,manualHits,lateralProjected,verticalSkipped,predicted,predictedManual,triReady,triCount,triTests,triHits,boxFallbacks)
   return saFleet.onAtlasCollisionStatus(carrierId,id,gen,serial,cars,withCOL,near,narrow,hits,manualNear,manualHits,lateralProjected,verticalSkipped,predicted,predictedManual,triReady,triCount,triTests,triHits,boxFallbacks)
 end
+function M.saTrafficGetStallWatchEnabled() return saFleet.getStallWatchEnabled() end
+function M.saTrafficSetStallWatchEnabled(value)
+  local enabled=value==true
+  if enabled==saFleet.getStallWatchEnabled() then return enabled end
+  saFleet.setStallWatchEnabled(enabled)
+  local ok,err=configStorage.writeSetting('traffic_stall_watch.json',{version=1,enabled=enabled})
+  if not ok then log('W',TAG,'Traffic stall watch save failed: '..tostring(err)) end
+  return enabled
+end
 function M.saTrafficProfilerSetEnabled(value) profiler.setEnabled(value); saFleet.setProfilerEnabled(value); return profiler.isEnabled() end
 function M.saTrafficProfilerSetGC(value) return profiler.setTrackGC(value) end
 function M.saTrafficProfilerSetStride(value) return saFleet.setProfilerStride(value) end
@@ -4487,6 +5576,7 @@ function M._vluaManualTrafficResponseId(carrierId,id,generation,serial,
       dvx,dvy,dvz,dtx,dty,dtz,dpx,dpy,dpz,dyaw,impacts) then return true end
   if registeredDebris.applyCollisionResponse(id,generation,serial,
       dvx,dvy,dvz,dtx,dty,dtz,dpx,dpy,dpz,dyaw,impacts) then return true end
+  if missionVehicle.pendingActorId()==id then return false end
   return geLua.response(id,generation,serial,
     dvx,dvy,dvz,dtx,dty,dtz,dpx,dpy,dpz,dyaw,impacts,carrierId)
 end
@@ -4494,17 +5584,20 @@ function M.saTrafficGetAmbientDamageSnapshot() return saFleet.getAmbientDamageSn
 function M._vluaAmbientDamageContacts(carrierId,rows,soundRows)
   return saFleet.onVluaDamageContacts(carrierId,rows,soundRows)
 end
-function M.saCustomSfxGetSettings() return customSfxSettings.snapshot() end
+function M.vehiclePowerGetSettings() return vehicleRuntimeSettings.powerSnapshot() end
+function M.vehiclePowerSetSetting(key,value) return vehicleRuntimeSettings.setPower(key,value) end
+function M.vehiclePowerResetDefaults() return vehicleRuntimeSettings.resetPowerDefaults() end
+function M.saCustomSfxGetSettings() return vehicleRuntimeSettings.snapshot() end
 function M.saCustomSfxSetSetting(key,value)
-  local ok,err=customSfxSettings.set(key,value)
+  local ok,err=vehicleRuntimeSettings.setAudio(key,value)
   if ok and (key=='referenceDistance' or key=='maxDistance') then customSfx.refreshDistance() end
   return ok,err
 end
-function M.saCustomSfxResetDefaults() return customSfxSettings.resetDefaults() end
+function M.saCustomSfxResetDefaults() return vehicleRuntimeSettings.resetAudioDefaults() end
 function M.saCustomSfxHornFiles(refresh) return customSfx.hornFiles(refresh) end
-function M.saCustomSfxHornDuration(path) return customSfxSettings.hornDuration(path) end
+function M.saCustomSfxHornDuration(path) return vehicleRuntimeSettings.hornDuration(path) end
 function M.saCustomSfxSetHornDuration(path,length)
-  return customSfxSettings.setHornDuration(path,length)
+  return vehicleRuntimeSettings.setHornDuration(path,length)
 end
 function M.saCustomSfxPreviewHorn(path) return customSfx.previewHorn(path) end
 function M.saCustomSfxHornPreviewing(path) return customSfx.isHornPreviewing(path) end
@@ -4533,7 +5626,7 @@ function M.saScrapeSfxPreview() return scrapeSfx.preview() end
 function M.saSkidSfxPreview(kind) return skidSfx.preview(kind) end
 function M.saCollisionSfxSnapshot() return collisionSfx.snapshot() end
 function M.saCollisionSoundDeliverySnapshot() return saFleet.getCollisionSoundDelivery() end
-function M.saCollisionSfxPreview(kind) return collisionSfx.preview(kind) end
+function M.saCollisionSfxPreview(kind,player) return collisionSfx.preview(kind,player) end
 function M.saSkidmarksGetSettings() return skidmarksSettings.snapshot() end
 function M.saSkidmarksSetSetting(key,value)
   local ok,err=skidmarksSettings.set(key,value)
@@ -4591,7 +5684,7 @@ function M.saBodySlidingSetSetting(key,value)
     log('E',TAG,'Could not save body sliding settings: '..tostring(err))
     return false
   end
-  saFleet.syncBodySlidingTuning()
+  if key~='carUndersideSoftGround' then saFleet.syncBodySlidingTuning() end
   return true
 end
 function M.saBodySlidingReset()
@@ -4653,72 +5746,133 @@ local function clearNativeVehicleFire(id)
   destructionVfx.extinguishVehicle('native',id)
   playerAtlasCollision.cancelNativeDebrisFire(id)
 end
+-- /lua/ge/main.lua: resetGameplay(-1) broadcasts the actual global reset request.
+-- Match native freeroam's permission/flowgraph gates; do not intercept mission reset.
+function M.onResetGameplay(playerID)
+  if playerID~=-1 or not M._mapActive or missionVehicle.active() or settings.getValue('multiseat')
+    or core_multiseat.isApplyingConfiguration() or core_multiseat.isConfigurationEditActive()
+    or core_gamestate.state.state~='freeroam' or multiplayer_permissions
+    or (multiplayer_sessionManager and multiplayer_sessionManager.getCurrentSession())
+    or (scenario_scenarios and scenario_scenarios.getScenario())
+    or (campaign_campaigns and campaign_campaigns.getCampaign()) or core_recoveryPrompt.isActive()
+    or geLua.count()==0 then return end
+  for _,mgr in ipairs(core_flowgraphManager.getAllManagers()) do
+    if mgr:blocksOnResetGameplay() then return end
+  end
+  resetAllHost=controlCarrier.binding()
+  resetAllPending=true
+  log('I',TAG,'RESET_ALL_REQUEST host='..tostring(resetAllHost))
+end
+-- A new native user reset action supersedes any unacknowledged global host reset.
+function M.trackVehReset()
+  resetAllHost=nil
+end
 function M.onVehicleResetted(id)
+  local initial=initialControlResets[id]
+  initialControlResets[id]=nil
+  local globalReset=resetAllHost==id
+  if globalReset then resetAllHost=nil end
+  M._resolveMissionActors(false)
+  local c=controlCarrier.byNativeId(id)
   if missionVehicle.getLogging() and missionVehicle.active() then missionVehicle.trace('vehicle.resetted','id=%s',tostring(id)) end
   vehicleGrabber.cancelNative(id)
   clearNativeVehicleFire(id)
-  local consumed=controlCarrier.noteNativeReset(id)
+  if M._nativeClone.handles(id) or M._splitGround.baseHostReset(id) or M._nativeConfigSpawn.handles(id) then return end
+  if c and settings.getValue('multiseat') then
+    local v=be:getObjectByID(id)
+    if v and (v:getJBeamFilename()~='envtrafficcontrol' or (not missionVehicle.active() and M._splitGround.configurationChanged(id,c))) then
+      -- Replacement reset must not recover the old actor.
+      M._clearWeaponInput(c.playerIndex())
+      M._splitGround.request()
+      return
+    end
+  end
+  if c then
+    local _,kind,actor=c.binding()
+    local launchReset=M._carConfigLauncher.reset(id,kind,actor,initial)
+    if launchReset and kind=='gelua' then
+      -- This native respawn is a UI command, not a logical R/recovery request.
+      c.finishCarConfigReset(id)
+      M._clearWeaponInput(c.playerIndex())
+      c.controllerReady(id)
+      return
+    end
+  end
+  local consumed=c and c.noteNativeReset(id)
   if missionVehicle.active() then
     if missionVehicle.ownsCarrier(id) and not missionVehicle.outro() then
       local entry=geLua.selected()
-      if not entry or not entry.instance.isCameraAttached() then
-        missionVehicle.requestRebind(id)
-      end
+      if not entry or not entry.instance.isCameraAttached() then missionVehicle.requestRebind(id) end
     end
     return
+  end
+  if c then
+    -- Native controller reset restarts its input sequence. Renew only this binding.
+    M._clearWeaponInput(c.playerIndex())
+    c.controllerReady(id)
   end
   if consumed then return end
-  observeCarrierReset(id)
-  if not (controlCarrier.contains(id) and controlCarrier.isSelected()
-      and controlCarrier.targetType()=='gelua') then return end
-  local e=geLua.selected()
+  -- Worker reset is a controller lifetime event, not a gameplay reset request.
+  if not c then trafficWorkers.onNativeReset(id) end
+  if initial or globalReset then
+    log('I',TAG,'CONTROL_RESET_NO_RECOVERY host='..id..' reason='..(initial and 'initialization' or 'reset_all'))
+    return
+  end
+  local e=c and c.controlledEntry(geLua)
   if not e then return end
-  local now=recoveryTimer:stop()/1000
-  local offer=recoveryOffer
-  if offer and offer.id==e.id and now-offer.at<=RECOVERY_REPEAT_SECONDS then
-    if offer.stage==1 then
-      -- Only Insert writes the recovery point; R never changes it.
-      local hadRecovery=geLua.hasRecovery(e.id)
-      local ok,why=M.geLuaReset(e.id,'recovery')
-      if ok then
-        recoveryOffer={id=e.id,at=now,stage=2}
-        ui_message((hadRecovery and 'Returned to last recovery point. ' or
-          'No saved recovery point; returned home. ')..RECOVERY_HOME_MESSAGE,
-          RECOVERY_REPEAT_SECONDS,'envTrafficRecoveryRepeat')
-      else
-        clearRecoveryOffer()
-        log('E',TAG,'Native last recovery failed: '..tostring(why))
-      end
-    else
-      local ok,why=M.geLuaReset(e.id)
-      clearRecoveryOffer()
-      if ok then
-        ui_message('Returned home.',RECOVERY_REPEAT_SECONDS,'envTrafficRecoveryRepeat')
-      else
-        log('E',TAG,'Native return home failed: '..tostring(why))
-      end
-    end
-    return
-  end
-  clearRecoveryOffer()
+  if core_multiseat.isApplyingConfiguration() or core_multiseat.isConfigurationEditActive() then return end
+  -- Native resets with no explicit placement still repair the logical body.
   local ok,why=M.geLuaRecoverInPlace(e.id)
-  if not ok then
-    log('E',TAG,'Native in-place recovery failed: '..tostring(why))
-    return
-  end
-  recoveryOffer={id=e.id,at=now,stage=1}
-  ui_message(RECOVERY_MESSAGE,RECOVERY_REPEAT_SECONDS,'envTrafficRecoveryRepeat')
+  if not ok then log('E',TAG,'Native in-place recovery failed: '..tostring(why)) end
 end
-M.onSpawnCCallback=missionVehicle.preventDragOpponentEntry
+function M.onSpawnCCallback(id)
+  missionVehicle.preventDragOpponentEntry(id)
+  M._nativeClone.loading(id)
+end
+M.onPreVehicleSpawned=nativeVehicles.preventMultiseatAutoEntry
 
 function M.onVehicleReplaced(id)
+  M._notifyNativeRosterChanged('replace',id)
+  M._splitGround.nativeChanged(id)
+  if not missionVehicle.active() then M._carrierCamera.hostChanged(id) end
   if missionVehicle.getLogging() and missionVehicle.active() then missionVehicle.trace('vehicle.replaced','id=%s',tostring(id)) end
   vehicleGrabber.cancelNative(id)
   clearNativeVehicleFire(id)
   considerCarrierSpawn(id)
   vehicleCycler.nativeChanged(id)
 end
+function M.onBeforeVehicleReplaced(id)
+  M._nativeClone.replaced(id)
+  initialControlResets[id]=nil
+  if resetAllHost==id then resetAllHost=nil end
+  M._nativeDelete.invalidate(id)
+  M._nativeConfigSpawn.beforeReplace(id)
+end
+
+-- Native selector completion is the explicit authorization for bare-host
+-- fallback; ordinary internal base spawns never emit these hooks.
+function M.onVehicleSelectorSpawnNew(model,config)
+  M._nativeConfigSpawn.selectorCompleted(model,config,M._retirePrimaryCarrier)
+end
+M.onVehicleSelectorReplaceCurrent=M.onVehicleSelectorSpawnNew
+
+-- Native cloneCurrent emits this immediately before its normal spawn call.
+function M.onPlayerVehicleCloned()
+  M._nativeClone.begin(M)
+end
 function M.onVehicleSpawned(id)
+  M._notifyNativeRosterChanged('spawn',id)
+  local config=M._nativeConfig.trace("SPAWNED",id)
+  -- Native base hosts complete their initial reset after GE spawn/selection.
+  initialControlResets[id]=config and config.status=='base' or nil
+  if M._nativeClone.spawned(id,config) then
+    if carrierSpawnProbe and carrierSpawnProbe.id==id then carrierSpawnProbe=nil end
+    if carrierSwitchPending and carrierSwitchPending.id==id then carrierSwitchPending=nil end
+  else
+    M._nativeConfigSpawn.spawned(id,config,M._retirePrimaryCarrier,M.geLuaDelete)
+  end
+  M._splitGround.nativeChanged(id)
+  if not missionVehicle.active() then M._carrierCamera.hostChanged(id) end
   if missionVehicle.getLogging() and missionVehicle.active() then missionVehicle.trace('vehicle.spawned','id=%s',tostring(id)) end
   vehicleGrabber.cancelNative(id)
   clearNativeVehicleFire(id)
@@ -4728,8 +5882,146 @@ function M.onVehicleSpawned(id)
   saFleet.onVehicleSpawned(id)
 end
 
+-- The native callback has now finished its own free-camera and ownership
+-- transitions. Reconcile once, outside native vehicle:delete() dispatch.
+function M._completeNativeDelete(candidate)
+  local route,host,actor=candidate.route,candidate.host,candidate.actor
+  local entry=geLua.get(actor)
+  local tag='EnvTraffic.NativeDelete'
+  local function abort(reason)
+    log('W',tag,'ABORT route='..route..' host='..host..' actor='..actor..' reason='..reason)
+  end
+  if not M._mapActive or missionVehicle.active() or core_multiseat.isApplyingConfiguration()
+    or core_multiseat.isConfigurationEditActive() or (route~='vehicle_tab' and not M._pauseManageEnabled()) then
+    return abort('scope_changed')
+  end
+  if be:getObjectByID(host) or not entry then return abort('host_still_exists_or_actor_gone') end
+  local _,owner=controlCarrier.ownerOfActor(actor)
+  if owner and (owner~=controlCarrier or not owner.contains(host)) then return abort('actor_rehomed') end
+  local liveHost,kind,boundActor=controlCarrier.binding()
+  if liveHost==host and kind and (kind~='gelua' or boundActor~=actor) then return abort('binding_changed') end
+  if route~='vehicle_tab' and liveHost~=host and liveHost and kind then return abort('another_actor_already_controlled') end
+  local fallback
+  if route~='vehicle_tab' then
+    if not entry.playerSelectable or M._splitGround.ownsActor(actor) then return abort('actor_not_selectable') end
+    fallback=vehicleCycler.fallback('gelua',actor,'gelua') or vehicleCycler.fallback('gelua',actor)
+  end
+  if liveHost==host then
+    if kind=='gelua' then M._retirePrimaryCarrier(true,true)
+    else controlCarrier.destroy(true,true) end
+  end
+  local ok,why=M.geLuaDelete(actor)
+  log(ok and 'I' or 'W',tag,string.format('LOGICAL_DELETE route=%s host=%d actor=%d result=%s reason=%s',
+    route,host,actor,tostring(ok),tostring(why)))
+  if not ok then
+    ui_message('SAndreasNG native deletion failed: '..tostring(why),5,'envTrafficNativeDelete')
+    return
+  end
+  if fallback then
+    local entered,err=vehicleCycler.activate(fallback,candidate.wasFree)
+    log(entered and 'I' or 'W',tag,'HANDOFF kind='..fallback.kind..' id='..fallback.id..
+      ' host='..tostring(controlCarrier.binding())..' result='..tostring(entered)..' reason='..tostring(err))
+    if not entered then ui_message('SAndreasNG vehicle handoff failed: '..tostring(err),5,'envTrafficNativeDelete') end
+  elseif route~='vehicle_tab' and geLua.count()>0 and not controlCarrier.binding() then
+    local restored,err=controlCarrier.ensure()
+    log(restored and 'I' or 'W',tag,'HOST_RESTORE result='..tostring(restored)..' reason='..tostring(err))
+  end
+  log('I',tag,'COMPLETE route='..route..' actor='..actor..' remaining='..geLua.count())
+end
+-- Native bulk deletion has completed. Never create or enter a host inside its
+-- native destruction loop. Preserve the actual player, not a parked binding.
+function M._completeNativeBulkDelete(context)
+  local tag='EnvTraffic.NativeDelete'
+  local all=context.route=='selector_all'
+  local label=all and 'Delete All' or 'Delete Others'
+  local function abort(reason)
+    log('W',tag,'BULK_ABORT route='..context.route..' reason='..reason)
+    ui_message('SAndreasNG '..label..': '..reason,5,'envTrafficNativeDeleteBulk')
+  end
+  if not M._pauseManageEnabled() then return abort('scope_changed') end
+  local player=be:getPlayerVehicleID(0)
+  if not all and (not player or player<0 or player~=context.player or not be:getObjectByID(player)) then
+    return abort('player_changed_or_missing')
+  end
+  local host,kind,actor=controlCarrier.binding()
+  local keep
+  if all then
+    -- Native permissions may leave a vehicle alive; never delete that native survivor.
+    if player and player>=0 and be:getObjectByID(player) and player~=host then
+      return abort('native_player_survived')
+    end
+  elseif context.host==player then
+    if context.kind~='gelua' or host~=player or kind~='gelua' or actor~=context.actor or not geLua.get(actor) then
+      return abort('unsupported_or_changed_carrier_binding')
+    end
+    keep=actor
+  elseif host==player then
+    return abort('player_binding_changed')
+  end
+  vehicleCycler.cancelNativeHandoff()
+  -- A stale parked host must not cause geLuaDelete to select a replacement.
+  if all then
+    M._nativeClone.clear("bulk_delete_all")
+    M._nativeConfigSpawn.clear()
+    carrierSpawnProbe=nil;carrierSwitchPending=nil
+    M._retirePrimaryCarrier(false,true)
+  elseif not keep and host and not be:getObjectByID(host) then
+    M._retirePrimaryCarrier(true,true)
+  elseif not keep and kind=='gelua' then
+    M._deselectGeLuaActor(true)
+    controlCarrier.release()
+  end
+  local ids={}
+  geLua.each(function(e) if e.id~=keep then ids[#ids+1]=e.id end end)
+  local removed,failed=0,0
+  for _,id in ipairs(ids) do
+    local ok,why=M.geLuaDelete(id)
+    if ok then removed=removed+1 else
+      failed=failed+1
+      log('E',tag,'BULK_ACTOR_FAILED actor='..id..' reason='..tostring(why))
+    end
+  end
+  -- Stop population admission as well as removing existing traffic. Do not
+  -- restore a historical traffic camera over the surviving player camera.
+  ambientStart.queuedTimer=nil;ambientStart.frames=0;ambientStart.onlyPath=nil;ambientStart.startDisabled=nil;ambientStart.error=nil
+  guihooks.trigger('EnvTrafficTrafficChanged')
+  ambientStartup.finish('traffic_deleted')
+  detachTrafficCamera(false)
+  ambientAudio.destroy()
+  saFleet.destroy(geLua.count()>0)
+  local restored=0
+  if all then
+    nativeAudio.destroy()
+    if not be:getPlayerVehicle(0) then commands.setFreeCamera() end
+  else
+    restored=nativeAudio.recoverLostCarriers()
+  end
+  vehicleCycler.cancelNativeHandoff()
+  guihooks.trigger('EnvTrafficManageRosterChanged','bulk_delete')
+  log(failed==0 and 'I' or 'W',tag,string.format('BULK_COMPLETE route=%s player=%s keep=%s removed=%d failed=%d remaining=%d audioRestored=%d',
+    context.route,tostring(player),tostring(keep),removed,failed,geLua.count(),restored))
+  if failed>0 then ui_message('SAndreasNG '..label..': '..failed..' logical deletion(s) failed; see log.',5,'envTrafficNativeDeleteBulk') end
+end
+function M.onVehicleSelectorRemoveCurrent() M._nativeDelete.confirm('selector') end
+function M.onVehicleTabInteractionRemoveVehicle(id)
+  if id then M._nativeDelete.confirm('vehicle_tab',id) end
+end
+function M.onVehicleSelectorRemoveAll() M._nativeDelete.bulk('selector_all',M) end
+function M.onVehicleSelectorRemoveOthers() M._nativeDelete.bulk('selector_others',M) end
+
 function M.onVehicleDestroyed(id)
-  if controlCarrier.contains(id) then controlCarrier.setRecoveryInputEnabled(false) end
+  M._nativeClone.destroyed(id)
+  M._notifyNativeRosterChanged('destroy',id)
+  initialControlResets[id]=nil
+  if resetAllHost==id then resetAllHost=nil end
+  M._nativeDelete.destroyed(M,id)
+  M._nativeConfigSpawn.destroyed(id)
+  local c=controlCarrier.byNativeId(id)
+  if c then M._clearWeaponInput(c.playerIndex()) end
+  M._splitGround.destroyedHost(id)
+  if controlCarrier.contains(id) then
+    M._actionMasks.setVehicle(controlCarrier.playerIndex(),nil)
+  end
   if missionVehicle.getLogging() and missionVehicle.active() then missionVehicle.trace('vehicle.destroyed','id=%s',tostring(id)) end
   vehicleGrabber.cancelNative(id)
   M._pursuitRemoved('native',id)
@@ -4738,15 +6030,26 @@ function M.onVehicleDestroyed(id)
   clearNativeVehicleFire(id)
   if carrierSpawnProbe and carrierSpawnProbe.id==id then carrierSpawnProbe=nil end
   if carrierSwitchPending and carrierSwitchPending.id==id then carrierSwitchPending=nil end
-  if carrierCameraRebind and carrierCameraRebind.carrierId==id then carrierCameraRebind=nil end
-  vehicleCycler.nativeDestroyed(id,missionVehicle.active())
+  vehicleCycler.nativeDestroyed(id,missionVehicle.active() or core_multiseat.isApplyingConfiguration() or core_multiseat.isConfigurationEditActive())
   playerAtlasCollision.onVehicleLifecycle(id)
   saFleet.onVehicleDestroyed(id)
 end
 
 function M.onExtensionUnloaded()
+  vehicleRuntimeSettings.flush()
+  M.closeCarConfigView()
+  M._carConfigLauncher.clear()
+  M._pauseHighlight.clear()
+  M._nativeDelete.clear()
+  M._nativeClone.clear("lifecycle")
+  M._nativeConfigSpawn.clear()
+  M._mapActive=false
+  M._carrierCamera.clear()
+  M._splitGround.stop("extension_unload",true)
+  M._splitAudioRecovery.stop()
   M._releasePursuitCamera(true)
-  ambientStart.frames=0;ambientStart.error=nil
+  ambientStart.queuedTimer=nil;ambientStart.frames=0;ambientStart.onlyPath=nil;ambientStart.startDisabled=nil;ambientStart.error=nil
+  guihooks.trigger('EnvTrafficTrafficChanged')
   extensions.unload("envTrafficShaderAtlas")
   M.dragOpponentDial.clear()
   M.pmCollision.cancel()
@@ -4759,8 +6062,8 @@ function M.onExtensionUnloaded()
   remoteView=nil
   managedAI.clear()
   cosmeticsGizmo.disable()
-  carrierSwitchPending=nil;carrierSpawnProbe=nil;carrierCameraRebind=nil
-  clearResetBurst()
+  carrierSwitchPending=nil;carrierSpawnProbe=nil
+  clearRecoveryState()
   walkingEntry.reset()
   pmMaterialFirst.reset()
   vehicleCycler.reset()
@@ -4783,8 +6086,7 @@ function M.onExtensionUnloaded()
   customSfx.destroy()
   skidmarks.clear()
   aircraftComponents.resetDebris()
-  primaryFireHeld=false
-  secondaryFireHeld=false
+  M._clearWeaponInput()
   tankShell.clear()
   explosionBody.destroy()
   destructionVfx.destroy()
@@ -4808,7 +6110,19 @@ function M.onExtensionUnloaded()
   driverFocus.setProvider(nil)
   roadWidthViewer.reset()
   require("envTraffic/traffic/roadPolicy").resetMap()
-  logI("EnvTraffic V258 unloaded")
+  M._actionMasks.clear()
+  logI("EnvTraffic V1484 unloaded")
+end
+
+-- Stable engine hooks: additional timing only during explicit startup captures.
+do
+  for _,key in ipairs({'onUpdate','onPreRender','_vluaTrafficPoseFlatBatch','_vluaTrafficPose'}) do
+    local original=M[key]
+    M[key]=function(...)
+      if ambientStartup.active then return ambientStartup.observe(key,original,...) end
+      return original(...)
+    end
+  end
 end
 
 return M

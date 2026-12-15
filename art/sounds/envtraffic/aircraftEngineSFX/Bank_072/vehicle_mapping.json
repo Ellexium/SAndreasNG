@@ -1,0 +1,22 @@
+{
+  "bank_id": 78,
+  "bank_name": "HOVERCRAFT_P",
+  "genrl_bank_index_zero_based": 71,
+  "genrl_bank_number_one_based": 72,
+  "source_folder": "Bank_072",
+  "source_numbering_offset": 6,
+  "bank_scope": "vehicle_table",
+  "vehicles": [
+    {
+      "model_id": 539,
+      "model": "vortex",
+      "audio_type": "AE_SPECIAL",
+      "player_bank": "HOVERCRAFT_P",
+      "dummy_bank": "HOVERCRAFT_D",
+      "bank_role": "player_bank"
+    }
+  ],
+  "source": "https://github.com/gta-reversed/gta-reversed/blob/master/source/game_sa/Audio/Entities/AEVehicleAudioEntity.VehicleAudioSettings.h",
+  "runtime_source": "https://github.com/gta-reversed/gta-reversed/blob/master/source/game_sa/Audio/Entities/AEVehicleAudioEntity.cpp",
+  "notes": ""
+}

@@ -158,6 +158,12 @@ end
 local function stop(n)
   if n.active then n.object:setActive(false);n.active=false end
 end
+function M.suspend(id)
+  local group=groups[id]
+  if not group then return end
+  for _,n in ipairs(group.sprayNodes) do stop(n) end
+  for _,n in ipairs(group.impactNodes) do stop(n) end
+end
 function M.release(id)
   local group=groups[id]
   if not group then return end

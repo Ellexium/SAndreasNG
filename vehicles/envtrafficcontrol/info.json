@@ -2,7 +2,7 @@
   "Name": "Vehicle Control",
   "Brand": "SAndreasNG",
   "Author": "EnvTraffic",
-  "Type": "Prop",
-  "Description": "Invisible fixed collisionless native player anchor for GELua controls and camera. Not a traffic worker or sound emitter.",
+  "Type": "SAndreasNG",
+  "Description": "Invisible fixed collisionless native player anchor for GELua controls and camera.",
   "default_pc": "base"
 }

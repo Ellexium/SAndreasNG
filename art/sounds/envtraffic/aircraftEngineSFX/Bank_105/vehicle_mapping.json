@@ -1,0 +1,13 @@
+{
+  "bank_id": 111,
+  "bank_name": "RC_PLANE_P",
+  "genrl_bank_index_zero_based": 104,
+  "genrl_bank_number_one_based": 105,
+  "source_folder": "Bank_105",
+  "source_numbering_offset": 6,
+  "bank_scope": "reserve_unverified_usage",
+  "vehicles": [],
+  "source": "https://github.com/gta-reversed/gta-reversed/blob/master/source/game_sa/Audio/Entities/AEVehicleAudioEntity.VehicleAudioSettings.h",
+  "runtime_source": "https://github.com/gta-reversed/gta-reversed/blob/master/source/game_sa/Audio/Entities/AEVehicleAudioEntity.cpp",
+  "notes": ""
+}

@@ -1,0 +1,166 @@
+{
+  "bank_id": 138,
+  "bank_name": "VEHICLE_GEN",
+  "genrl_bank_index_zero_based": 131,
+  "genrl_bank_number_one_based": 132,
+  "source_folder": "Bank_132",
+  "source_numbering_offset": 6,
+  "bank_scope": "shared_runtime",
+  "vehicles": [
+    {
+      "model_id": 417,
+      "model": "leviathn",
+      "audio_type": "AE_AIRCRAFT_HELICOPTER",
+      "player_bank": "APACHE",
+      "dummy_bank": null,
+      "bank_role": "shared_aircraft_runtime"
+    },
+    {
+      "model_id": 425,
+      "model": "hunter",
+      "audio_type": "AE_AIRCRAFT_HELICOPTER",
+      "player_bank": "APACHE",
+      "dummy_bank": null,
+      "bank_role": "shared_aircraft_runtime"
+    },
+    {
+      "model_id": 447,
+      "model": "seaspar",
+      "audio_type": "AE_AIRCRAFT_HELICOPTER",
+      "player_bank": "R22",
+      "dummy_bank": null,
+      "bank_role": "shared_aircraft_runtime"
+    },
+    {
+      "model_id": 460,
+      "model": "skimmer",
+      "audio_type": "AE_AIRCRAFT_PLANE",
+      "player_bank": "SINGLEPROP",
+      "dummy_bank": "FASTPROP_D",
+      "bank_role": "shared_aircraft_runtime"
+    },
+    {
+      "model_id": 469,
+      "model": "sparrow",
+      "audio_type": "AE_AIRCRAFT_HELICOPTER",
+      "player_bank": "R22",
+      "dummy_bank": null,
+      "bank_role": "shared_aircraft_runtime"
+    },
+    {
+      "model_id": 476,
+      "model": "rustler",
+      "audio_type": "AE_AIRCRAFT_PLANE",
+      "player_bank": "FASTPROP",
+      "dummy_bank": "FASTPROP_D",
+      "bank_role": "shared_aircraft_runtime"
+    },
+    {
+      "model_id": 487,
+      "model": "maverick",
+      "audio_type": "AE_AIRCRAFT_HELICOPTER",
+      "player_bank": "MAVERICK",
+      "dummy_bank": null,
+      "bank_role": "shared_aircraft_runtime"
+    },
+    {
+      "model_id": 488,
+      "model": "vcnmav",
+      "audio_type": "AE_AIRCRAFT_HELICOPTER",
+      "player_bank": "MAVERICK",
+      "dummy_bank": null,
+      "bank_role": "shared_aircraft_runtime"
+    },
+    {
+      "model_id": 497,
+      "model": "polmav",
+      "audio_type": "AE_AIRCRAFT_HELICOPTER",
+      "player_bank": "MAVERICK",
+      "dummy_bank": null,
+      "bank_role": "shared_aircraft_runtime"
+    },
+    {
+      "model_id": 511,
+      "model": "beagle",
+      "audio_type": "AE_AIRCRAFT_PLANE",
+      "player_bank": "TWINPROP",
+      "dummy_bank": "TWINPROP_D",
+      "bank_role": "shared_aircraft_runtime"
+    },
+    {
+      "model_id": 512,
+      "model": "cropdust",
+      "audio_type": "AE_AIRCRAFT_PLANE",
+      "player_bank": "SINGLEPROP",
+      "dummy_bank": "FASTPROP_D",
+      "bank_role": "shared_aircraft_runtime"
+    },
+    {
+      "model_id": 513,
+      "model": "stunt",
+      "audio_type": "AE_AIRCRAFT_PLANE",
+      "player_bank": "FASTPROP",
+      "dummy_bank": "FASTPROP_D",
+      "bank_role": "shared_aircraft_runtime"
+    },
+    {
+      "model_id": 519,
+      "model": "shamal",
+      "audio_type": "AE_AIRCRAFT_PLANE",
+      "bank_role": "shared_jet_runtime"
+    },
+    {
+      "model_id": 520,
+      "model": "hydra",
+      "audio_type": "AE_AIRCRAFT_PLANE",
+      "bank_role": "shared_jet_runtime"
+    },
+    {
+      "model_id": 548,
+      "model": "cargobob",
+      "audio_type": "AE_AIRCRAFT_HELICOPTER",
+      "player_bank": "APACHE",
+      "dummy_bank": null,
+      "bank_role": "shared_aircraft_runtime"
+    },
+    {
+      "model_id": 553,
+      "model": "nevada",
+      "audio_type": "AE_AIRCRAFT_PLANE",
+      "player_bank": "TWINPROP",
+      "dummy_bank": "TWINPROP_D",
+      "bank_role": "shared_aircraft_runtime"
+    },
+    {
+      "model_id": 563,
+      "model": "raindanc",
+      "audio_type": "AE_AIRCRAFT_HELICOPTER",
+      "player_bank": "APACHE",
+      "dummy_bank": null,
+      "bank_role": "shared_aircraft_runtime"
+    },
+    {
+      "model_id": 577,
+      "model": "at400",
+      "audio_type": "AE_AIRCRAFT_PLANE",
+      "bank_role": "shared_jet_runtime"
+    },
+    {
+      "model_id": 592,
+      "model": "androm",
+      "audio_type": "AE_AIRCRAFT_PLANE",
+      "bank_role": "shared_jet_runtime"
+    },
+    {
+      "model_id": 593,
+      "model": "dodo",
+      "audio_type": "AE_AIRCRAFT_PLANE",
+      "player_bank": "SINGLEPROP",
+      "dummy_bank": "FASTPROP_D",
+      "bank_role": "shared_aircraft_runtime"
+    }
+  ],
+  "source": "https://github.com/gta-reversed/gta-reversed/blob/master/source/game_sa/Audio/Entities/AEVehicleAudioEntity.VehicleAudioSettings.h",
+  "runtime_source": "https://github.com/gta-reversed/gta-reversed/blob/master/source/game_sa/Audio/Entities/AEVehicleAudioEntity.cpp",
+  "notes": ""
+}

@@ -1,0 +1,36 @@
+{
+  "bank_id": 88,
+  "bank_name": "MODEL_T_D",
+  "genrl_bank_index_zero_based": 81,
+  "genrl_bank_number_one_based": 82,
+  "source_folder": "Bank_082",
+  "source_numbering_offset": 6,
+  "vehicles": [
+    {
+      "model_id": 478,
+      "model": "walton",
+      "audio_type": "AE_CAR",
+      "player_bank": "MODEL_T_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 486,
+      "model": "dozer",
+      "audio_type": "AE_CAR",
+      "player_bank": "MODEL_T_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 531,
+      "model": "tractor",
+      "audio_type": "AE_CAR",
+      "player_bank": "MODEL_T_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    }
+  ],
+  "source": "https://raw.githubusercontent.com/gta-reversed/gta-reversed/master/source/game_sa/Audio/Entities/AEVehicleAudioEntity.VehicleAudioSettings.h",
+  "notes": ""
+}

@@ -158,22 +158,28 @@ local function sampleUnionHull(s,shape)
   end
   -- Terra currently returns only submerged surfaces. Query at a point
   -- below the lowest hull element, rather than at its elevated origin.
-  local surface=waterSurface(s.pos.x,s.pos.y,lowerZ-.05)
+  local surface,_,_,_,_,gx,gy,mean,_,bound=terra.waterWaveAt(s.pos.x,s.pos.y,lowerZ-.05,false,true)
   if not surface then return 0,nil,0 end
   local volume=0
   local moment=v()
   local wet=0
   for _,col in ipairs(columns) do
     local p=add(s.pos,worldV(s,v(col.x,col.y,0)))
+    -- A bounded tangent-plane approximation avoids another native query for
+    -- each disjoint hull column. Do not extrapolate past the wave envelope.
+    local columnSurface=surface
+    if bound and bound>0 then
+      columnSurface=clamp(surface+gx*(p.x-s.pos.x)+gy*(p.y-s.pos.y),mean-bound,mean+bound)
+    end
     local total=0
     local firstZ=0
     for _,interval in ipairs(col.intervals) do
       local lo,hi=interval[1],interval[2]
       if s.up.z>1e-6 then
-        hi=min(hi,(surface-p.z)/s.up.z)
+        hi=min(hi,(columnSurface-p.z)/s.up.z)
       elseif s.up.z < -1e-6 then
-        lo=max(lo,(surface-p.z)/s.up.z)
-      elseif p.z>surface then
+        lo=max(lo,(columnSurface-p.z)/s.up.z)
+      elseif p.z>columnSurface then
         hi=lo
       end
       if hi>lo then
@@ -209,7 +215,7 @@ local function sampleHull(s)
       local world=add(s.pos,worldV(s,v(sp[1],sp[2],sp[3])))
       -- Sampling from the lower surface works with Terra's submerged-only
       -- reports even while the boat origin and sphere center remain dry.
-      local surface=waterSurface(world.x,world.y,world.z-radius)
+      local surface=terra.waterWaveSurfaceAt(world.x,world.y,world.z-radius)
       local fraction,cap=0,0
       if surface then fraction,cap=sphereSubmersion(surface,world.z,radius) end
       -- Radius cubed is proportional to actual COL sphere volume; common

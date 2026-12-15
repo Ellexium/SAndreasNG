@@ -1,0 +1,54 @@
+{
+  "bank_id": 54,
+  "bank_name": "FASTPROP_D",
+  "genrl_bank_index_zero_based": 47,
+  "genrl_bank_number_one_based": 48,
+  "source_folder": "Bank_048",
+  "source_numbering_offset": 6,
+  "bank_scope": "vehicle_table",
+  "vehicles": [
+    {
+      "model_id": 460,
+      "model": "skimmer",
+      "audio_type": "AE_AIRCRAFT_PLANE",
+      "player_bank": "SINGLEPROP",
+      "dummy_bank": "FASTPROP_D",
+      "bank_role": "dummy_bank"
+    },
+    {
+      "model_id": 476,
+      "model": "rustler",
+      "audio_type": "AE_AIRCRAFT_PLANE",
+      "player_bank": "FASTPROP",
+      "dummy_bank": "FASTPROP_D",
+      "bank_role": "dummy_bank"
+    },
+    {
+      "model_id": 512,
+      "model": "cropdust",
+      "audio_type": "AE_AIRCRAFT_PLANE",
+      "player_bank": "SINGLEPROP",
+      "dummy_bank": "FASTPROP_D",
+      "bank_role": "dummy_bank"
+    },
+    {
+      "model_id": 513,
+      "model": "stunt",
+      "audio_type": "AE_AIRCRAFT_PLANE",
+      "player_bank": "FASTPROP",
+      "dummy_bank": "FASTPROP_D",
+      "bank_role": "dummy_bank"
+    },
+    {
+      "model_id": 593,
+      "model": "dodo",
+      "audio_type": "AE_AIRCRAFT_PLANE",
+      "player_bank": "SINGLEPROP",
+      "dummy_bank": "FASTPROP_D",
+      "bank_role": "dummy_bank"
+    }
+  ],
+  "source": "https://github.com/gta-reversed/gta-reversed/blob/master/source/game_sa/Audio/Entities/AEVehicleAudioEntity.VehicleAudioSettings.h",
+  "runtime_source": "https://github.com/gta-reversed/gta-reversed/blob/master/source/game_sa/Audio/Entities/AEVehicleAudioEntity.cpp",
+  "notes": ""
+}

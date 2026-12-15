@@ -1,6 +1,8 @@
 -- DynamicDecalMgr-based manual tire trails. Rendering only; no tire forces or VLua jobs.
 local M={}
 local settings=require('envTraffic/config/skidmarkSettings')
+local lod=require('envTraffic/presentation/lod')
+local views={}
 local surfaces=require('envTraffic/physics/surfaceTypes')
 local sqrt,abs,max,min,floor,cos,sin=math.sqrt,math.abs,math.max,math.min,math.floor,math.cos,math.sin
 local texture='art/decals/envtraffic/skid_tire.png'
@@ -9,8 +11,9 @@ local anchors={}
 local pool,poolSize={},0
 local elapsed=0
 local palette,paletteOpacity={},-1
+local distancePalette,distancePaletteOpacity={},-1
 local totals={created=0,submitted=0,dropped=0}
-local lastPosition,lastContact
+local lastContact
 local rendererValidated,rendererError=false,nil
 local function wheelKey(owner,index)
   return tostring(tonumber(owner) or 0)..':'..tostring(index)
@@ -30,7 +33,7 @@ function M.clear()
   marks,head,count={},0,0
   pool,poolSize={},0
   clearAnchors()
-  lastContact,lastPosition=nil,nil
+  lastContact=nil
   rendererValidated,rendererError=false,nil
   totals.created,totals.submitted,totals.dropped=0,0,0
 end
@@ -96,7 +99,6 @@ local function extendTrail(id,x,y,z,width,intensity,cfg)
   else
     anchors[id]={x=x,y=y,z=z}
   end
-  lastPosition={x=x,y=y,z=z}
 end
 function M.observe(state,contacts,wheelWidths,dualRearOffsets,owner)
   local cfg=settings.get()
@@ -146,6 +148,24 @@ local function colors(opacity)
   paletteOpacity=opacity
   for i=1,16 do palette[i]=ColorF(0.025,0.025,0.025,opacity*(0.24+0.76*i/16)) end
 end
+local function distanceColors(opacity)
+  if opacity==distancePaletteOpacity then return end
+  distancePaletteOpacity=opacity
+  for i=1,64 do distancePalette[i]=ColorF(0.025,0.025,0.025,opacity*i/64) end
+end
+-- Shared decals cannot use a primary-camera fade in split-screen.
+local function splitDistanceSquared(m,fadeStartSq)
+  if not views.complete then return 0 end
+  local nearest=math.huge
+  for i=1,views.count do
+    local p=views[i].pos
+    local dx,dy=m.x-p.x,m.y-p.y
+    local d=dx*dx+dy*dy
+    if d<=fadeStartSq then return d end
+    if d<nearest then nearest=d end
+  end
+  return nearest
+end
 local function ensureSlot(i)
   if i<=poolSize then return end
   pool[i]={texture=texture,position=vec3(0,0,0),forwardVec=vec3(0,1,0),
@@ -159,14 +179,16 @@ function M.onPreRender()
   totals.submitted=0
   local mgr=Engine and Engine.Render and Engine.Render.DynamicDecalMgr
   if not (mgr and mgr.addDecals and vec3 and ColorF) then return end
-  local cam
-  if type(getCameraPosition)=='function' then
-    local ok,pos=pcall(getCameraPosition)
-    if ok and pos then cam=pos end
-  end
-  if not cam then cam=lastPosition end
+  lod.collectCameras(views)
   colors(cfg.opacity)
-  local radius2=cfg.drawDistanceM*cfg.drawDistanceM
+  local radius=cfg.drawDistanceM
+  local radius2=radius*radius
+  local fadeStart=radius*0.82
+  local fadeStartSq=fadeStart*fadeStart
+  local split=views.split
+  -- Keep the native fade outside the playable range while Lua owns split admission.
+  local nativeStart,nativeEnd=fadeStart,radius
+  if split then nativeStart,nativeEnd=1000000,2000000 end
   local idx=0
   local ageFade=min(10,cfg.lifetimeS*0.3)
   for i=1,count do
@@ -174,18 +196,31 @@ function M.onPreRender()
     if m then
       local age=elapsed-m.time
       if age>=0 and age<cfg.lifetimeS then
-        local dx,dy=cam and m.x-cam.x or 0,cam and m.y-cam.y or 0
-        if dx*dx+dy*dy<=radius2 then
-          idx=idx+1;ensureSlot(idx)
-          local e=pool[idx]
-          e.position:set(m.x,m.y,m.z)
-          e.forwardVec:set(m.dx,m.dy,0)
-          e.scale:set(m.width,m.length,cfg.projectionDepthM)
-          e.fadeStart=cfg.drawDistanceM*0.82
-          e.fadeEnd=cfg.drawDistanceM
+        local distanceSq=split and splitDistanceSquared(m,fadeStartSq)
+        local admitted
+        if split then admitted=distanceSq<radius2
+        else admitted=lod.withinCameraDistance(views,m.x,m.y,nil,radius2) end
+        if admitted then
           local fade=age>cfg.lifetimeS-ageFade and (cfg.lifetimeS-age)/ageFade or 1
           local level=max(1,min(16,floor((0.2+0.8*m.intensity)*fade*16+0.5)))
-          e.color=palette[level]
+          local color=palette[level]
+          if split and distanceSq>fadeStartSq then
+            local distanceFade=(radius-sqrt(distanceSq))/(radius-fadeStart)
+            local distanceLevel=floor((0.24+0.76*level/16)*distanceFade*64+0.5)
+            if distanceLevel>0 then
+              distanceColors(cfg.opacity)
+              color=distancePalette[distanceLevel]
+            else color=nil end
+          end
+          if color then
+            idx=idx+1;ensureSlot(idx)
+            local e=pool[idx]
+            e.position:set(m.x,m.y,m.z)
+            e.forwardVec:set(m.dx,m.dy,0)
+            e.scale:set(m.width,m.length,cfg.projectionDepthM)
+            e.fadeStart,e.fadeEnd=nativeStart,nativeEnd
+            e.color=color
+          end
         end
       end
     end

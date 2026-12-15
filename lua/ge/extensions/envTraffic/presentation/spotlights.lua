@@ -615,7 +615,7 @@ local function updateSlot(slot,source,def,pose,drop,flags)
   return lit
 end
 function M.beginManualFrame()
-  byType.manual={}
+  table.clear(byType.manual)
 end
 function M.updateManual(def,pose,headlights,drop,signals,owner,entityId)
   if profiler.isEnabled() then spotDiag.manualCalls=spotDiag.manualCalls+1 end
@@ -643,7 +643,7 @@ function M.clearManual(entityId)
 end
 function M.updateFleet(cars,reference,isNight,visualsEnabled,clock)
   if profiler.isEnabled() then spotDiag.fleetCalls=spotDiag.fleetCalls+1 end
-  counts.fleet=0;byType.traffic={}
+  counts.fleet=0;table.clear(byType.traffic)
   if not visualsEnabled then
     for _,slot in pairs(fleetById) do hideSlot(slot) end
     return
@@ -701,14 +701,14 @@ end
 
 function M.clearFleet()
   for id,slot in pairs(fleetById) do removeSlot(slot);fleetById[id]=nil end
-  counts.fleet=0;byType.traffic={}
+  counts.fleet=0;table.clear(byType.traffic)
 end
 function M.setEnabled(v)
   settings.enabled=v==true
   if not settings.enabled then
     for _,slot in pairs(fleetById) do hideSlot(slot) end
     for _,slot in pairs(manualSlots) do hideSlot(slot) end
-    counts.fleet=0;counts.manual=0;byType.traffic={};byType.manual={}
+    counts.fleet=0;counts.manual=0;table.clear(byType.traffic);table.clear(byType.manual)
   end
   saveTuning()
   return settings.enabled
@@ -818,6 +818,9 @@ function M.setTrafficIndicatorTest(v)
 end
 function M.getSnapshot()
   local traffic,manual,groupControls={},{},{}
+  local trafficCounts,manualCounts={},{}
+  for group,n in pairs(byType.traffic) do trafficCounts[group]=n end
+  for group,n in pairs(byType.manual) do manualCounts[group]=n end
   for _,typ in ipairs(types) do traffic[typ]=settings.traffic[typ];manual[typ]=settings.manual[typ] end
   for _,group in ipairs(groupsOrder) do
     groupControls[group]={rangeMeters=rangeFor(group),intensityCd=intensityFor(group),
@@ -826,7 +829,7 @@ function M.getSnapshot()
       customIntensity=settings.groupIntensities[group]~=nil}
   end
   return {enabled=settings.enabled,fleetActive=counts.fleet,manualActive=counts.manual,
-    traffic=traffic,manual=manual,byType={traffic=byType.traffic,manual=byType.manual},
+    traffic=traffic,manual=manual,byType={traffic=trafficCounts,manual=manualCounts},
     groupControls=groupControls,
     licensePlateTuning=settings.licensePlateTuning,
     objects=counts.objects,failed=counts.failed,rangeMeters=settings.rangeMeters,

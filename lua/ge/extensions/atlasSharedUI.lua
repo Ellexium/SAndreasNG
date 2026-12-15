@@ -10,7 +10,8 @@ local keys={
   'interiorShield','surfaceDepth','minReceiverMass','massBias',
   'damageScale','pushScale','rotationScale','impactBudget','impactBudgetWindow',
   'heavyCarryStrength','heavyCarryStartKg','heavyCarryFullKg','heavyCarrySpeedMS',
-  'heavyDirectionalStrength','heavyDirectionalYawScale','heavyDirectionalSpeedMS'
+  'heavyDirectionalStrength','heavyDirectionalYawScale','heavyDirectionalSpeedMS',
+  'propRestitution','propSpeed','propUpSpeed'
 }
 local sliders={}
 local shieldPtr=im.BoolPtr(defaults.interiorShield>=0.5)
@@ -89,7 +90,7 @@ function M.onUpdate()
   if not visible[0] then return end
   im.SetNextWindowSize(im.ImVec2(670,575),im.Cond_FirstUseEver)
   if im.Begin('Atlas - JBeam Impact Tuner',visible) then
-    im.TextUnformatted('Atlas V049 | EnvTraffic JBeam reaction tuning')
+    im.TextUnformatted('Atlas V062 | EnvTraffic JBeam reaction tuning')
     im.TextWrapped('Local body deformation and whole-car recoil can now be tuned independently. Changes are live, and old saved tunings gain the new defaults. Only the solver mass settings alter worker-side collision calculations.')
     im.Separator()
     if im.BeginTabBar('##AtlasImpactTabs') then
@@ -175,6 +176,15 @@ function M.onUpdate()
           local t=atlas.getReactionTuning('envTraffic')
           im.Text(string.format('JBeam: %.0f kg | Worker: %.0f kg | Turn proxy: %.0f',nativeMass,nativeMass*t.solverMassScale,nativeMass*t.solverMassScale*t.turnMassFactor))
         end
+        im.EndTabItem()
+      end
+      if im.BeginTabItem('Props') then
+        im.TextWrapped('Movement-oriented response for native Prop models. Native cars retain their existing settings.')
+        sliderFloat('propRestitution','Prop restitution',0,0.5,'%.2f')
+        sliderFloat('propSpeed','Prop velocity limit (m/s)',1,40,'%.1f',
+          'Limits collision-induced speed and each velocity gain. Existing faster motion is not forcibly stopped.')
+        sliderFloat('propUpSpeed','Prop upward velocity limit (m/s)',0,15,'%.1f',
+          'Limits collision-induced upward motion, including overlapping blast pulses.')
         im.EndTabItem()
       end
       if im.BeginTabItem('Diagnostics') then

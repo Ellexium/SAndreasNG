@@ -1,0 +1,46 @@
+{
+  "bank_id": 13,
+  "bank_name": "APACHE_D",
+  "genrl_bank_index_zero_based": 6,
+  "genrl_bank_number_one_based": 7,
+  "source_folder": "Bank_007",
+  "source_numbering_offset": 6,
+  "bank_scope": "shared_runtime",
+  "vehicles": [
+    {
+      "model_id": 417,
+      "model": "leviathn",
+      "audio_type": "AE_AIRCRAFT_HELICOPTER",
+      "player_bank": "APACHE",
+      "dummy_bank": null,
+      "bank_role": "ai_helicopter_runtime"
+    },
+    {
+      "model_id": 425,
+      "model": "hunter",
+      "audio_type": "AE_AIRCRAFT_HELICOPTER",
+      "player_bank": "APACHE",
+      "dummy_bank": null,
+      "bank_role": "ai_helicopter_runtime"
+    },
+    {
+      "model_id": 548,
+      "model": "cargobob",
+      "audio_type": "AE_AIRCRAFT_HELICOPTER",
+      "player_bank": "APACHE",
+      "dummy_bank": null,
+      "bank_role": "ai_helicopter_runtime"
+    },
+    {
+      "model_id": 563,
+      "model": "raindanc",
+      "audio_type": "AE_AIRCRAFT_HELICOPTER",
+      "player_bank": "APACHE",
+      "dummy_bank": null,
+      "bank_role": "ai_helicopter_runtime"
+    }
+  ],
+  "source": "https://github.com/gta-reversed/gta-reversed/blob/master/source/game_sa/Audio/Entities/AEVehicleAudioEntity.VehicleAudioSettings.h",
+  "runtime_source": "https://github.com/gta-reversed/gta-reversed/blob/master/source/game_sa/Audio/Entities/AEVehicleAudioEntity.cpp",
+  "notes": ""
+}

@@ -141,12 +141,13 @@ function M.create(asset)
   local selected=#palette>0 and palette[math.random(#palette)]
   o.paintColors=asset.customColors or (selected and selected.rgb) or {{180,190,205},{180,190,205}}
   o.paintBindings={}
+  o.paintOriginals={}
   local function matFor(src)
     src=tostring(src or '')
     if o.defs and o.defs[src] then
       local name=('envTraffic_boat_%s_%s_%s_%s'):format(asset.model,
         tostring(asset.instanceId or 0),src:gsub('[^%w_]','_'),'material')
-      local registered=materials.register(name,o.defs[src],o.materialNames,o.runtimeMaterials,o.paintColors,asset.customFinish,true,nil,true)
+      local registered=materials.register(name,o.defs[src],o.materialNames,o.runtimeMaterials,o.paintColors,asset.customFinish,true,nil,true,o.paintOriginals)
       if registered and materials.paintSlot(o.defs[src]) then o.paintBindings[registered]=o.defs[src] end
       return registered or materialFallback('body','0.28 0.4 0.5 1')
     end
@@ -224,18 +225,11 @@ function M.update(o,s,dt)
 end
 function M.applyPaint(o,colors,finish)
   if not o then return false,'Vehicle visuals are not initialized' end
-  for name,def in pairs(o.paintBindings) do materials.recolor(name,def,colors,finish) end
+  for name,def in pairs(o.paintBindings) do materials.recolor(name,def,colors,finish,o.paintOriginals and o.paintOriginals[name]) end
   o.paintColors=colors
   o.asset.customColors=colors
   o.asset.customFinish=finish
   return true
-end
-function M.rebindCollisionMeshes(o,replacements)
-  if not o then return end
-  local rebind=pmMaterialFirst.rebindFields
-  rebind(o,replacements)
-  rebind(o.objects,replacements)
-  for _,row in ipairs(o.attachments) do rebind(row,replacements) end
 end
 
 function M.destroy(o)

@@ -15,7 +15,7 @@ local damageTuning=require('envTraffic/config/aircraftDamageTuning')
 local min,max,abs,sqrt,exp=math.min,math.max,math.abs,math.sqrt,math.exp
 local function clamp(x,a,b) return max(a,min(b,x)) end
 local function surfaceAt(x,y,z)
-  return terra.waterSurfaceAt(x,y,z)
+  return terra.waterWaveSurfaceAt(x,y,z)
 end
 local function dry(s,dt)
   s.waterImmersion=0;s.waterWetSamples=0
@@ -229,6 +229,11 @@ function M.apply(s,dt,kind)
     local pitchedResistance=pitch*penetration
     local resistance=clamp(max(deepResistance,pitchedResistance),0,1)
     local skimH=.25+min(speed*.035,1.4)
+    local waterTuning=tuning.values()
+    if speed<waterTuning.seaplanePlaningSpeedMps then
+      local t=speed/waterTuning.seaplanePlaningSpeedMps
+      skimH=skimH+waterTuning.seaplaneLowSpeedDrag*(1-t*t*(3-2*t))
+    end
     local skimV=1+min(abs(vz)*.16,2)
     local submergedH=19+min(speed*.65,14)
     local submergedV=15+min(abs(vz)*1.2,10)

@@ -8,7 +8,7 @@ local pmMaterialFirst=require('envTraffic/presentation/pmMaterialFirst')
 local P=require('envTraffic/physics/airplanePhysics')
 local landingGear=require('envTraffic/physics/aircraftLandingGear')
 local gearPlacementSettings=require('envTraffic/config/gearPlacementSettings')
-local powerSettings=require('envTraffic/audio/customSfxSettings')
+local powerSettings=require('envTraffic/config/vehicleRuntimeSettings')
 local sin,cos,pi,exp,sqrt=math.sin,math.cos,math.pi,math.exp,math.sqrt
 local serial=0
 local function isStructuralMesh(name)
@@ -276,13 +276,14 @@ function M.create(asset,geometry)
   local selected=#valid>0 and valid[math.random(#valid)]
   o.paintColors=asset.customColors or (selected and selected.rgb) or {{180,190,205},{180,190,205}}
   o.paintBindings={}
+  o.paintOriginals={}
   local paletteKey=selected and ('c'..selected.index) or 'default'
   local function matFor(src)
     src=tostring(src or '')
     if o.defs and o.defs[src] then
       local name='envTraffic_aircraft_'..kind..'_'..asset.model..'_'..paletteKey..'_'..
         src:gsub('[^%w_]','_')..'_'..tostring(asset.instanceId or 0)
-      local registered=materials.register(name,o.defs[src],o.materialNames,o.runtimeMaterials,o.paintColors,asset.customFinish,true,nil,true)
+      local registered=materials.register(name,o.defs[src],o.materialNames,o.runtimeMaterials,o.paintColors,asset.customFinish,true,nil,true,o.paintOriginals)
       if registered and materials.paintSlot(o.defs[src]) then o.paintBindings[registered]=o.defs[src] end
       return registered or materialFallback('body','0.28 0.4 0.5 1')
     end
@@ -368,6 +369,20 @@ function M.create(asset,geometry)
         local frame=frames[partName]
         local pivot=gearParts[partName] and gearParts[partName].pivot or
           ((frame and vecFrom(frame.pivotBeam)) or centerOf({part}))
+        local hingeAxis
+        if kind=='plane' and (role=='aileron' or role=='elevator' or role=='rudder' or role=='flap' or role=='auxiliaryPitch') then
+          local data=componentRegistry.resolve(asset.descriptor,partName).data
+          local hinge=data and data.controlHinge
+          local hp=type(hinge)=='table' and vecFrom(hinge.pivotBeam)
+          local ha=type(hinge)=='table' and vecFrom(hinge.axisBeam)
+          if hp and ha then
+            local len=sqrt(ha.x*ha.x+ha.y*ha.y+ha.z*ha.z)
+            if len>.99 and len<1.01 and hp.x==hp.x and hp.y==hp.y and hp.z==hp.z then
+              pivot=hp
+              hingeAxis=P.v(ha.x/len,ha.y/len,ha.z/len)
+            end
+          end
+        end
         local wheel=slot and geometry.wheels[slot]
         -- Additional DFF wheel meshes have no four-slot tire-solver ownership.
         -- A broad nearest-gear search wrongly parented Hydra's internal middle
@@ -388,8 +403,8 @@ function M.create(asset,geometry)
           if matchedScale then mesh:setScale(matchedScale) end
           o.attachments[#o.attachments+1]={mesh=mesh,role=role,name=partName,
             bounds=bounds(piece.part),
-            controlSign=role=='aileron' and ((partName:find('_l',1,true) or (inferredAilerons[partName] and piecePivot.x<0)) and -1 or 1) or nil,
-            pivot=piecePivot,steerPivot=split and pivot,spinning=piece.spinning,
+            controlSign=role=='aileron' and ((partName:find('_l',1,true) or (not partName:find('_r',1,true) and ((hingeAxis and piecePivot.x>0) or (not hingeAxis and inferredAilerons[partName] and piecePivot.x<0)))) and -1 or 1) or nil,
+            pivot=piecePivot,hingeAxis=hingeAxis,hingeWorld=hingeAxis and P.v(),steerPivot=split and pivot,spinning=piece.spinning,
             gearPart=parentGear,gearDef=parentGear and gearParts[parentGear],
             wheelSlot=slot,wheelRadius=wheel and wheel.radius,spin=0,
             spinRate=0,angle=0,
@@ -513,7 +528,7 @@ function M.update(o,s,wheelVisual,dt)
   local surfaceInput=off and inp or (s.grounded and inp or s.filtered or inp)
   local frameDt=math.max(0,math.min(.10,dt or 0))
   local response=1-exp(-frameDt*9)
-  local spinCfg=powerSettings.get()
+  local spinCfg=powerSettings.getPower()
   local spinKind=o.asset.kind=='hovercraft' and 'hovercraft' or 'plane'
   local spinUp=spinCfg[spinKind..'SpinUpSeconds']
   local spinDown=spinCfg[spinKind..'SpinDownSeconds']
@@ -573,7 +588,22 @@ function M.update(o,s,wheelVisual,dt)
       local c,si=cos(a.spin),sin(a.spin)
       setAxis(x,r,u,c,si)
       setAxis(z,r,u,-si,c)
-    elseif a.role=='rudder' or a.role=='flap' then
+    elseif a.hingeAxis then
+      local input=a.role=='aileron' and (surfaceInput.roll or 0)*a.controlSign
+        or a.role=='rudder' and (surfaceInput.yaw or 0)
+        or a.role=='flap' and -(inp.flaps or 0)
+        or (surfaceInput.pitch or 0)
+      local wide=a.role=='rudder' or a.role=='flap'
+      local limit=wide and .4 or .3
+      local target=math.max(-limit,math.min(limit,input*(wide and .35 or .25)))
+      a.angle=a.angle+(target-a.angle)*response
+      local h,w=a.hingeAxis,a.hingeWorld
+      w.x=r.x*h.x+f.x*h.y+u.x*h.z
+      w.y=r.y*h.x+f.y*h.y+u.y*h.z
+      w.z=r.z*h.x+f.z*h.y+u.z*h.z
+      local c,si=cos(a.angle),sin(a.angle)
+      turnBasis(x,w,c,si);turnBasis(y,w,c,si);turnBasis(z,w,c,si)
+    elseif a.role=='rudder' or (a.role=='flap' and o.asset.kind=='hovercraft') then
       -- Hovercraft steering vanes follow yaw; fixed-wing flaps require a flap axis.
       local axis=a.role=='flap' and (o.asset.kind=='hovercraft' and
         (surfaceInput.yaw or 0) or (inp.flaps or 0)) or (surfaceInput.yaw or 0)
@@ -582,10 +612,11 @@ function M.update(o,s,wheelVisual,dt)
       local c,si=cos(a.angle),sin(a.angle)
       setAxis(x,r,f,c,si)
       setAxis(y,r,f,-si,c)
-    elseif a.role=='aileron' or a.role=='elevator' or a.role=='auxiliaryPitch' then
+    elseif a.role=='aileron' or a.role=='elevator' or a.role=='auxiliaryPitch' or a.role=='flap' then
       local axis=a.role=='aileron' and (surfaceInput.roll or 0)*a.controlSign or
-        (surfaceInput.pitch or 0)
-      local target=math.max(-.3,math.min(.3,axis*.25))
+        (a.role=='flap' and -(inp.flaps or 0) or (surfaceInput.pitch or 0))
+      local limit=a.role=='flap' and .4 or .3
+      local target=math.max(-limit,math.min(limit,axis*(a.role=='flap' and .35 or .25)))
       a.angle=a.angle+(target-a.angle)*response
       local c,si=cos(a.angle),sin(a.angle)
       setAxis(y,f,u,c,si)
@@ -833,19 +864,11 @@ function M.setDetachedStructuralParts(o,parts)
 end
 function M.applyPaint(o,colors,finish)
   if not o then return false,'Vehicle visuals are not initialized' end
-  for name,def in pairs(o.paintBindings) do materials.recolor(name,def,colors,finish) end
+  for name,def in pairs(o.paintBindings) do materials.recolor(name,def,colors,finish,o.paintOriginals and o.paintOriginals[name]) end
   o.paintColors=colors
   o.asset.customColors=colors
   o.asset.customFinish=finish
   return true
-end
-function M.rebindCollisionMeshes(o,replacements)
-  if not o then return end
-  local rebind=pmMaterialFirst.rebindFields
-  rebind(o,replacements)
-  rebind(o.objects,replacements)
-  for _,row in ipairs(o.attachments) do rebind(row,replacements) end
-  for _,row in pairs(o.structuralMeshes) do rebind(row,replacements) end
 end
 
 function M.destroy(o)

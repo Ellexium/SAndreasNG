@@ -295,6 +295,12 @@ function M.create(config,owner)
   state.points=lightSet(state,state.mode) or {}
   return state
 end
+function M.setMissionDormant(state,value)
+  if not state then return end
+  for id,obj in pairs(state.points) do
+    if state.states[id] then obj:setLightEnabled(not value) end
+  end
+end
 function M.setEnabled(state,enabled,car)
   if not state then return false end
   enabled=enabled==true

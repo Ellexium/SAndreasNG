@@ -1,0 +1,8 @@
+{
+  "devicetype": "xidevice",
+  "version": 1,
+  "bindings": [
+    {"action": "envTraffic_saTankControllerAim", "control": "btn_l"},
+    {"action": "envTraffic_saTankControllerFire", "control": "btn_r"}
+  ]
+}

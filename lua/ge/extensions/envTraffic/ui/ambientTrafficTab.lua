@@ -15,6 +15,8 @@ local ambientForwardPressure = im.IntPtr(100)
 local ambientForwardWindow = im.IntPtr(166)
 local decisionTimingPercent = im.IntPtr(40)
 local ambientAudioRadius = im.IntPtr(50)
+local ambientEngineCapacity=im.IntPtr(56)
+local ambientEngineGain=im.FloatPtr(.65)
 local ambientSearch = im.ArrayChar(128)
 local function renderAmbientControls(tf,audio,profileRows,snapshot)
   snapshot=snapshot or {}
@@ -86,7 +88,7 @@ local function renderAmbientControls(tf,audio,profileRows,snapshot)
     im.Text(string.format('Minimum capped at %.0f m by the %.0f m population radius.',
       minimum,standard.range or 500))
   end
-  im.TextWrapped('Visible-camera spawn rule: new vehicles within the minimum distance (166 m by default) are rejected; from that distance to the population radius, camera-visible spawns are allowed. Off-camera closer spawning keeps its existing distance/road rules. Above 40 km/h, forward placements also obey the minimum regardless of camera direction. Rear recycling is unchanged.')
+  im.TextWrapped('Near-visible placement checks every displayed camera and player; distant visible placements remain allowed. Above 40 km/h, forward placements still obey the minimum. Recycling protects all views and secondary player regions (radius + 75 m). Distribution still follows the primary player.')
   im.TextWrapped('Reserved capacity allocates distinct persistent vehicle/model slots (10-200) only when Standard traffic starts; the live active target (0-200, capped by the reserve) controls how many actually drive. Dormant reserves do not drive or show. Safe off-camera recycling swaps a different reserved vehicle into service, rotating model variety without exceeding the active target. This reuses the existing worker/PM fleet but a large reserve still costs startup memory and warmup time. Forward density controls how those active cars are distributed ahead.')
   if im.Button(standardRunning and 'Restart standard ambient' or 'Start standard ambient') then
     local ok,err=envTraffic.saTrafficQueueAmbient(ambientPool[0])
@@ -97,32 +99,35 @@ local function renderAmbientControls(tf,audio,profileRows,snapshot)
   if standardRunning and im.Button('Force safe off-camera recycle') then
     envTraffic.saTrafficForceAmbientRecycle()
   end
-  section('Ambient engine audio carriers')
+  section('Ambient engine audio')
   audio=audio or {}
-  im.TextWrapped('V185: Fixed native sound hosts discovered from converter vehicle.json audio.pool metadata. Each car requests its preferred sound then ordered compatible fallbacks. No native host reload on traffic reassignment.')
-  if im.Button(audio.standardEnabled and '[X] Standard engine audio' or '[ ] Standard engine audio') then
-    envTraffic.saAudioAmbientSetEnabled(not audio.standardEnabled)
+  im.TextUnformatted('SA engine WAV emitters')
+  if im.Button(audio.enabled and '[X] Standard engine audio' or '[ ] Standard engine audio') then
+    envTraffic.saAudioAmbientSetEnabled(not audio.enabled)
   end
   im.SameLine()
-  if im.Button('Rebuild ALL sound voices (one-time)') then envTraffic.saAudioAmbientReset() end
-  im.Text(string.format('Metadata voices: %d | prewarmed %d | assigned %d | audible %d',
-    audio.familyCount or 0,audio.spawned or 0,audio.active or 0,audio.audible or 0))
-  im.Text(string.format('Vehicle JSONs: %d enabled audio policies / %d selected | fallbacks active: %d | in-range unvoiced: %d',
-    audio.metadataVehicles or 0,audio.metadataDiscovered or 0,audio.fallbackAssignments or 0,audio.unvoiced or 0))
-  ambientAudioRadius[0]=math.floor(audio.standardRadius or 50)
+  if im.Button('Rebuild ambient engine emitters') then envTraffic.saAudioAmbientReset() end
+  ambientAudioRadius[0]=math.floor(audio.radius or 50)
   if im.SliderInt('Audio radius (metres)',ambientAudioRadius,10,200) then
     envTraffic.saAudioAmbientSetRadius(ambientAudioRadius[0])
   end
-  im.TextWrapped('One carrier per preloaded sound type. When preferred is busy, compatible fallback hosts may serve other nearby cars. Reassignment is sticky and selection runs at 10 Hz.')
-  im.Text(string.format('Candidates: %d scanned | %d in sphere | %d selected | Peak assigned: %d',
+  ambientEngineCapacity[0]=audio.capacity or 56
+  if im.SliderInt('Maximum simultaneous engine sources',ambientEngineCapacity,1,100) then
+    envTraffic.saAudioAmbientSetCapacity(ambientEngineCapacity[0])
+  end
+  ambientEngineGain[0]=audio.gain or .65
+  if im.SliderFloat('Ambient engine master gain',ambientEngineGain,0,1.5,'%.2f') then
+    envTraffic.saAudioAmbientSetGain(ambientEngineGain[0])
+  end
+  im.Text(string.format('Banks: %d | prepared pairs: %d | assigned: %d | audible: %d | playing loops: %d',
+    audio.banks or 0,audio.preparedPairs or 0,audio.active or 0,audio.audible or 0,audio.playing or 0))
+  im.Text(string.format('Mapped fleet: %d | unmapped: %d | in-range unvoiced: %d | per-bank cap: %d',
+    audio.mapped or 0,audio.unmapped or 0,audio.unvoiced or 0,audio.perBankLimit or 0))
+  im.TextWrapped('Original SA bank mappings and speed-based idle/rev curves. Nearest active camera wins admission. One pair per assigned car; only the required loop plays except during transitions. No JBeam audio proxies. Unmapped models are silent.')
+  im.Text(string.format('Candidates: %d scanned | %d in range | %d selected | Peak assigned: %d',
     audio.considered or 0,audio.inside or 0,audio.selected or 0,audio.peakActive or 0))
-  im.Text(string.format('Carriers: spawned %d | failures %d | assignments %d | releases %d',
-    audio.spawns or 0,audio.failedSpawns or 0,audio.assignments or 0,audio.releases or 0))
-  im.Text(string.format('Profile counters: audio packets %d | continuous moves %d | move errors %d | volume writes %d | gain errors %d',
-    audio.commands or 0,audio.moves or 0,audio.moveFails or 0,audio.fadeWrites or 0,audio.fadeFails or 0))
-  im.Text(string.format('Discontinuous recycled-car jumps suppressed: %d',audio.teleportGuards or 0))
-  im.Text(string.format('Spatial step: latest %.3f m, peak %.3f m | Gain API: %s',
-    audio.lastStepMeters or 0,audio.maxStepMeters or 0,tostring(audio.volumeApi or 'unknown')))
+  im.Text(string.format('Assignments %d | releases %d | position writes %d | gain/pitch writes %d',
+    audio.assignments or 0,audio.releases or 0,audio.moves or 0,audio.fadeWrites or 0))
   local audioCosts={}
   for _,r in ipairs(profileRows or {}) do
     if r.name=='audio.poolUpdate' or r.name=='audio.poolFollow' or r.name=='audio.candidateSelect' then
@@ -141,13 +146,7 @@ local function renderAmbientControls(tf,audio,profileRows,snapshot)
   else
     im.TextWrapped('Enable Profiler to measure audio.poolUpdate, audio.candidateSelect and audio.poolFollow.')
   end
-  im.TextWrapped('GELua scopes omit native JBeam/FMOD cost. Compare frame pacing with V183.7 (8 generic voices): this metadata-driven pool prewarms one host per distinct requested sound (typically 14), plus an optional dedicated manual I6.')
-  if audio.families then
-    for _,family in ipairs(audio.families) do
-      local who=family.manual and 'Manual test' or (family.model or (family.ownerId and tostring(family.ownerId) or 'unassigned'))
-      im.Text(string.format('%s  :  %s%s',family.preset,who,family.spawned and '' or ' [prewarming]'))
-    end
-  end
+  im.TextWrapped('GELua profiler scopes omit native audio mixer cost.')
   if audio.lastError then im.TextWrapped('Audio warning: '..tostring(audio.lastError)) end
   section('AI decision timing')
   decisionTimingPercent[0]=envTraffic.saTrafficGetDecisionTimingPercent() or 40

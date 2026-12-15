@@ -1,0 +1,28 @@
+{
+  "bank_id": 108,
+  "bank_name": "RC_HELI_D",
+  "genrl_bank_index_zero_based": 101,
+  "genrl_bank_number_one_based": 102,
+  "source_folder": "Bank_102",
+  "source_numbering_offset": 6,
+  "vehicles": [
+    {
+      "model_id": 465,
+      "model": "rcraider",
+      "audio_type": "AE_SPECIAL",
+      "player_bank": "RC_HELI_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 501,
+      "model": "rcgoblin",
+      "audio_type": "AE_SPECIAL",
+      "player_bank": "RC_HELI_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    }
+  ],
+  "source": "https://raw.githubusercontent.com/gta-reversed/gta-reversed/master/source/game_sa/Audio/Entities/AEVehicleAudioEntity.VehicleAudioSettings.h",
+  "notes": ""
+}

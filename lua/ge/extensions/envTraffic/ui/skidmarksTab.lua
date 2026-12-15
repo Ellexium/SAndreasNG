@@ -17,7 +17,7 @@ end
 function M.render()
   local s=envTraffic.saSkidmarksGetSettings() or {}
   local stat=envTraffic.saSkidmarksSnapshot() or {}
-  im.TextWrapped('Manual GELua vehicle only. Dynamic projected tire marks; ambient VLua traffic and native vehicle skidmarks are untouched.')
+  im.TextWrapped('GELua cars only. Dynamic projected tire marks; ambient VLua traffic and native vehicle skidmarks are untouched.')
   toggle(s,'enabled','Enable manual skidmarks')
   im.Separator()
   im.TextUnformatted('Trigger conditions')
@@ -42,12 +42,12 @@ function M.render()
   if im.Button('Clear skidmarks##skidmarks') then envTraffic.saSkidmarksClear() end
   im.SameLine()
   if im.Button('Reset skidmark settings##skidmarks') then envTraffic.saSkidmarksResetDefaults() end
-  im.Text(string.format('Stored %d | visible %d | created %d | disconnected trails %d',
+  im.Text(string.format('Stored %d | submitted %d | created %d | disconnected trails %d',
     stat.segments or 0,stat.visible or 0,stat.created or 0,stat.dropped or 0))
   im.TextUnformatted(stat.renderer and (stat.validated and 'DynamicDecalMgr: submitted successfully' or 'DynamicDecalMgr: present, not yet verified') or 'DynamicDecalMgr: not detected')
   if stat.lastError then im.TextWrapped('Decal submission error: '..stat.lastError) end
   if s.saveError then im.TextWrapped('Settings save error: '..tostring(s.saveError)) end
   im.TextUnformatted(s.savePending and 'Settings: save pending' or 'Settings: saved')
-  im.TextWrapped('Skidmarks are held in a bounded pool and submitted only within the selected draw distance. First-pass projection uses physical ground contacts and a tarmac rubber texture.')
+  im.TextWrapped('Skidmarks are held in a bounded pool and submitted within the selected draw distance of any active camera. Submitted counts are not proof of native viewport visibility. First-pass projection uses physical ground contacts and a tarmac rubber texture.')
 end
 return M

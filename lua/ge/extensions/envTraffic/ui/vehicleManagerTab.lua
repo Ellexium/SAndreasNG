@@ -1,10 +1,12 @@
 local M={}
 local im=ui_imgui
+local vehicleCycler=require('envTraffic/manual/vehicleCycler')
 
 function M.render(s)
   local rows=s.geLuaVehicles or {}
   local selected=s.geLuaSelectedId
   local nativeRows=envTraffic.getNativeVehicles()
+  local owners=vehicleCycler.playerOwners()
   im.Text(string.format('Vehicles: %d GELua + %d BeamNG | GELua control: %s',
     #rows,#nativeRows,selected and ('#'..selected) or 'none'))
   im.TextWrapped('Spawn adds independent vehicles. Control changes input and camera, and releases any previously controlled VLua traffic vehicle. Native audio hosts remain per-car.')
@@ -40,8 +42,10 @@ function M.render(s)
     elseif voice and voice.error then im.TextUnformatted('Error: '..tostring(voice.error))
     else im.TextUnformatted('No native preset') end
     if opened then im.TableSetColumnIndex(4) else im.SameLine() end
-    if not v.playerSelectable then im.TextDisabled('Pursuit Manager')
-    elseif im.SmallButton((selected==v.id and 'Controlling' or 'Control')..'##geLuaControl'..v.id) then
+    local player=owners['gelua:'..v.id]
+    if player~=nil and not v.playerSelectable then im.TextUnformatted('Controlling (P'..(player+1)..')')
+    elseif not v.playerSelectable then im.TextDisabled('Pursuit Manager')
+    elseif im.SmallButton((player~=nil and ('Controlling (P'..(player+1)..')') or selected==v.id and 'Controlling' or 'Control')..'##geLuaControl'..v.id) then
       local ok,reason=envTraffic.geLuaSelect(v.id)
       if not ok then log('E','EnvTrafficUI','GELua control: '..tostring(reason)) end
     end
@@ -71,7 +75,8 @@ function M.render(s)
     if opened then im.TableSetColumnIndex(3) else im.SameLine() end
     im.TextUnformatted('N/A')
     if opened then im.TableSetColumnIndex(4) else im.SameLine() end
-    if im.SmallButton((v.selected and not selected and 'Controlling' or 'Control')..'##nativeControl'..v.id) then
+    local player=owners['native:'..v.id]
+    if im.SmallButton((player~=nil and ('Controlling (P'..(player+1)..')') or v.selected and not selected and 'Controlling' or 'Control')..'##nativeControl'..v.id) then
       local ok,reason=envTraffic.nativeVehicleControl(v.id)
       if not ok then log('E','EnvTrafficUI','BeamNG control: '..tostring(reason)) end
     end

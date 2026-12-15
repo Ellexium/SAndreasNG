@@ -1,81 +1,116 @@
 local M={}
-local pendingUnicycleId=nil
-local keyHeld=false
-local suppressUntilKeyUp=false
-local lastCarrierSelected=false
-local promptVisible=false
+local control=require('envTraffic/manual/controlCarrier')
+local registry=require('envTraffic/manual/geLuaRegistry')
+local states={}
+local promptVisible={}
+local promptPlayers={}
 local promptElapsed=0
-local promptRefresh=0
-
-function M.keyDown(carrierSelected)
-  if keyHeld then return end
-  keyHeld=true
-  if suppressUntilKeyUp or carrierSelected or lastCarrierSelected then return end
-  local player=be:getPlayerVehicle(0)
-  if player and player:getJBeamFilename()=='unicycle' then
-    pendingUnicycleId=player:getID()
+local MAX_ENTRY_SPEED_SQ=(5/3.6)^2
+local TAG='EnvTraffic.WalkingEntry'
+local function state(player)
+  local s=states[player]
+  if not s then s={};states[player]=s end
+  return s
+end
+local function eligible(entry,player)
+  local _,owner=control.ownerOfActor(entry.id)
+  if settings.getValue('multiseat') then
+    if not owner then
+      if not entry.playerSelectable then return false end
+      local c=control.forPlayer(player)
+      if c then
+        local _,kind,id=c.binding()
+        if kind=='gelua' and id then return false end
+      end
+    end
+  elseif owner or not entry.playerSelectable then return false end
+  local pos,_,vx,vy,vz=entry.instance.getManagedMotion()
+  return pos~=nil and vx*vx+vy*vy+vz*vz<=MAX_ENTRY_SPEED_SQ
+end
+local function nearest(position,player)
+  return control.nearestEntry(registry,position,12.25,eligible,player)
+end
+function M.keyDown(player)
+  local s=state(player)
+  if s.held then return end
+  s.held=true
+  local v=not s.switched and gameplay_walk.getCurrentUnicycle(player)
+  if v then
+    s.pending=v:getID()
+    log('I',TAG,'ENTRY_REQUEST player='..player..' walker='..s.pending)
   end
 end
-
-function M.keyUp(carrierSelected)
-  keyHeld=false
-  suppressUntilKeyUp=false
-  lastCarrierSelected=carrierSelected
+function M.keyUp(player)
+  local s=states[player]
+  if s then s.held=nil end
 end
-
-function M.carrierExited()
-  pendingUnicycleId=nil
-  suppressUntilKeyUp=true
+function M.vehicleSwitched(player,newId)
+  if newId==nil or newId<0 then states[player]=nil;return end
+  local s=state(player)
+  s.pending=nil
+  s.switched=true
 end
-
-function M.update(enterNearest,carrierSelected)
-  if carrierSelected or not keyHeld then lastCarrierSelected=carrierSelected end
-  local unicycleId=pendingUnicycleId
-  if not unicycleId then return end
-  pendingUnicycleId=nil
-  local player=be:getPlayerVehicle(0)
-  if not player or player:getID()~=unicycleId or gameplay_walk.getVehicleInFront() then return end
-  local ok,reason=enterNearest(player:getPosition())
-  if not ok and reason then log('E','EnvTraffic.WalkingEntry',reason) end
+function M.bindingsChanged()
+  for _,s in pairs(states) do s.held=nil end
 end
-
-function M.updatePrompt(dt,carrierSelected,registry,carrier)
+function M.update(enterNearest,allowed)
+  for player,s in pairs(states) do
+    local id=s.pending
+    s.pending=nil
+    s.switched=nil
+    if id and allowed then
+      local v=gameplay_walk.getCurrentUnicycle(player)
+      if v and v:getID()==id then
+        if gameplay_walk.getVehicleInFront(player) then
+          log('I',TAG,'ENTRY_NATIVE_PRIORITY player='..player..' walker='..id)
+        elseif not gameplay_walk.canToggleWalkingMode(false,player) then
+          log('I',TAG,'ENTRY_BLOCKED player='..player..' walker='..id..' reason=native_walking_permission')
+        else
+          local e=nearest(v:getPosition(),player)
+          if e then
+            local ok,why=enterNearest(player,e)
+            log(ok and 'I' or 'W',TAG,'ENTRY_RESULT player='..player..' actor='..e.id..' result='..tostring(ok)..' reason='..tostring(why))
+          else log('I',TAG,'ENTRY_NO_TARGET player='..player..' walker='..id) end
+        end
+      end
+    end
+    if not s.held and not s.pending and not s.switched then states[player]=nil end
+  end
+end
+local function clearPrompt(player)
+  guihooks.trigger('Message',{category='envTrafficWalkingPrompt',player=player,clear=true})
+  promptVisible[player]=nil
+end
+local function clearPrompts()
+  for player in pairs(promptVisible) do clearPrompt(player) end
+end
+function M.updatePrompt(dt,allowed)
+  if not allowed then clearPrompts();promptElapsed=0;return end
   promptElapsed=promptElapsed+dt
   if promptElapsed<0.2 then return end
-  local elapsed=promptElapsed
   promptElapsed=0
-  local visible=false
-  if not carrierSelected then
-    local player=be:getPlayerVehicle(0)
-    if player and player:getJBeamFilename()=='unicycle' and not gameplay_walk.getVehicleInFront() then
-      visible=carrier.nearestEntry(registry,player:getPosition(),12.25)~=nil
+  -- Match the native walking roster, reusing the output table.
+  core_multiseat.getPlayers(promptPlayers)
+  if #promptPlayers==0 then promptPlayers[1]=control.playerIndex() end
+  for player in pairs(promptVisible) do promptVisible[player]=false end
+  for _,player in ipairs(promptPlayers) do
+    local v=gameplay_walk.getCurrentUnicycle(player)
+    if v and not gameplay_walk.getVehicleInFront(player) and
+      gameplay_walk.canToggleWalkingMode(false,player) and nearest(v:getPosition(),player) then
+      if promptVisible[player]==nil then
+        guihooks.trigger('Message',{
+          ttl=60,category='envTrafficWalkingPrompt',icon='seatArrowInLeft',player=player,
+          actionItems=fillActionLabelSimple{'envTraffic_walkEnterGeLua'}
+        })
+      end
+      promptVisible[player]=true
     end
   end
-  if visible~=promptVisible then
-    promptVisible=visible
-    promptRefresh=0
-    if visible then
-      ui_message('ui.inputActions.gameplay.toggleWalkingMode.enterMessage',10,'envTrafficWalkingPrompt')
-    else
-      ui_message('',0,'envTrafficWalkingPrompt')
-    end
-  elseif visible then
-    promptRefresh=promptRefresh+elapsed
-    if promptRefresh>=8 then
-      promptRefresh=0
-      ui_message('ui.inputActions.gameplay.toggleWalkingMode.enterMessage',10,'envTrafficWalkingPrompt')
-    end
-  end
+  for player,visible in pairs(promptVisible) do if not visible then clearPrompt(player) end end
 end
-
 function M.reset()
-  if promptVisible then ui_message('',0,'envTrafficWalkingPrompt') end
-  promptVisible=false
+  clearPrompts()
   promptElapsed=0
-  promptRefresh=0
-  pendingUnicycleId=nil
-  keyHeld=false
-  suppressUntilKeyUp=false
-  lastCarrierSelected=false
+  for player in pairs(states) do states[player]=nil end
 end
 return M

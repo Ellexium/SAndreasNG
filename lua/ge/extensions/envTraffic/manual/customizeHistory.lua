@@ -141,7 +141,7 @@ function M.record(id,entry,gesture)
     if prev.slot~=entry.slot then prev.slot=nil end
     if prev.finishField~=entry.finishField then prev.finishField=nil end
     s.lastAction=nil
-    return
+    return true
   end
   for i=#s.entries,s.index+1,-1 do s.entries[i]=nil end
   s.entries[#s.entries+1]=entry
@@ -149,6 +149,7 @@ function M.record(id,entry,gesture)
   s.index=#s.entries
   s.gesture=gesture
   s.lastAction=nil
+  return true
 end
 function M.finish(id)
   if id and sessions[id] then sessions[id].gesture=nil end

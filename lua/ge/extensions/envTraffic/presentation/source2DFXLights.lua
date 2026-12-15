@@ -4,8 +4,10 @@
 local M={}
 local sceneFolders=require('envTraffic/presentation/sceneFolders')
 local timeOfDay=require('envTraffic/presentation/timeOfDay')
+local lod=require('envTraffic/presentation/lod')
 local TAG='EnvTraffic2DFX'
 local slots={}
+local lightPosition=vec3()
 local serial=0
 local MAX_LIGHTS=32
 local MAX_VISIBLE_DISTANCE=200
@@ -140,7 +142,7 @@ local function levelFor(light,t,seed)
   end
   return lit
 end
-function M.update(key,pose,drop,dt,eligible,reference)
+function M.update(key,pose,drop,dt,eligible,views,fallback)
   local slot=slots[key]
   if not slot then return end
   if type(dt)=='number' and dt>0 then slot.clock=slot.clock+math.min(dt,0.1) end
@@ -151,11 +153,7 @@ function M.update(key,pose,drop,dt,eligible,reference)
     return
   end
   local p,r,f,u=pose.pos,pose.right,pose.forward,pose.up
-  local distSq=0
-  if reference and reference.x then
-    local dx,dy,dz=p.x-reference.x,p.y-reference.y,p.z-reference.z
-    distSq=dx*dx+dy*dy+dz*dz
-  end
+  local distSq=lod.nearestDistanceSquared(views,p,fallback) or 0
   local anyLit=false
   local seed=slot.seed
   local offset=drop or 0
@@ -177,7 +175,8 @@ function M.update(key,pose,drop,dt,eligible,reference)
       local wx=p.x-r.x*x-f.x*y+u.x*z
       local wy=p.y-r.y*x-f.y*y+u.y*z
       local wz=p.z-r.z*x-f.z*y+u.z*z
-      light.obj:setPosition(vec3(wx,wy,wz))
+      lightPosition:set(wx,wy,wz)
+      light.obj:setPosition(lightPosition)
       if desired~=light.level then
         field(light.obj,'intensity',string.format('%.3f',LUMENS*desired))
         light.level=desired

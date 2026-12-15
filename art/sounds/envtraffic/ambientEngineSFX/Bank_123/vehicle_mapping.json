@@ -1,0 +1,44 @@
+{
+  "bank_id": 129,
+  "bank_name": "TEMP_D",
+  "genrl_bank_index_zero_based": 122,
+  "genrl_bank_number_one_based": 123,
+  "source_folder": "Bank_123",
+  "source_numbering_offset": 6,
+  "vehicles": [
+    {
+      "model_id": 606,
+      "model": "bagboxa",
+      "audio_type": "AE_NO_VEHICLE",
+      "player_bank": "TEMP_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 607,
+      "model": "bagboxb",
+      "audio_type": "AE_NO_VEHICLE",
+      "player_bank": "TEMP_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 608,
+      "model": "tugstair",
+      "audio_type": "AE_NO_VEHICLE",
+      "player_bank": "TEMP_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 610,
+      "model": "farmtr1",
+      "audio_type": "AE_NO_VEHICLE",
+      "player_bank": "TEMP_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    }
+  ],
+  "source": "https://raw.githubusercontent.com/gta-reversed/gta-reversed/master/source/game_sa/Audio/Entities/AEVehicleAudioEntity.VehicleAudioSettings.h",
+  "notes": ""
+}

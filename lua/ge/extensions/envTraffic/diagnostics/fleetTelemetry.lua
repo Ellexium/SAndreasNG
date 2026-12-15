@@ -9,11 +9,17 @@ local vluaBridge=require("envTraffic/bridge/workerBridge")
 local trafficReplay=require('envTraffic/diagnostics/trafficReplay')
 local nightLighting=require("envTraffic/presentation/timeOfDay")
 local presentationLod=require('envTraffic/presentation/lod')
-local function appendCatalogSnapshot(s,ctx)
-  local mix={}
-  for _,car in ipairs(ctx.cars) do
-    mix[car.vehicleModel or "unknown"]=(mix[car.vehicleModel or "unknown"] or 0)+1
+local driverFocus=require('envTraffic/traffic/driverFocus')
+function M.fillVehicleMix(cars,mix)
+  for model in pairs(mix) do mix[model]=nil end
+  for _,car in ipairs(cars) do
+    local model=car.vehicleModel or 'unknown'
+    mix[model]=(mix[model] or 0)+1
   end
+  return mix
+end
+local function appendCatalogSnapshot(s,ctx)
+  local mix=M.fillVehicleMix(ctx.cars,{})
   local status=catalog.getStatus()
   local invalidCount=0
   for _ in pairs(resources.loadErrors()) do invalidCount=invalidCount+1 end
@@ -45,31 +51,90 @@ function M.getAmbientRows(cars)
   return out
 end
 
--- On-demand table, only requested while the inspector tab is visible.
+local inspectorPlayers,inspectorViews,viewLabels={},{},{}
+local function labelPlayerView(player)
+  local ctx=core_camera.getContextIdForPlayer(player)
+  if not ctx and player==0 and not inspectorViews.split then ctx='main' end
+  if not ctx then return end
+  local label='P'..(player+1)
+  viewLabels[ctx]=viewLabels[ctx] and (viewLabels[ctx]..'/'..label) or label
+end
+local function sampleInspectorReferences()
+  driverFocus.collect(inspectorPlayers)
+  presentationLod.collectCameras(inspectorViews)
+  for ctx in pairs(viewLabels) do viewLabels[ctx]=nil end
+  if not core_camera or inspectorViews.count==0 then return end
+  if settings.getValue('multiseat') and core_multiseat.isMultiseatActive() then
+    local players=core_multiseat.getJoinedPlayers()
+    for i=1,#players do labelPlayerView(players[i]) end
+  else labelPlayerView(0) end
+end
+local function frustumLabel(car)
+  local state=car.state
+  if not (car.halfWidth and car.frontExtent and car.rearExtent and car.halfHeight
+      and state.right and state.forward and state.up) then return 'Unknown bounds' end
+  local label
+  for i=1,inspectorViews.count do
+    local cam=inspectorViews[i]
+    if presentationLod.visible(cam,car) then
+      local name=viewLabels[cam.context] or cam.context
+      label=label and (label..', '..name) or name
+    end
+  end
+  if not inspectorViews.complete then return label and (label..' + unknown') or 'Unknown' end
+  return label or 'Offscreen'
+end
+local visualRateLabels={[0]='Near',[1]='25 Hz',[2]='10 Hz'}
+local function admissionLabels(car)
+  if car.dormant then return 'Reserve','Paused' end
+  local hz,physical,simple=vluaBridge.getAdmission(car.id)
+  local tier=visualRateLabels[car._lastPresentationTier] or 'Pending'
+  local visual=car._offscreenFrozen and 'Hidden' or car._hybridVloOnly and ('VLO '..tier)
+    or car._hybridDistanceShell and ('Shell '..tier) or tier
+  local physics=car.paused and 'Paused' or car._vluaPhysicsSleeping and 'Sleeping' or hz and (hz..' Hz') or 'Pending'
+  local collision=car.paused and 'Paused' or physical==nil and 'Pending'
+    or physical and 'Full chassis' or simple and 'Path only' or 'Avoidance only'
+  if car.disabled and not car.paused and physical~=nil then
+    collision=physical and 'Contacts (AI off)' or 'No chassis contacts (AI off)'
+  end
+  return visual..' / '..physics,collision
+end
+
+-- On-demand table, sampled only while the inspector tab is visible.
 function M.getInspectorRows(cars,backendClock)
   local rows={}
-  local ref=presentationLod.distanceReference()
+  if #cars==0 then return rows end
+  sampleInspectorReferences()
   for _,car in ipairs(cars) do
     local a=car.ai or {}
+    local p=car.state.pos
+    local cameraDistance2=presentationLod.nearestDistanceSquared(inspectorViews,p)
+    local playerDistance2,nearest=driverFocus.nearest(inspectorPlayers,p)
+    local nearestLabel=nearest and string.format('P%d (%.0f m)%s',nearest.player+1,math.sqrt(playerDistance2),inspectorPlayers.complete and '' or ' ?') or 'Unknown'
+    local lodStatus,collisionStatus=admissionLabels(car)
     rows[#rows+1]={
       id=car.id,model=car.vehicleModel or 'unknown',
       classificationSize=car.roadProfile and car.roadProfile.size or '',
       classificationBig=car.roadProfile and car.roadProfile.big==true or false,
       classificationSizeSource=car.roadProfile and car.roadProfile.sizeSource or 'not found',
+      catalogueOwned=car.catalogueOwned==true,
       manualControlled=car.manualControlled==true,paused=car.paused==true,
       playerInteracted=car._playerInteracted==true and (car._playerInteractedUntil or 0)>backendClock,
       playerInteractedPermanent=car._playerInteractedPermanent==true,
       playerInteractedSeconds=car._playerInteractedPermanent and math.huge
         or math.max(0,(car._playerInteractedUntil or 0)-backendClock),
       folder=car.sceneFolder and car.sceneFolder.name,
-      cameraDistance=ref and car.state and car.state.pos and math.sqrt(
-        (car.state.pos.x-ref.x)^2+(car.state.pos.y-ref.y)^2+(car.state.pos.z-ref.z)^2) or nil,
+      cameraDistance=cameraDistance2 and math.sqrt(cameraDistance2),
+      lodStatus=lodStatus,collisionStatus=collisionStatus,
+      nearestPlayer=nearestLabel,frustum=frustumLabel(car),
       dormant=car.dormant==true,
       speedKmh=car.externalSpeedKmh or core.speedKmh(car.state),
       workerStatus=car.disabled and 'DISABLED' or car.dormant and 'DORMANT' or car.paused and 'PAUSED' or car.manualControlled and 'MANUAL' or (a.workerStatus or 'DRIVE'),
       workerWait=a.workerWait or 0,workerBlocker=a.workerBlocker,
       decisionCode=a.passDecisionCode or 0,
       parked=car.parkedStatus~=nil,disabled=car.disabled==true,
+      manualDisabled=car._manualDisabled==true,
+      disableLocked=car.healthDisabled or car.waterLocked or car.explosionLocked or car.waterDisabled,
       allowedMps=a.lastAllowedSpeed or 0,
       detourStats=car._detourStats,
       routeRecoveryWatch=car._routeRecoveryWatch,
@@ -83,7 +148,7 @@ function M.getInspectorRows(cars,backendClock)
   end)
   local closest=0
   for i=1,#rows do
-    if rows[i].cameraDistance and not rows[i].dormant then
+    if rows[i].cameraDistance and not rows[i].dormant and not rows[i].catalogueOwned then
       closest=closest+1
       if closest<=10 then rows[i].cameraTopTen=true;rows[i].cameraRank=closest end
     end
@@ -136,7 +201,7 @@ function M.getSnapshot(ctx)
     avgSpeed=avgSpeed+speed
     minSpeed=math.min(minSpeed,speed)
     maxSpeed=math.max(maxSpeed,speed)
-    if car.ai and car.ai.path then routeFollowers=routeFollowers+1 end
+    if car.ai and car.ai.path and #car.ai.path>=2 then routeFollowers=routeFollowers+1 end
   end
   if #cars>0 then avgSpeed=avgSpeed/#cars else minSpeed=0 end
   local lead=cars[1]

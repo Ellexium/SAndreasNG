@@ -7,7 +7,6 @@ local dae=require('envTraffic/presentation/daeVisual')
 local abs,min,max,sqrt=math.abs,math.min,math.max,math.sqrt
 local FILE='aircraft_engine_regions.json'
 local cache,overrides={},{}
-local audioCenterCache={}
 local loaded=false
 local debugEnabled=false
 local VERSION=2
@@ -199,7 +198,7 @@ local function inferFrameNacelles(asset)
   if a.length<1 or b.length<1 or abs(a.length-b.length)>.50
       or abs(a.lo-b.lo)>.40 or abs(a.hi-b.hi)>.40 then return {} end
   -- The DAE/chassis inference uses the opposite longitudinal sign from the
-  -- runtime aircraft pose used by world() and soundAnchors(). Unlike COL
+  -- runtime aircraft pose used by world(). Unlike COL
   -- regions, mesh-derived regions must reverse Y at this boundary.
   -- Keep offsets in runtime coordinates so saved per-engine edits still apply.
   local y=-(a.lo+a.hi+b.lo+b.hi)*.25
@@ -247,28 +246,6 @@ function M.get(model)
   return {model=item.model,regions=rows,candidateCount=item.candidateCount,
     skippedPropellers=item.skippedPropellers,showDebug=debugEnabled,source='Runtime COL/engine-frame/chassis inference (not GTA damage labels)'}
 end
--- Cached per-model audio anchors, in the same local coordinate basis used by
--- the aircraft visuals and turbine debug drawer. Source COL geometry is not
--- modified. Return nil for unrecognized/disabled regions so descriptor engine
--- frames and the audio system's center fallback remain available.
-function M.soundAnchors(model)
-  local item=ensure(model)
-  if not item or #item.regions==0 then return nil end
-  local key=item.model
-  local stored=audioCenterCache[key]
-  if stored~=nil then return stored~=false and stored end
-  local out={}
-  local modelOverrides=overrides[key] or {}
-  for _,r in ipairs(item.regions) do
-    local adjust=copyAdjust(modelOverrides[r.id])
-    if adjust.enabled then
-      out[#out+1]={x=r.center.x+adjust.side,
-        y=r.center.y+adjust.forward,z=r.center.z+adjust.up}
-    end
-  end
-  audioCenterCache[key]=#out>0 and out or false
-  return #out>0 and out
-end
 function M.set(model,id,forward,side,up,size,enabled)
   local item,err=ensure(model);if not item then return false,err end
   local found=false
@@ -276,18 +253,16 @@ function M.set(model,id,forward,side,up,size,enabled)
   if not found then return false,'Unknown inferred engine region' end
   overrides[item.model]=overrides[item.model] or {}
   overrides[item.model][id]=cleanAdjust({forward=forward,side=side,up=up,size=size,enabled=enabled})
-  audioCenterCache[item.model]=nil
   return true
 end
 function M.setDebug(enabled) load();debugEnabled=enabled==true;return true end
 function M.reset(model)
   local item,err=ensure(model);if not item then return false,err end
-  overrides[item.model]=nil;audioCenterCache[item.model]=nil;return true
+  overrides[item.model]=nil;return true
 end
 function M.reinfer(model)
   local key=validModel(model);if not key then return false,'Invalid model' end
   cache[key]=nil
-  audioCenterCache[key]=nil
   local item,err=ensure(key);return item~=nil,err
 end
 function M.save()
@@ -301,7 +276,7 @@ function M.save()
   return storage.writeSetting(FILE,{version=VERSION,showDebug=debugEnabled,models=models})
 end
 function M.reload()
-  cache={};overrides={};audioCenterCache={};loaded=false;load();return true
+  cache={};overrides={};loaded=false;load();return true
 end
 local function world(p,x,y,z)
   return vec3(p.pos.x+p.right.x*x+p.forward.x*y+p.up.x*z,

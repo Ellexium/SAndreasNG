@@ -9,6 +9,8 @@ local waterEffects=require('envTraffic/presentation/waterVehicleEffects')
 local scrapeSfx=require('envTraffic/audio/scrapeSfx')
 local collisionSfx=require('envTraffic/audio/collisionSfx')
 local lod=require('envTraffic/presentation/lod')
+local driverFocus=require('envTraffic/traffic/driverFocus')
+local players,views={},{}
 local idBase=91000000
 local nextBodyId=0
 local liveById={}
@@ -17,6 +19,7 @@ local closureDefinitions=setmetatable({},{__mode="k"})
 local fragmentSphereSamples=require("envTraffic/physics/fragmentSphereSamples")
 local closureDynamics=require("envTraffic/manual/closureDynamics")
 local heliPhysics=require("envTraffic/physics/heliPhysics")
+local rotorDisc=require("envTraffic/physics/rotorDisc")
 local empty={}
 local stepDt=1/120
 
@@ -319,6 +322,7 @@ local function deactivateBody(b)
   body.asleep=false;body.restTime=0;body.supportX=nil;body.staticSupport=nil
   body.previous=nil;body.waterWet=false;body.waterCheck=0;body.waterProbeAge=nil
   body.waterProbeX=nil;body.waterProbeY=nil;body.waterSurface=nil;body.waterCurrentAge=1
+  body.waterWaveIndex=nil;body.waterWaveRevision=nil;body.waterMean=nil;body.waterWaveBound=nil
   body.waterEffectsAge=0;body.waterPresentAge=0
   body.accumulatedDt=0;body.fullRateFor=0
 end
@@ -354,18 +358,48 @@ local function release(ctx,permanent)
   end
   persist(ctx)
 end
-function M.rebindCollisionMeshes(replacements)
-  local rebind=require('envTraffic/presentation/pmMaterialFirst').rebindFields
-  for _,ctx in pairs(contexts) do
-    rebind(ctx.byMesh,replacements)
-    for _,record in ipairs(ctx.prepared) do
-      rebind(record,replacements)
-      if record.overlays then
-        for _,overlay in ipairs(record.overlays) do rebind(overlay,replacements) end
+function M.setMissionDormant(instance,value)
+  local ctx=contexts[instance]
+  if not ctx then return end
+  if value then
+    local saved={}
+    for _,record in ipairs(ctx.bodies) do
+      local body=record.body
+      if liveById[body.id] then
+        local visible={}
+        local function hide(obj)
+          if obj and not obj:isHidden() then
+            visible[#visible+1]=obj:getName();obj:setHidden(true)
+          end
+        end
+        hide(record.mesh)
+        for _,overlay in ipairs(record.overlays or empty) do
+          hide(overlay.plateRecord and overlay.plateRecord.actor or overlay.mesh)
+        end
+        saved[#saved+1]={body=body,visible=visible}
+        liveById[body.id]=nil
+        body.collisionRow.dormant=true
+        if body.scrapeKey then scrapeSfx.remove(body.scrapeKey) end
+        waterEffects.suspend('fragment',body.id)
+        require('envTraffic/presentation/destructionVfx').extinguishVehicle('fragment',body.id)
       end
     end
+    ctx.missionBodies=saved
+  else
+    for _,row in ipairs(ctx.missionBodies) do
+      local body=row.body
+      body.activationSerial=body.serial+1
+      body.collisionRow.dormant=false
+      liveById[body.id]=body
+      for _,name in ipairs(row.visible) do
+        local obj=scenetree.findObject(name)
+        if obj then obj:setHidden(false) end
+      end
+    end
+    ctx.missionBodies=nil
   end
 end
+
 
 function M.reset(instance,permanent)
   if instance then
@@ -529,18 +563,7 @@ local function prepareRotor(ctx,visual,kind,source)
   local hub,spec=visual.pivot,visual.spec
   local r=spec.radius
   local tail=kind=='tail'
-  local radius=math.max(tail and .025 or .10,math.min(.42,math.max(spec.thickness*.8,r*.045)))
-  local shapes={{type='sphere',offset={0,0,0},radius=math.max(tail and .04 or .18,radius*1.5)}}
-  local radial
-  if spec.bladeAspect>.55 then radial={{1,0},{0,1},{-1,0},{0,-1}}
-  elseif spec.bladeAxis==1 then radial={{1,0},{-1,0}}
-  else radial={{0,1},{0,-1}} end
-  for _,axis in ipairs(radial) do
-    for i=1,6 do local d=r*i/6
-      local x,y=axis[1]*d,axis[2]*d
-      shapes[#shapes+1]={type='sphere',offset=tail and {0,x,y} or {x,y,0},radius=radius}
-    end
-  end
+  local shapes=rotorDisc.fragmentShapes(spec,tail)
   local id,body=physics().createBodyFromParent({position=source.pose.pos},
     {position=source.pose.pos,rotation={x=0,y=0,z=0,w=1},shapes=shapes,
       mass=tail and math.max(3,math.min(45,12*r)) or math.max(25,math.min(400,30*r)),
@@ -1098,6 +1121,13 @@ local function fragmentWater(b,h)
   local dx,dy=px-(b.waterProbeX or px),py-(b.waterProbeY or py)
   local moved=dx*dx+dy*dy
   local period=b.waterWet and .20 or (mv.z<-.06 and .06 or .16)
+  local waveOffset,gx,gy
+  if b.waterWaveIndex then
+    local bound
+    waveOffset,gx,gy,bound=terra.evaluateWaterWave(b.waterWaveIndex,b.waterWaveRevision,px,py)
+    if bound then b.waterWaveBound=bound end
+    if waveOffset==nil then probeAge=period end -- rescan invalidated the patch
+  end
   if probeAge>=period or moved>2.25 then
     b.waterProbeAge=0
     b.waterProbeX,b.waterProbeY=px,py
@@ -1111,8 +1141,10 @@ local function fragmentWater(b,h)
     -- current. The scalar API does not create an observation tree or copy
     -- vector tables; the current is never queried separately.
     local refreshCurrent=not b.waterWet or currentAge>=.6 or moved>9
-    local surface,fx,fy=terra.waterPhysicsAt(px,py,low-.06,refreshCurrent)
+    local surface,fx,fy,_,_,sx,sy,mean,index,bound,revision=terra.waterWaveAt(px,py,low-.06,refreshCurrent,true)
     b.waterSurface=surface
+    b.waterWaveIndex,b.waterWaveRevision,b.waterMean,b.waterWaveBound=index,revision,mean,bound
+    waveOffset,gx,gy=index and surface-mean or nil,sx,sy
     if not surface then
       b.waterFlowX,b.waterFlowY=0,0
     elseif refreshCurrent then
@@ -1124,6 +1156,7 @@ local function fragmentWater(b,h)
   end
   if b.waterCurrentAge~=0 then b.waterCurrentAge=currentAge end
   local surface=b.waterSurface
+  if waveOffset then surface=b.waterMean+waveOffset end
   if not surface then
     if b.waterWet and b.scrapeKey and b.waterEffectsReady then
       local w=b.waterState
@@ -1135,12 +1168,26 @@ local function fragmentWater(b,h)
     b.waterWet=false
     return false
   end
-  local immersed=0
+  local immersed,momentX,momentY=0,0,0
   for i=1,#spheres do
     local sp=spheres[i]
     local z=p.z+r.z*sp[1]+f.z*sp[2]+u.z*sp[3]
     local radius=math.max(.001,sp[4])
-    immersed=immersed+math.max(0,math.min(1,(surface-z+radius)/(radius*2)))
+    local localSurface=surface
+    local dx,dy
+    if waveOffset then
+      dx=r.x*sp[1]+f.x*sp[2]+u.x*sp[3]
+      dy=r.y*sp[1]+f.y*sp[2]+u.y*sp[3]
+      localSurface=math.max(b.waterMean-b.waterWaveBound,math.min(b.waterMean+b.waterWaveBound,surface+gx*dx+gy*dy))
+    end
+    local fraction=math.max(0,math.min(1,(localSurface-z+radius)/(radius*2)))
+    immersed=immersed+fraction
+    if waveOffset then
+      -- Retain the flat-water solver's established balance. Only the wave-
+      -- induced change in displaced volume contributes new rotational force.
+      local delta=fraction-math.max(0,math.min(1,(b.waterMean-z+radius)/(radius*2)))
+      momentX=momentX+dx*delta;momentY=momentY+dy*delta
+    end
   end
   immersed=immersed/#spheres
   if immersed<=0 then
@@ -1158,6 +1205,11 @@ local function fragmentWater(b,h)
   mv.x=fx/50+(mv.x-fx/50)*drag
   mv.y=fy/50+(mv.y-fy/50)*drag
   mv.z=mv.z*math.exp(-1.9*immersed*h)+9.81*1.22*immersed*h/50
+  if waveOffset then
+    local torqueScale=9.81*1.22*st.mass*h/(50*st.turnMass*#spheres)
+    tv.x=tv.x+momentY*torqueScale
+    tv.y=tv.y-momentX*torqueScale
+  end
   local angular=math.exp(-1.7*immersed*h)
   tv.x=tv.x*angular;tv.y=tv.y*angular;tv.z=tv.z*angular
   if b.scrapeKey and b.waterEffectsReady then
@@ -1356,14 +1408,24 @@ local function fragmentStep(b,h,group)
   end
   b.renderDirty=true
 end
-function M.update(dt,playerId,grabs)
+function M.update(dt,grabs)
   dt=math.max(0,math.min(.12,dt))
   if dt>0 then
     for _,ctx in pairs(contexts) do if #ctx.bodies>0 then ctx.elapsed=ctx.elapsed+dt end end
   end
-  local reference=playerId and lod.distanceReference()
+  if not next(liveById) then return end
+  driverFocus.collect(players)
+  views.count=nil
   for _,b in pairs(liveById) do
-    local detailed=playerId~=nil and b.ownerId==playerId
+    local detailed=false
+    if not b.vluaGrabScope then
+      for i=1,players.count do
+        local player=players[i]
+        if player.kind=='gelua' and player.id==b.ownerId then detailed=true;break end
+      end
+      -- During an incomplete ownership transition, keep previously admitted detail.
+      if not players.complete and b.scrapeKey then detailed=true end
+    end
     if detailed then
       if not b.scrapeKey then
         b.scrapeKey='fragment_scrape_'..b.id
@@ -1409,12 +1471,13 @@ function M.update(dt,playerId,grabs)
           if speed2<16 and spin2<4 then h=1/30
           elseif speed2<225 and spin2<36 then h=1/60 end
         end
-      elseif not group and reference and b.fullRateFor==0 and speed2<16 and spin2<4 then
-        local p=st.pos
-        local dx,dy,dz=p.x-reference.x,p.y-reference.y,p.z-reference.z
-        local d2=dx*dx+dy*dy+dz*dz
-        if d2>200*200 and speed2<4 and spin2<1 then h=1/30
-        elseif d2>80*80 then h=1/60 end
+      elseif not group and b.fullRateFor==0 and speed2<16 and spin2<4 then
+        if views.count==nil then lod.collectCameras(views) end
+        local d2=lod.nearestDistanceSquared(views,st.pos)
+        if d2 then
+          if d2>200*200 and speed2<4 and spin2<1 then h=1/30
+          elseif d2>80*80 then h=1/60 end
+        end
       end
       if not group and b.waterWet and not b.groundNearby and b.fullRateFor==0 and speed2<16 and spin2<4 then
         h=math.max(h,1/60)

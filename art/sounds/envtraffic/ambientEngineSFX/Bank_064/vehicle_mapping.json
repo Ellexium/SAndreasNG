@@ -1,0 +1,44 @@
+{
+  "bank_id": 70,
+  "bank_name": "HEAVY_V8_D",
+  "genrl_bank_index_zero_based": 63,
+  "genrl_bank_number_one_based": 64,
+  "source_folder": "Bank_064",
+  "source_numbering_offset": 6,
+  "vehicles": [
+    {
+      "model_id": 444,
+      "model": "monster",
+      "audio_type": "AE_CAR",
+      "player_bank": "HEAVY_V8_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 6.0
+    },
+    {
+      "model_id": 504,
+      "model": "bloodra",
+      "audio_type": "AE_CAR",
+      "player_bank": "HEAVY_V8_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 556,
+      "model": "monstera",
+      "audio_type": "AE_CAR",
+      "player_bank": "HEAVY_V8_P",
+      "engine_pitch_setting": 1.1892071,
+      "engine_volume_offset_db": 6.0
+    },
+    {
+      "model_id": 557,
+      "model": "monsterb",
+      "audio_type": "AE_CAR",
+      "player_bank": "HEAVY_V8_P",
+      "engine_pitch_setting": 1.1892071,
+      "engine_volume_offset_db": 6.0
+    }
+  ],
+  "source": "https://raw.githubusercontent.com/gta-reversed/gta-reversed/master/source/game_sa/Audio/Entities/AEVehicleAudioEntity.VehicleAudioSettings.h",
+  "notes": ""
+}

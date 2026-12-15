@@ -30,7 +30,7 @@ local glassSerial=0
 local lastPos={x=0,y=0,z=0,time=0,underside=false}
 local lastPosValid=false
 local ready=false
-local stats={crash=0,underside=0,glass=0,variant=0,detached=0,layers=0,below=0,far=0,debounced=0,missing=0,
+local stats={crash=0,underside=0,glass=0,variant=0,detached=0,layers=0,below=0,debounced=0,missing=0,
   errors=0,created=0,requested=0,voiceStolen=0,lastError=nil}
 local function clamp(x,a,b) return math.max(a,math.min(b,x)) end
 -- Capture-only decision log. Never changes playback or creates emitters.
@@ -60,12 +60,6 @@ local function applyGain(v,gain)
     end
   end)
   if not ok then errorRecord(err);v.active=false end
-end
-local function listenerNear(x,y,z,r)
-  local listener=lod.distanceReference()
-  if not listener then return true end
-  local dx,dy,dz=x-listener.x,y-listener.y,z-listener.z
-  return dx*dx+dy*dy+dz*dz<=r*r
 end
 function M.prepare()
   if ready then return true end
@@ -131,9 +125,6 @@ local function play(group,x,y,z,gain,pitch,attack,hold,release,index,force,sourc
   local cfg=settings.get()
   if not force and not cfg.enabled then trace(source,"rejected",{reason="audio_disabled",group=group});return false end
   local range=group==1 and cfg.maxDistance or cfg.glassMaxDistance
-  if not force and not listenerNear(x,y,z,range) then
-    stats.far=stats.far+1;trace(source,"rejected",{reason="outside_audio_range",group=group,maxDistanceM=range,positionM={x,y,z}});return false
-  end
   if clock-secondStart>=1 then secondStart=clock;eventsThisSecond=0 end
   if eventsThisSecond>=cfg.maxEventsPerSecond and not force then
     stats.debounced=stats.debounced+1;trace(source,"rejected",{reason="global_event_rate_limit",group=group,eventsThisSecond=eventsThisSecond,maxEventsPerSecond=cfg.maxEventsPerSecond});return false
@@ -303,8 +294,13 @@ function M.glass(windowKey,x,y,z,impulseNs,speedMps)
   end
   return false
 end
-function M.preview(kind)
-  local pos=lod.distanceReference()
+function M.preview(kind,player)
+  local pos
+  if player~=nil then
+    local ctx=core_camera.getContextIdForPlayer(player)
+    if player~=0 and not ctx then return false,'Player has no independent camera context' end
+    pos=core_camera.getPosition(ctx)
+  else pos=lod.distanceReference() end
   if not pos then return false,'Camera position unavailable' end
   local cfg=settings.get()
   local ok
@@ -323,10 +319,15 @@ function M.preview(kind)
       (underside and cfg.undersideHold or cfg.hold)
         +severity*(underside and cfg.undersideHoldSeverity or cfg.holdSeverity),
       underside and cfg.undersideRelease or cfg.release,nil,true)
-    if ok and not soft and (not underside or cfg.undersideLayered) and cfg.layered and cfg.layerGain>0 then
+    if player==nil and ok and not soft and (not underside or cfg.undersideLayered) and cfg.layered and cfg.layerGain>0 then
       scheduleLayer(pos.x,pos.y,pos.z,clock+cfg.layerDelay,
         math.min(3,gain*cfg.layerGain),cfg.layerPitch,cfg.layerHold,cfg.layerRelease)
     end
+  end
+  if player~=nil then
+    local distance=(pos-core_camera.getPosition(core_camera.getContextIdForPlayer(0))):length()
+    log(ok and 'I' or 'E','EnvTraffic.AudioProbe',string.format('POSITIONAL_CRASH player=%d primaryDistance=%.2f maxDistance=%.2f requested=%s',player,distance,cfg.maxDistance,tostring(ok)))
+    return ok,string.format('P%d: %.0fm from P1 (range %.0fm); %s',player+1,distance,cfg.maxDistance,ok and 'play requested' or 'play failed')
   end
   return ok,ok and 'Emitter play requested' or (stats.lastError or 'Emitter unavailable/filtered')
 end
@@ -334,7 +335,7 @@ function M.snapshot()
   local active=0
   for g=1,2 do for _,v in ipairs(pool[g]) do if v.active then active=active+1 end end end
   return {created=stats.created,crash=stats.crash,underside=stats.underside,glass=stats.glass,variant=stats.variant,detached=stats.detached,layers=stats.layers,
-    below=stats.below,far=stats.far,debounced=stats.debounced,missing=stats.missing,
+    below=stats.below,debounced=stats.debounced,missing=stats.missing,
     errors=stats.errors,lastError=stats.lastError,requested=stats.requested,
     voiceStolen=stats.voiceStolen,active=active,pending=#pending}
 end

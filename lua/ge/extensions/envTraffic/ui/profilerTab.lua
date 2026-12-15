@@ -11,9 +11,11 @@ local function runNativeBenchmark(split)
   local ok,path=envTraffic.runNativeActorBenchmark(ffi.string(benchmarkModel),split,benchmarkDirect[0],benchmarkRepeats[0],benchmarkFirstSkinMode)
   benchmarkMessage=(ok and 'Benchmark JSON: ' or 'Benchmark partial/error: ')..tostring(path)
 end
+local stallWatch=im.BoolPtr(false)
 local profilerStride=im.IntPtr(5)
 local simulationSpeed=im.IntPtr(1)
 local rotorCaptureMessage=nil
+local referencePlayers,referenceCameras={},{}
 local profilerSections={['Capture summary']=true}
 local function profilerGroup(name)
   local expanded=profilerSections[name]==true
@@ -51,6 +53,33 @@ function M.render(snapshot,tf)
     envTraffic.setMissionTransitionLogging(not missionLogging)
   end
   im.TextWrapped('Off by default. Writes event-only lifecycle markers, helper VM acknowledgements, target restoration, placement, drag matching and camera handback to beamng.log under EnvTraffic.MissionTransition. Enable before starting a mission; no performance capture or per-frame trace is required.')
+  section('Traffic stall diagnostics')
+  stallWatch[0]=envTraffic.saTrafficGetStallWatchEnabled()
+  if im.Checkbox('Heavy traffic stall watching',stallWatch) then
+    envTraffic.saTrafficSetStallWatchEnabled(stallWatch[0])
+  end
+  im.TextWrapped('Off by default; saved across restarts. Enable to log prolonged autonomous traffic stalls and nearby blockers at 5, 10 and 15 simulated seconds. Expensive forensic capture; independent of the performance profiler. Disable for normal gameplay and performance measurements.')
+  if profilerGroup('Traffic reference sample') then
+    if im.Button('Sample current traffic references') then
+      envTraffic.sampleTrafficReferences(referencePlayers,referenceCameras)
+    end
+    if referencePlayers.count then
+      im.Text(string.format('Physical sources: %d%s',referencePlayers.count,referencePlayers.complete and '' or ' (incomplete)'))
+      for i=1,referencePlayers.count do
+        local p=referencePlayers[i]
+        local v=p.velocity
+        im.Text(string.format('P%d | %s %d | host %d | %.1f, %.1f, %.1f | %.1f m/s',
+          p.player+1,p.kind,p.id,p.host,p.pos.x,p.pos.y,p.pos.z,math.sqrt(v.x*v.x+v.y*v.y+v.z*v.z)))
+      end
+      im.Text(string.format('Rendered observers: %d%s',referenceCameras.count,referenceCameras.complete and '' or ' (incomplete)'))
+      for i=1,referenceCameras.count do
+        local c=referenceCameras[i]
+        im.Text(string.format('%s | %dx%d | VFOV %.2f | HFOV %.2f | %.1f, %.1f, %.1f',
+          c.context,c.width,c.height,c.fovDeg,math.deg(2*math.atan(c.tanH)),c.pos.x,c.pos.y,c.pos.z))
+      end
+    end
+    im.TextWrapped('On-demand perspective camera and physical body sample. Shared seats count once. Existing traffic policies still use the original single-source references.')
+  end
   section('Ambient startup profiling')
   local startup=envTraffic.getAmbientStartupProfiling()
   if im.Button(startup.enabled and 'Ambient startup profiling: ON' or 'Ambient startup profiling: OFF') then
@@ -60,7 +89,7 @@ function M.render(snapshot,tf)
   if startup.lastPath then im.TextWrapped('Last JSON: '..startup.lastPath) end
   if startup.lastStatus then im.TextUnformatted('Last status: '..startup.lastStatus) end
   if startup.lastError then im.TextWrapped('Startup export error: '..startup.lastError) end
-  im.TextWrapped('Off by default. When ON, each Start Ambient writes a dedicated millisecond breakdown to /temp/envtraffic/profiling/. Includes deferred mesh submission, render warmup and worker startup. Independent of the performance profiler.')
+  im.TextWrapped('Off by default. When ON, each Start Ambient writes a dedicated millisecond breakdown to /temp/envtraffic/profiling/. Includes exclusive spawn phases, per-bank emitter preparation, native audio calls, deferred callbacks, worker acknowledgements and unattributed wall time. Independent of the performance profiler.')
   if im.Button(startup.autoNative and 'Comprehensive Native Benchmark on Start Ambient: ON' or 'Comprehensive Native Benchmark on Start Ambient: OFF') then
     envTraffic.setAmbientNativeBenchmark(not startup.autoNative)
   end

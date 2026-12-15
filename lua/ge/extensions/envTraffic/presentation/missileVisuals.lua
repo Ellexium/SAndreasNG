@@ -123,7 +123,7 @@ local function createPool(model,count,profile)
     obj:setHidden(true)
     local slot={obj=obj,pool=pool,busy=false}
     pool.slots[i]=slot
-    pm.create(obj,name,geometry,nil,slot)
+    pm.create(obj,name,geometry)
   end
   return pool
 end

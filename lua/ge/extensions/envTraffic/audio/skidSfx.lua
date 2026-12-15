@@ -10,7 +10,7 @@ local gtaPaths={gta25='/art/sounds/envtraffic/tire_squeal/tire_squeal_b132_s025.
 local owned={}
 local clock=0
 local ready=false
-local stats={created=0,asphalt=0,gravel=0,gta25=0,gta26=0,accepted=0,observed=0,filtered=0,missing=0,errors=0,lastError=nil,stolen=0}
+local stats={created=0,asphalt=0,gravel=0,gta25=0,gta26=0,accepted=0,observed=0,missing=0,errors=0,lastError=nil,stolen=0}
 local abs,min,max=math.abs,math.min,math.max
 local function clamp(v,a,b) return max(a,min(b,v)) end
 local function finite(x) return type(x)=='number' and x==x and abs(x)<1e7 end
@@ -59,13 +59,6 @@ function M.prepare()
   ready=true
   return true
 end
-local function nearest(x,y,z,r)
-  local p=lod.distanceReference()
-  if not p then return true end
-  local dx,dy,dz=x-p.x,y-p.y,z-p.z
-  return dx*dx+dy*dy+dz*dz<=r*r
-end
-
 local function chooseSource(cfg)
   local native=cfg.skidSampleNative~=false
   local a=cfg.skidSampleGta25
@@ -154,11 +147,6 @@ function M.observe(key,x,y,z,slip,locked,lateral,spinning)
   end
   if slip<cfg.skidThresholdMps and not v then return false end
   stats.observed=stats.observed+1
-  if not nearest(x,y,z,cfg.skidMaxDistance) then
-    stats.filtered=stats.filtered+1
-    if v then v.seen=clock-1 end
-    return false
-  end
   -- A checkbox change must replace the old sample even during a sustained skid.
   if v and ((v.kind=='gta25' and not cfg.skidSampleGta25)
       or (v.kind=='gta26' and not cfg.skidSampleGta26)
@@ -254,7 +242,7 @@ function M.snapshot()
   end
   return {created=stats.created,active=active,asphalt=stats.asphalt,gravel=stats.gravel,
     gta25=stats.gta25,gta26=stats.gta26,
-    accepted=stats.accepted,observed=stats.observed,filtered=stats.filtered,
+    accepted=stats.accepted,observed=stats.observed,
     missing=stats.missing,errors=stats.errors,lastError=stats.lastError,stolen=stats.stolen}
 end
 function M.destroy()

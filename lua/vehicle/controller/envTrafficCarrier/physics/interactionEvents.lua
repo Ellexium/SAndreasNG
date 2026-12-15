@@ -28,7 +28,7 @@ M.rollRecoveryMode=policy.rollRecoveryMode
 M.expire=policy.expire
 M.pairAllowed=policy.pairAllowed
 M.classifyPair=policy.classifyPair
-function M.record(job,cx,cy,cz,ix,iy,iz,speed,external,now)
+function M.record(job,cx,cy,cz,ix,iy,iz,speed,external,now,gunContact)
   if not job or speed<0.5 then return end
   local magnitude=math.sqrt(ix*ix+iy*iy+iz*iz)
   if magnitude<10 or magnitude~=magnitude then return end
@@ -41,11 +41,12 @@ function M.record(job,cx,cy,cz,ix,iy,iz,speed,external,now)
     if not external then return end
     -- Preserve a real player/BeamNG contact even in a crowded traffic pileup.
     for i,row in ipairs(impacts) do
-      if row[10]~=1 then slot=i;break end
+      if row[10]~=1 and row[10]~=3 then slot=i;break end
     end
     if slot>LIMIT then return end
   end
-  impactAt(slot,job,cx,cy,cz,ix,iy,iz,speed,external and 1 or 0)
+  -- Source 3 authorizes interaction without ordinary collision damage.
+  impactAt(slot,job,cx,cy,cz,ix,iy,iz,speed,gunContact and 3 or external and 1 or 0)
 end
 function M.recordWorld(job,cx,cy,cz,ix,iy,iz,speed)
   if not job or not job.playerInteracted or speed<1.4 or #impacts>=LIMIT then return end

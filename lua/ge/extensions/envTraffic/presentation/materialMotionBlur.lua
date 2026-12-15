@@ -4,6 +4,7 @@ local M={}
 local effect,shader,owned,originalBin,appliedStrength
 local interval=0.25
 local elapsed=interval
+local ownershipLost=false
 local velocityOnlyBin='EnvTrafficVelocityOnly'
 
 local function stockEffect()
@@ -16,6 +17,7 @@ local function release()
   if stock==owned and stock:getField('renderBin',0)==velocityOnlyBin then
     stock:disable()
     stock:setField('renderBin',0,originalBin)
+    log('I','EnvTraffic.Monkeypatch','RESTORED PostFxMotionBlur.renderBin='..originalBin)
     if settings.getValue('PostFXMotionBlurEnabled') then stock:enable() end
   end
   owned,originalBin=nil,nil
@@ -61,6 +63,12 @@ local function refresh()
   end
   if owned and owned~=stock then release() end
   local bin=stock:getField('renderBin',0)
+  if owned and bin~=velocityOnlyBin then
+    release()
+    ownershipLost=true
+    log('W','EnvTraffic.Monkeypatch','MP-02 OWNERSHIP_LOST: native render bin changed; material blur suspended')
+    return
+  end
   -- Do not capture a foreign velocity-only bin as the native schedule.
   if bin=='HotwVelocityOnly' or (not owned and bin==velocityOnlyBin) then
     if owned then release() end
@@ -76,7 +84,10 @@ local function refresh()
   end
   if bin~=velocityOnlyBin then
     stock:disable()
+    -- MONKEYPATCH: preserve stock velocity data, replace its color blur with
+    -- a material-aware pass so procedural vehicle pixels are not smeared.
     stock:setField('renderBin',0,velocityOnlyBin)
+    log('I','EnvTraffic.Monkeypatch','ACQUIRED PostFxMotionBlur.renderBin '..bin..' -> '..velocityOnlyBin)
   end
   if not stock:isEnabled() then stock:enable() end
   if not effect:isEnabled() then effect:enable() end
@@ -86,8 +97,10 @@ function M.update(dt,requested)
   if not requested then
     if owned then release() end
     elapsed=interval
+    ownershipLost=false
     return
   end
+  if ownershipLost then return end
   elapsed=elapsed+dt
   if elapsed<interval then return end
   elapsed=0
@@ -104,6 +117,7 @@ function M.clear()
   if effect then effect:delete();effect=nil end
   if shader then shader:delete();shader=nil end
   appliedStrength=nil
+  ownershipLost=false
   elapsed=interval
 end
 

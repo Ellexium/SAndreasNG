@@ -10,14 +10,20 @@ local function dropdown(id,title)
   end
   return on
 end
-local function customSlider(settings,key,label,minValue,maxValue,format)
+local function settingSlider(settings,key,label,minValue,maxValue,format,set)
   local id='custom_'..key
   local ptr=pointers[id]
   if not ptr then ptr=im.FloatPtr(0);pointers[id]=ptr end
   ptr[0]=tonumber(settings[key]) or 0
   if im.SliderFloat(label..'##'..id,ptr,minValue,maxValue,format or '%.2f') then
-    envTraffic.saCustomSfxSetSetting(key,ptr[0])
+    set(key,ptr[0])
   end
+end
+local function customSlider(settings,key,label,minValue,maxValue,format)
+  settingSlider(settings,key,label,minValue,maxValue,format,envTraffic.saCustomSfxSetSetting)
+end
+local function powerSlider(settings,key,label,minValue,maxValue,format)
+  settingSlider(settings,key,label,minValue,maxValue,format,envTraffic.vehiclePowerSetSetting)
 end
 local function customToggle(settings,key,label)
   if im.Button((settings[key] and '[X] ' or '[ ] ')..label..'##custom_'..key) then
@@ -43,11 +49,11 @@ local function toggle(settings,key,label)
   end
 end
 function M.render()
-  local settings=envTraffic.saCollisionAudioGetSettings() or {}
+  local audioSettings=envTraffic.saCollisionAudioGetSettings() or {}
   local stats=envTraffic.saCollisionSfxSnapshot() or {}
   im.TextWrapped('BeamNG file-backed OGG impacts. No knock sounds, FMOD event playback, audio-host vehicles or engine sound changes. Settings load even if this window is never opened.')
-  if settings.saveError then im.TextWrapped('Audio settings save error: '..tostring(settings.saveError)) end
-  im.TextUnformatted(settings.savePending and 'Settings: changes queued for disk save' or 'Settings: saved')
+  if audioSettings.saveError then im.TextWrapped('Audio settings save error: '..tostring(audioSettings.saveError)) end
+  im.TextUnformatted(audioSettings.savePending and 'Settings: changes queued for disk save' or 'Settings: saved')
   section('Tank cannon and turret motors')
   if dropdown('tank','Tank fire, turret traverse and cannon elevation') then
     im.TextWrapped('Optional asset pack: tank/cannon_fire_edited.wav and tank/turret_rotate.wav. The same turret WAV is provisionally used by the separate elevation emitter until an elevation sample is supplied.')
@@ -103,33 +109,33 @@ function M.render()
     end
   end
   section('Master and impact detection')
-  toggle(settings,'enabled','Collision audio enabled')
-  slider(settings,'masterGain','Master gain',0,3,'%.2f')
-  slider(settings,'minImpulseNs','Minimum impulse (N*s)',8,600,'%.1f')
-  slider(settings,'minClosingSpeed','Minimum closing speed (m/s)',.12,5,'%.2f')
-  slider(settings,'fullImpulseNs','Impulse for full crash strength (N*s)',100,12000,'%.0f')
-  slider(settings,'volumeFloor','Quiet impact level',0,1,'%.3f')
-  slider(settings,'volumeCeiling','Maximum impact level',0.02,3,'%.2f')
+  toggle(audioSettings,'enabled','Collision audio enabled')
+  slider(audioSettings,'masterGain','Master gain',0,3,'%.2f')
+  slider(audioSettings,'minImpulseNs','Minimum impulse (N*s)',8,600,'%.1f')
+  slider(audioSettings,'minClosingSpeed','Minimum closing speed (m/s)',.12,5,'%.2f')
+  slider(audioSettings,'fullImpulseNs','Impulse for full crash strength (N*s)',100,12000,'%.0f')
+  slider(audioSettings,'volumeFloor','Quiet impact level',0,1,'%.3f')
+  slider(audioSettings,'volumeCeiling','Maximum impact level',0.02,3,'%.2f')
   im.TextWrapped('A larger maximum or master value is useful for testing, but the BeamNG audio engine may limit gains above 1.0. The low end reaches near-silent impacts.')
   section('Continuous body-contact scraping')
   im.TextWrapped('Optional sound-pack WAV: art/sounds/envtraffic/impactsfx/scrape-metal.wav. Global body scraping: roofs, fuselages, skids, wings and world surfaces. Rolling tires are excluded. Positional emitters follow render presentation every frame.')
-  toggle(settings,'scrapeEnabled','Continuous scrape enabled')
-  toggle(settings,'scrapeMetalOnTerrain','Layer metal scrape on verified soil, sand, grass and other terrain')
-  toggle(settings,'scrapeSmokeEnabled','Smoke at sustained scrape contacts')
+  toggle(audioSettings,'scrapeEnabled','Continuous scrape enabled')
+  toggle(audioSettings,'scrapeMetalOnTerrain','Layer metal scrape on verified soil, sand, grass and other terrain')
+  toggle(audioSettings,'scrapeSmokeEnabled','Smoke at sustained scrape contacts')
   im.TextWrapped('Verified terrain scrapes can emit the same per-material dust/debris as sliding tires. Configure that in Traction Loss VFX. Asphalt and unverified mesh contacts retain grey scrape smoke.')
-  slider(settings,'scrapeSmokeDensity','Scraping smoke density',0,2.5,'%.2f')
-  slider(settings,'scrapeSmokeDistance','Scraping smoke distance (m)',10,350,'%.0f')
-  slider(settings,'scrapeThresholdMps','Scrape start speed (m/s)',.1,12,'%.2f')
-  slider(settings,'scrapeFullMps','Scrape full-volume speed (m/s)',2,45,'%.1f')
-  slider(settings,'scrapeGain','Scrape master gain',0,3,'%.2f')
-  slider(settings,'scrapeMinVolume','Scrape quiet level',0,1,'%.3f')
-  slider(settings,'scrapeMaxVolume','Scrape maximum level',.02,3,'%.2f')
-  slider(settings,'scrapeFadeIn','Scrape fade in (seconds)',.01,2,'%.2f')
-  slider(settings,'scrapeFadeOut','Scrape fade out (seconds)',.02,3,'%.2f')
-  slider(settings,'scrapePitchMin','Slow scrape pitch',.35,2,'%.2f')
-  slider(settings,'scrapePitchMax','Fast scrape pitch',.35,2,'%.2f')
-  slider(settings,'scrapeRefDistance','Scrape full-volume distance (m)',.5,30,'%.1f')
-  slider(settings,'scrapeMaxDistance','Scrape maximum distance (m)',10,350,'%.0f')
+  slider(audioSettings,'scrapeSmokeDensity','Scraping smoke density',0,2.5,'%.2f')
+  slider(audioSettings,'scrapeSmokeDistance','Scraping smoke distance (m)',10,350,'%.0f')
+  slider(audioSettings,'scrapeThresholdMps','Scrape start speed (m/s)',.1,12,'%.2f')
+  slider(audioSettings,'scrapeFullMps','Scrape full-volume speed (m/s)',2,45,'%.1f')
+  slider(audioSettings,'scrapeGain','Scrape master gain',0,3,'%.2f')
+  slider(audioSettings,'scrapeMinVolume','Scrape quiet level',0,1,'%.3f')
+  slider(audioSettings,'scrapeMaxVolume','Scrape maximum level',.02,3,'%.2f')
+  slider(audioSettings,'scrapeFadeIn','Scrape fade in (seconds)',.01,2,'%.2f')
+  slider(audioSettings,'scrapeFadeOut','Scrape fade out (seconds)',.02,3,'%.2f')
+  slider(audioSettings,'scrapePitchMin','Slow scrape pitch',.35,2,'%.2f')
+  slider(audioSettings,'scrapePitchMax','Fast scrape pitch',.35,2,'%.2f')
+  slider(audioSettings,'scrapeRefDistance','Scrape full-volume distance (m)',.5,30,'%.1f')
+  slider(audioSettings,'scrapeMaxDistance','Scrape maximum distance (m)',10,350,'%.0f')
   if im.Button('Test scrape WAV##audio_test') then envTraffic.saScrapeSfxPreview() end
   local scrape=(envTraffic.saScrapeSfxSnapshot and envTraffic.saScrapeSfxSnapshot()) or {}
   im.Text(string.format('Scrape emitters: %d/12 | active %d | started %d | observed %d | missing %d | errors %d',
@@ -147,77 +153,77 @@ function M.render()
   if scrape.lastError then im.TextWrapped('Scrape: '..tostring(scrape.lastError)) end
   section('Burning fire sound')
   im.TextWrapped('Looping positional fire audio: art/sounds/envtraffic/impactsfx/burning.wav')
-  slider(settings,'burningFadeIn','Burning fade in (seconds)',0,5,'%.2f')
-  slider(settings,'burningVolume','Burning volume',0,3,'%.2f')
-  slider(settings,'burningFadeOut','Burning fade out (seconds)',0,8,'%.2f')
+  slider(audioSettings,'burningFadeIn','Burning fade in (seconds)',0,5,'%.2f')
+  slider(audioSettings,'burningVolume','Burning volume',0,3,'%.2f')
+  slider(audioSettings,'burningFadeOut','Burning fade out (seconds)',0,8,'%.2f')
   section('Crash playback envelope')
-  slider(settings,'attack','Fade in (seconds)',0,.30,'%.3f')
-  slider(settings,'hold','Base full-level duration (seconds)',.01,1.2,'%.3f')
-  slider(settings,'holdSeverity','Additional hold at heavy intensity (seconds)',0,1.5,'%.3f')
-  slider(settings,'release','Fade out (seconds)',.01,1.8,'%.3f')
-  slider(settings,'impactPitchLow','Minimum crash pitch',.35,2,'%.2f')
-  slider(settings,'impactPitchHigh','Maximum crash pitch',.35,2,'%.2f')
+  slider(audioSettings,'attack','Fade in (seconds)',0,.30,'%.3f')
+  slider(audioSettings,'hold','Base full-level duration (seconds)',.01,1.2,'%.3f')
+  slider(audioSettings,'holdSeverity','Additional hold at heavy intensity (seconds)',0,1.5,'%.3f')
+  slider(audioSettings,'release','Fade out (seconds)',.01,1.8,'%.3f')
+  slider(audioSettings,'impactPitchLow','Minimum crash pitch',.35,2,'%.2f')
+  slider(audioSettings,'impactPitchHigh','Maximum crash pitch',.35,2,'%.2f')
   im.TextWrapped('Attack + hold + fade out control how long a crash is allowed to play. They can shorten a sample but cannot extend the recording beyond its natural end.')
   section('Underside impacts')
   im.TextWrapped('Physical belly/bottom-out contact uses the crash recording with its own quieter, shorter envelope. No new collision physics or wheel-landing damage.')
-  slider(settings,'undersideVolumeFloor','Underside quiet level',0,1,'%.3f')
-  slider(settings,'undersideVolumeCeiling','Underside maximum level',.02,3,'%.2f')
-  slider(settings,'undersideAttack','Underside fade in (seconds)',0,.30,'%.3f')
-  slider(settings,'undersideHold','Underside base duration (seconds)',.01,1.2,'%.3f')
-  slider(settings,'undersideHoldSeverity','Underside extra heavy duration (seconds)',0,1.5,'%.3f')
-  slider(settings,'undersideRelease','Underside fade out (seconds)',.01,1.8,'%.3f')
-  toggle(settings,'undersideLayered','Layer underside impacts')
+  slider(audioSettings,'undersideVolumeFloor','Underside quiet level',0,1,'%.3f')
+  slider(audioSettings,'undersideVolumeCeiling','Underside maximum level',.02,3,'%.2f')
+  slider(audioSettings,'undersideAttack','Underside fade in (seconds)',0,.30,'%.3f')
+  slider(audioSettings,'undersideHold','Underside base duration (seconds)',.01,1.2,'%.3f')
+  slider(audioSettings,'undersideHoldSeverity','Underside extra heavy duration (seconds)',0,1.5,'%.3f')
+  slider(audioSettings,'undersideRelease','Underside fade out (seconds)',.01,1.8,'%.3f')
+  toggle(audioSettings,'undersideLayered','Layer underside impacts')
   section('Layered impacts')
-  toggle(settings,'layered','Layer a second crash recording on stronger hits')
-  slider(settings,'layerThresholdNs','Layer starts above impulse (N*s)',0,8000,'%.0f')
-  slider(settings,'layerGain','Second layer volume multiplier',0,2,'%.2f')
-  slider(settings,'layerPitch','Second layer pitch multiplier',.35,2,'%.2f')
-  slider(settings,'layerDelay','Second layer delay (seconds)',0,.25,'%.3f')
-  slider(settings,'layerHold','Second layer hold (seconds)',.01,.6,'%.3f')
-  slider(settings,'layerRelease','Second layer fade out (seconds)',.01,1.5,'%.3f')
+  toggle(audioSettings,'layered','Layer a second crash recording on stronger hits')
+  slider(audioSettings,'layerThresholdNs','Layer starts above impulse (N*s)',0,8000,'%.0f')
+  slider(audioSettings,'layerGain','Second layer volume multiplier',0,2,'%.2f')
+  slider(audioSettings,'layerPitch','Second layer pitch multiplier',.35,2,'%.2f')
+  slider(audioSettings,'layerDelay','Second layer delay (seconds)',0,.25,'%.3f')
+  slider(audioSettings,'layerHold','Second layer hold (seconds)',.01,.6,'%.3f')
+  slider(audioSettings,'layerRelease','Second layer fade out (seconds)',.01,1.5,'%.3f')
   section('Glass sound playback')
-  slider(settings,'glassGain','Glass group gain',0,3,'%.2f')
-  slider(settings,'glassVolumeFloor','Quiet glass level',0,1,'%.3f')
-  slider(settings,'glassVolumeCeiling','Maximum glass level',.02,3,'%.2f')
-  slider(settings,'glassPitchLow','Minimum glass pitch',.35,2,'%.2f')
-  slider(settings,'glassPitchHigh','Maximum glass pitch',.35,2,'%.2f')
-  slider(settings,'glassAttack','Glass fade in (seconds)',0,.3,'%.3f')
-  slider(settings,'glassHold','Glass hold (seconds)',.01,1.2,'%.3f')
-  slider(settings,'glassRelease','Glass fade out (seconds)',.01,1.8,'%.3f')
+  slider(audioSettings,'glassGain','Glass group gain',0,3,'%.2f')
+  slider(audioSettings,'glassVolumeFloor','Quiet glass level',0,1,'%.3f')
+  slider(audioSettings,'glassVolumeCeiling','Maximum glass level',.02,3,'%.2f')
+  slider(audioSettings,'glassPitchLow','Minimum glass pitch',.35,2,'%.2f')
+  slider(audioSettings,'glassPitchHigh','Maximum glass pitch',.35,2,'%.2f')
+  slider(audioSettings,'glassAttack','Glass fade in (seconds)',0,.3,'%.3f')
+  slider(audioSettings,'glassHold','Glass hold (seconds)',.01,1.2,'%.3f')
+  slider(audioSettings,'glassRelease','Glass fade out (seconds)',.01,1.8,'%.3f')
   im.TextWrapped('Glass playback and volume only. Windscreen break thresholds and visual damage are in the Damaged Parts tab.')
-  section('3D sound distance')
-  slider(settings,'refDistance','Crash full-volume distance (m)',.5,30,'%.1f')
-  slider(settings,'maxDistance','Crash maximum distance (m)',15,350,'%.0f')
-  slider(settings,'glassRefDistance','Glass full-volume distance (m)',.5,30,'%.1f')
-  slider(settings,'glassMaxDistance','Glass maximum distance (m)',15,350,'%.0f')
+  section('Native 3D sound attenuation')
+  slider(audioSettings,'refDistance','Crash full-volume distance (m)',.5,30,'%.1f')
+  slider(audioSettings,'maxDistance','Crash maximum distance (m)',15,350,'%.0f')
+  slider(audioSettings,'glassRefDistance','Glass full-volume distance (m)',.5,30,'%.1f')
+  slider(audioSettings,'glassMaxDistance','Glass maximum distance (m)',15,350,'%.0f')
   section('Duplicate and pileup control')
-  slider(settings,'cooldown','Per-car sound cooldown (seconds)',.01,.5,'%.3f')
-  slider(settings,'positionCooldown','Nearby impact cooldown (seconds)',0,.3,'%.3f')
-  slider(settings,'maxEventsPerSecond','Sound voices started per second',4,100,'%.0f')
+  slider(audioSettings,'cooldown','Per-car sound cooldown (seconds)',.01,.5,'%.3f')
+  slider(audioSettings,'positionCooldown','Nearby impact cooldown (seconds)',0,.3,'%.3f')
+  slider(audioSettings,'maxEventsPerSecond','Sound voices started per second',4,100,'%.0f')
   section('Tire skidding (GELua and VLua)')
   im.TextWrapped('GELua manual tire slip is always eligible. Ambient VLua tire sounds require an active playerInteracted damage authorization window.')
-  toggle(settings,'skidEnabled','Tire skid sounds enabled')
+  toggle(audioSettings,'skidEnabled','Tire skid sounds enabled')
   im.TextWrapped('Enable any combination of skid causes. Uncheck all three to suppress automatic tire skid sounds.')
-  toggle(settings,'skidTriggerLockup','Wheel lockup')
-  toggle(settings,'skidTriggerLateral','Sideways sliding')
-  toggle(settings,'skidTriggerWheelspin','Driven wheelspin')
+  toggle(audioSettings,'skidTriggerLockup','Wheel lockup')
+  toggle(audioSettings,'skidTriggerLateral','Sideways sliding')
+  toggle(audioSettings,'skidTriggerWheelspin','Driven wheelspin')
   im.TextWrapped('The original pavement squeal is restricted to wheels with verified asphalt/concrete or unidentified support. Unpaved tires do not trigger this sample; the gravel sample remains available for manual preview.')
-  slider(settings,'skidThresholdMps','Slip speed to start sound (m/s)',.2,10,'%.2f')
-  slider(settings,'skidFullMps','Slip speed for maximum volume (m/s)',2,30,'%.1f')
-  slider(settings,'skidGain','Skid master gain',0,3,'%.2f')
-  slider(settings,'skidMinVolume','Quiet skid level',0,1,'%.3f')
-  slider(settings,'skidMaxVolume','Maximum skid level',.02,3,'%.2f')
-  slider(settings,'skidFadeIn','Skid fade in (seconds)',.01,1.5,'%.2f')
-  slider(settings,'skidFadeOut','Skid fade out (seconds)',.02,2,'%.2f')
-  slider(settings,'skidPitchMin','Skid minimum pitch',.35,2,'%.2f')
-  slider(settings,'skidPitchMax','Skid maximum pitch',.35,2,'%.2f')
-  slider(settings,'skidRefDistance','Skid full-volume distance (m)',.5,30,'%.1f')
-  slider(settings,'skidMaxDistance','Skid maximum distance (m)',10,350,'%.0f')
+  slider(audioSettings,'skidThresholdMps','Slip speed to start sound (m/s)',.2,10,'%.2f')
+  slider(audioSettings,'skidFullMps','Slip speed for maximum volume (m/s)',2,30,'%.1f')
+  slider(audioSettings,'skidGain','Skid master gain',0,3,'%.2f')
+  slider(audioSettings,'skidMinVolume','Quiet skid level',0,1,'%.3f')
+  slider(audioSettings,'skidMaxVolume','Maximum skid level',.02,3,'%.2f')
+  slider(audioSettings,'skidFadeIn','Skid fade in (seconds)',.01,1.5,'%.2f')
+  slider(audioSettings,'skidFadeOut','Skid fade out (seconds)',.02,2,'%.2f')
+  slider(audioSettings,'skidPitchMin','Skid minimum pitch',.35,2,'%.2f')
+  slider(audioSettings,'skidPitchMax','Skid maximum pitch',.35,2,'%.2f')
+  slider(audioSettings,'skidRefDistance','Skid full-volume distance (m)',.5,30,'%.1f')
+  slider(audioSettings,'skidMaxDistance','Skid maximum distance (m)',10,350,'%.0f')
   if dropdown('skidSamples','Tire squeal sample selection') then
     im.TextWrapped('Select GTA SA tire squeal samples or the native asphalt sample. Automatic squeal requires an eligible pavement wheel; gravel remains available in the test button only.')
-    toggle(settings,'skidSampleNative','BeamNG asphalt (default)')
-    toggle(settings,'skidSampleGta25','GTA SA tire squeal #025')
-    toggle(settings,'skidSampleGta26','GTA SA tire squeal #026')
+    toggle(audioSettings,'skidSampleNative','BeamNG asphalt (default)')
+    toggle(audioSettings,'skidSampleGta25','GTA SA tire squeal #025')
+    toggle(audioSettings,'skidSampleGta26','GTA SA tire squeal #026')
     if im.Button('Test GTA squeal #025##skid') then envTraffic.saSkidSfxPreview('gta25') end
     im.SameLine()
     if im.Button('Test GTA squeal #026##skid') then envTraffic.saSkidSfxPreview('gta26') end
@@ -228,8 +234,8 @@ function M.render()
   local skid=(envTraffic.saSkidSfxSnapshot and envTraffic.saSkidSfxSnapshot()) or {}
   im.Text(string.format('Skid emitters: %d/20 | active %d | asphalt %d | gravel %d | accepted %d',
     skid.created or 0,skid.active or 0,skid.asphalt or 0,skid.gravel or 0,skid.accepted or 0))
-  im.Text(string.format('Slip reports %d | filtered %d | missing %d | errors %d',
-    skid.observed or 0,skid.filtered or 0,skid.missing or 0,skid.errors or 0))
+  im.Text(string.format('Slip reports %d | missing %d | errors %d',
+    skid.observed or 0,skid.missing or 0,skid.errors or 0))
   if skid.lastError then im.TextWrapped('Last skid emitter error: '..tostring(skid.lastError)) end
   section('Terrain rolling, tire slippage and scrape audio')
   if dropdown('terrain_audio','Material-specific tire and body-contact sounds') then
@@ -379,37 +385,18 @@ function M.render()
   end
   if custom and dropdown('heli','Helicopter sound layers') then
     customToggle(custom,'heliEnabled','Helicopter sound enabled')
-    customSlider(custom,'heliMainGain','Main engine volume',0,3,'%.2f')
-    customSlider(custom,'heliLayerGain','Treble / secondary engine volume',0,3,'%.2f')
-    customSlider(custom,'heliRearGain','Rear rotor volume',0,3,'%.2f')
-    customSlider(custom,'heliExtraGain','Additional rotor / engine layer volume',0,3,'%.2f')
-    customSlider(custom,'heliMinPitch','Helicopter low RPM pitch',0.4,2,'%.2f')
-    customSlider(custom,'heliMaxPitch','Helicopter full RPM pitch',0.4,2,'%.2f')
+    customSlider(custom,'heliGain','SA helicopter master volume',0,3,'%.2f')
+    customSlider(custom,'heliRearGain','Tail rotor volume',0,3,'%.2f')
+    customSlider(custom,'heliMinPitch','Tail rotor low RPM pitch',0.4,2,'%.2f')
+    customSlider(custom,'heliMaxPitch','Tail rotor full RPM pitch',0.4,2,'%.2f')
+    im.TextWrapped('Original SA front, rear, near and distant layers with the established tail rotor loop; RC helicopters use their own loop.')
   end
-  if custom and dropdown('plane','Airplane sound layers') then
-    im.TextWrapped('Aircraft sounds use converted audioSFX metadata and the existing positional emitters. Propeller/fan and jet mixers have independent controls.')
-    customToggle(custom,'planeEnabled','Airplane sounds enabled')
-    if dropdown('plane_prop','Propeller and fan sound layers') then
-      im.TextWrapped('Every propeller (and the Vortex fan) keeps its own continuously playing sound loop. Airspeed sets the underlying volume; throttle adds a faded percentage boost to that same loop. These controls apply to all propeller-equipped airplanes.')
-      customSlider(custom,'planePropGain','Propeller / fan base volume',0,3,'%.2f')
-      customSlider(custom,'planePropSpeedFullKmh','Full speed-based volume at (km/h)',30,500,'%.0f')
-      customSlider(custom,'planePropBoostPercent','Propeller throttle volume boost (%)',0,100,'%.0f%%')
-      customSlider(custom,'planePropBoostFadeSeconds','Propeller throttle boost fade in/out (seconds)',0,5,'%.2f s')
-      customSlider(custom,'planePropMinPitch','Propeller low-throttle pitch',0.4,2,'%.2f')
-      customSlider(custom,'planePropMaxPitch','Propeller full-throttle pitch',0.4,2,'%.2f')
-    end
-    if dropdown('plane_jet','Jet sound layers') then
-      im.TextWrapped('The sustained jet engine and overlays use smoothed throttle. The takeoff/acceleration WAV loops continuously and its volume follows speed, with a throttle boost to that same loop.')
-      customSlider(custom,'planeJetMainGain','Jet cruise / sustained engine volume',0,3,'%.2f')
-      customSlider(custom,'planeJetLayerGain','Jet takeoff / acceleration volume',0,3,'%.2f')
-      customSlider(custom,'planeThrottleBoostPercent','Jet throttle volume boost (%)',0,100,'%.0f%%')
-      customSlider(custom,'planeThrottleBoostFadeSeconds','Jet throttle fade in/out (seconds)',0,5,'%.2f s')
-      customSlider(custom,'planeExhaustGain','Exhaust overlay volume',0,3,'%.2f')
-      customSlider(custom,'planeRumbleGain','Rumble overlay volume',0,3,'%.2f')
-      customSlider(custom,'planeWhooshGain','Small-jet whoosh overlay volume',0,3,'%.2f')
-      customSlider(custom,'planeMinPitch','Jet low-throttle pitch',0.4,2,'%.2f')
-      customSlider(custom,'planeMaxPitch','Jet full-throttle pitch',0.4,2,'%.2f')
-    end
+  if custom and dropdown('plane','SA airplane sound layers') then
+    im.TextWrapped('Original SA propeller, jet and RC engine recordings with recovered directional mixing. The Vortex remains independent.')
+    customToggle(custom,'planeEnabled','Airplane / hovercraft sounds enabled')
+    customSlider(custom,'planeGain','Propeller / RC master volume',0,3,'%.2f')
+    customSlider(custom,'planeJetGain','Jet master volume',0,3,'%.2f')
+    customSlider(custom,'hovercraftGain','Hovercraft engine volume',0,3,'%.2f')
   end
   if custom and dropdown('wind','Vehicle wind / airflow sound') then
     im.TextWrapped('Optional file: art/sounds/envtraffic/impactsfx/wind_sound_001.wav. Each EnvTraffic vehicle owns a persistent emitter; speed controls volume and pitch, while position follows the rendered body every frame. These are class-wide settings.')
@@ -435,6 +422,7 @@ function M.render()
     customStats.played or 0,customStats.activeLoops or 0,customStats.missing or 0,customStats.errors or 0))
   if customStats.lastError then im.TextWrapped('SFX error: '..tostring(customStats.lastError)) end
   if custom and im.Button('Reset custom SFX defaults') then envTraffic.saCustomSfxResetDefaults() end
+  if im.Button('Reset vehicle power / rotor defaults') then envTraffic.vehiclePowerResetDefaults() end
   section('Playback tests')
   if im.Button('Test soft crash##audio_test') then envTraffic.saCollisionSfxPreview('soft') end
   im.SameLine()
@@ -443,13 +431,22 @@ function M.render()
   if im.Button('Test underside##audio_test') then envTraffic.saCollisionSfxPreview('underside') end
   im.SameLine()
   if im.Button('Test glass##audio_test') then envTraffic.saCollisionSfxPreview('glass') end
+  if settings.getValue('multiseat') then
+    im.TextWrapped('Positional crash probe: move players beyond the crash range, then test each independent camera. Plays the crash preview at that camera using native 3D attenuation.')
+    for _,player in ipairs(core_multiseat.getJoinedPlayers()) do
+      if im.Button('Test P'..(player+1)..' camera##positional_audio_'..player) then
+        local ok,message=envTraffic.saCollisionSfxPreview('crash',player)
+        ui_message(message,5,'envTrafficAudioProbe')
+      end
+    end
+  end
   im.Text(string.format('Emitters: %d/22 | active %d | pending layers %d | replacements %d',
     stats.created or 0,stats.active or 0,stats.pending or 0,stats.voiceStolen or 0))
   im.Text(string.format('Body %d | underside %d | glass %d | variants %d | detachments %d | layers %d | requests %d',
     stats.crash or 0,stats.underside or 0,stats.glass or 0,stats.variant or 0,stats.detached or 0,
     stats.layers or 0,stats.requested or 0))
-  im.Text(string.format('Filtered: weak %d | far %d | duplicate/limit %d | missing %d | errors %d',
-    stats.below or 0,stats.far or 0,stats.debounced or 0,stats.missing or 0,stats.errors or 0))
+  im.Text(string.format('Filtered: weak %d | duplicate/limit %d | missing %d | errors %d',
+    stats.below or 0,stats.debounced or 0,stats.missing or 0,stats.errors or 0))
   local delivery=envTraffic.saCollisionSoundDeliverySnapshot()
   im.Text(string.format('VLua sound packets: %d | direct physical %d | authorized %d | played %d',
     delivery.received,delivery.direct,delivery.authorized,delivery.played))
@@ -460,45 +457,32 @@ function M.render()
   im.TextWrapped('Only active voices receive gain updates. Emitters are repositioned at impact, never followed continuously.')
 end
 function M.renderCarEngineTransition()
-  local cfg=envTraffic.saCustomSfxGetSettings()
+  local cfg=envTraffic.vehiclePowerGetSettings()
   if dropdown('carEngineTransition','GELua car engine startup / shutdown') then
-    customSlider(cfg,'carStartSeconds','Engine start duration (seconds)',0,15,'%.2f')
-    customSlider(cfg,'carStopRPMSeconds','Engine RPM wind-down (seconds)',0,15,'%.2f')
+    powerSlider(cfg,'carStartSeconds','Engine start duration (seconds)',0,15,'%.2f')
+    powerSlider(cfg,'carStopRPMSeconds','Engine RPM wind-down (seconds)',0,15,'%.2f')
   end
 end
 function M.renderAircraftStartup(kind)
   local cfg=envTraffic.saCustomSfxGetSettings()
   local title=kind=='heli' and 'Helicopter' or kind=='plane' and 'Airplane' or kind=='boat' and 'Boat' or 'Hovercraft'
-  local startup=kind..'_startup'
-  local shutdown=kind..'_shutdown'
-  if dropdown(startup,title..' engine startup sound') then
-    im.TextWrapped('Volume and pitch rise independently when engine power returns.')
-    customSlider(cfg,kind..'StartFadeSeconds','Startup volume fade (seconds)',0,12,'%.2f')
-    customSlider(cfg,kind..'StartPitchSeconds','Startup pitch rise (seconds)',0,12,'%.2f')
-    customSlider(cfg,kind..'StartPitchRatio','Initial pitch fraction',.35,1,'%.2f')
-    if kind~='boat' then
-      customSlider(cfg,kind..'SpinUpSeconds','Rotor / propeller spin-up (seconds)',0,20,'%.2f')
-      customSlider(cfg,kind..'PowerRampSeconds','Full thrust / lift availability (seconds)',0,20,'%.2f')
-    end
-    if kind=='heli' then
-      customSlider(cfg,'heliMinPitch','Engine pitch at low RPM',.4,2,'%.2f')
-      customSlider(cfg,'heliMaxPitch','Engine pitch at full RPM',.4,2,'%.2f')
-    elseif kind=='plane' then
-      customSlider(cfg,'planeMinPitch','Jet idle pitch',.4,2,'%.2f')
-      customSlider(cfg,'planeMaxPitch','Jet throttle pitch',.4,2,'%.2f')
-      customSlider(cfg,'planePropMinPitch','Propeller idle pitch',.4,2,'%.2f')
-      customSlider(cfg,'planePropMaxPitch','Propeller throttle pitch',.4,2,'%.2f')
-    elseif kind=='hovercraft' then
-      customSlider(cfg,'hovercraftMinPitch','Fan idle pitch',.4,2,'%.2f')
-      customSlider(cfg,'hovercraftMaxPitch','Fan throttle pitch',.4,2,'%.2f')
-    end
+  if kind~='boat' and dropdown(kind..'_power',title..' physical engine response') then
+    local power=envTraffic.vehiclePowerGetSettings()
+    powerSlider(power,kind..'SpinUpSeconds','Rotor / propeller / fan spin-up (seconds)',0,20,'%.2f')
+    powerSlider(power,kind..'SpinDownSeconds','Rotor / propeller / fan spin-down (seconds)',0,30,'%.2f')
+    powerSlider(power,kind..'PowerRampSeconds','Full thrust / lift availability (seconds)',0,20,'%.2f')
   end
-  if dropdown(shutdown,title..' engine shutdown sound') then
-    im.TextWrapped('Power is removed immediately; existing engine voices fade and pitch down, then stop completely. Windmilling does not restart engine audio.')
+  if kind=='hovercraft' then return end
+  if kind=='boat' and dropdown('boat_startup','Boat engine startup sound') then
+    customSlider(cfg,'boatStartFadeSeconds','Startup volume fade (seconds)',0,12,'%.2f')
+    customSlider(cfg,'boatStartPitchSeconds','Startup pitch rise (seconds)',0,12,'%.2f')
+    customSlider(cfg,'boatStartPitchRatio','Initial pitch fraction',.35,1,'%.2f')
+  end
+  if dropdown(kind..'_shutdown',title..' engine shutdown sound') then
+    im.TextWrapped('Power is removed immediately; active engine voices fade and pitch down before stopping.')
     customSlider(cfg,kind..'StopFadeSeconds','Shutdown volume fade (seconds)',0,12,'%.2f')
     customSlider(cfg,kind..'StopPitchSeconds','Shutdown pitch fall (seconds)',0,12,'%.2f')
     customSlider(cfg,kind..'StopPitchRatio','Final pitch fraction',.2,1,'%.2f')
-    if kind~='boat' then customSlider(cfg,kind..'SpinDownSeconds','Rotor / propeller spin-down (seconds)',0,30,'%.2f') end
   end
 end
 

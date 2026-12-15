@@ -1,0 +1,92 @@
+{
+  "bank_id": 83,
+  "bank_name": "MACKTRUCK_D",
+  "genrl_bank_index_zero_based": 76,
+  "genrl_bank_number_one_based": 77,
+  "source_folder": "Bank_077",
+  "source_numbering_offset": 6,
+  "vehicles": [
+    {
+      "model_id": 403,
+      "model": "linerun",
+      "audio_type": "AE_CAR",
+      "player_bank": "MACKTRUCK_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 6.0
+    },
+    {
+      "model_id": 406,
+      "model": "dumper",
+      "audio_type": "AE_CAR",
+      "player_bank": "MACKTRUCK_P",
+      "engine_pitch_setting": 0.84089643,
+      "engine_volume_offset_db": 6.0
+    },
+    {
+      "model_id": 407,
+      "model": "firetruk",
+      "audio_type": "AE_CAR",
+      "player_bank": "MACKTRUCK_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 5.0
+    },
+    {
+      "model_id": 432,
+      "model": "rhino",
+      "audio_type": "AE_CAR",
+      "player_bank": "MACKTRUCK_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 6.0
+    },
+    {
+      "model_id": 443,
+      "model": "packer",
+      "audio_type": "AE_CAR",
+      "player_bank": "MACKTRUCK_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 6.0
+    },
+    {
+      "model_id": 499,
+      "model": "benson",
+      "audio_type": "AE_CAR",
+      "player_bank": "MACKTRUCK_P",
+      "engine_pitch_setting": 1.3348398,
+      "engine_volume_offset_db": 3.0
+    },
+    {
+      "model_id": 514,
+      "model": "petro",
+      "audio_type": "AE_CAR",
+      "player_bank": "MACKTRUCK_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 6.0
+    },
+    {
+      "model_id": 515,
+      "model": "rdtrain",
+      "audio_type": "AE_CAR",
+      "player_bank": "MACKTRUCK_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 6.0
+    },
+    {
+      "model_id": 524,
+      "model": "cement",
+      "audio_type": "AE_CAR",
+      "player_bank": "MACKTRUCK_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 544,
+      "model": "firela",
+      "audio_type": "AE_CAR",
+      "player_bank": "MACKTRUCK_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 5.0
+    }
+  ],
+  "source": "https://raw.githubusercontent.com/gta-reversed/gta-reversed/master/source/game_sa/Audio/Entities/AEVehicleAudioEntity.VehicleAudioSettings.h",
+  "notes": ""
+}

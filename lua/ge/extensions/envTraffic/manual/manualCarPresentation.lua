@@ -1,7 +1,8 @@
 -- Live transforms and visual reveal state for one manual GELua car.
 local core=require('envTraffic/physics/geRuntime')
 local V=core.V
-local presentationLod=require('envTraffic/presentation/lod')
+local DISTANCE_SHELL_ENABLED=false -- Keep the optional GELua shell path, disabled globally.
+local presentationLod=DISTANCE_SHELL_ENABLED and require('envTraffic/presentation/lod')
 local hybridNative=require('envTraffic/presentation/hybridNative')
 local rearRigidAxle=require('envTraffic/presentation/rearRigidAxle')
 local tankTurret=require('envTraffic/presentation/tankTurret')
@@ -359,7 +360,7 @@ function P.updateVisual(state,visual,manualHybridCar,contacts,accumulator,rawPhy
   yAxis.x,yAxis.y,yAxis.z=-f.x,-f.y,-f.z
   P.upgradeBasis.origin=bodyPos
   P.upgradeBasis.x,P.upgradeBasis.y,P.upgradeBasis.z=xAxis,yAxis,pose.up
-  local cameraPos=presentationLod.distanceReference()
+  local cameraPos=DISTANCE_SHELL_ENABLED and presentationLod.distanceReference()
   local shell=false
   if cameraPos then
     local dx,dy,dz=pose.pos.x-cameraPos.x,pose.pos.y-cameraPos.y,pose.pos.z-cameraPos.z

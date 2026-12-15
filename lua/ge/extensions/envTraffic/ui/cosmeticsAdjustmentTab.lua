@@ -14,7 +14,10 @@ local gizmoEnabledByVehicle={}
 local gizmoShortcutMapActive=false
 local gizmoShortcutMapMissing=false
 local GIZMO_ACTION_MAP='EnvTrafficCosmeticsGizmoActionMap'
-local function setGizmoShortcutMap(active)
+local imguiShortcutActive=false
+local vueShortcutActive=false
+local vueKeyboardBlocked=false
+local function updateGizmoShortcutMap(active)
   if gizmoShortcutMapActive==active then return end
   local map=scenetree.findObject(GIZMO_ACTION_MAP)
   if not map then
@@ -28,6 +31,22 @@ local function setGizmoShortcutMap(active)
   gizmoShortcutMapMissing=false
   if active then map:push() else map:pop() end
   gizmoShortcutMapActive=active
+end
+local function refreshShortcutMap()
+  updateGizmoShortcutMap((vueShortcutActive and not vueKeyboardBlocked) or (not vueShortcutActive and imguiShortcutActive))
+end
+local function setGizmoShortcutMap(active)
+  imguiShortcutActive=active
+  refreshShortcutMap()
+end
+function M.setVueShortcutActive(active)
+  vueShortcutActive=active
+  if not active then vueKeyboardBlocked=false end
+  refreshShortcutMap()
+end
+function M.setVueKeyboardBlocked(blocked)
+  vueKeyboardBlocked=blocked
+  refreshShortcutMap()
 end
 local movementSpeed=im.FloatPtr(1)
 local positionPtrs={im.FloatPtr(0),im.FloatPtr(0),im.FloatPtr(0)}
@@ -44,18 +63,11 @@ local finishFields={'metallicFactor','roughnessFactor','clearCoatFactor','clearC
 local finishLabels={'Metallic','Roughness','Clear coat','Clear coat roughness'}
 local finishPtrs={im.FloatPtr(0),im.FloatPtr(0),im.FloatPtr(0),im.FloatPtr(0)}
 local coords={'X','Y','Z'}
-local attachmentNames={
-  boot='Trunk',bonnet='Hood',bump_front='Front Bumper',bump_rear='Rear Bumper',
-  door_lf='Front Left Door',door_rf='Front Right Door',
-  door_lr='Rear Left Door',door_rr='Rear Right Door',
-}
-local function friendly(name)
-  if attachmentNames[name] then return attachmentNames[name] end
-  return (name:gsub('(%u)(%u%l)','%1 %2'):gsub('(%l)(%u)','%1 %2'):gsub('_',' '))
-end
+local labels=require('envTraffic/ui/customizationLabels')
+local friendly=labels.adjustmentLabel
 local function finishGesture()
   gestureRevision=gestureRevision+1
-  envTraffic.selectorEndCurrentGELuaCosmeticAdjustmentGesture()
+  if not gizmo.isViewOwned() then envTraffic.selectorEndCurrentGELuaCosmeticAdjustmentGesture() end
 end
 local function choosePart(id,part)
   if selectedId==id then return end
@@ -64,7 +76,7 @@ local function choosePart(id,part)
   selectedPartName=friendly(part.label)
   errorMessage=nil
   draggingGlassDarkness=false
-  gizmo.disable()
+  gizmo.disable('imgui')
 end
 function M.requestFocus(id)
   requestedPart=id
@@ -78,22 +90,30 @@ local function apply(field,value,gesture)
 end
 function M.finishGesture() finishGesture() end
 function M.gizmoShortcut(mode)
+  if envTraffic.selectorSplitActive() then return end
+  if vueShortcutActive then
+    if not vueKeyboardBlocked and gizmo.isViewOwned() then
+      gizmo.setMode(mode,'vue')
+      guihooks.trigger('EnvTrafficCarConfigGizmoMode',mode)
+    end
+    return
+  end
   local io=im.GetIO()
   if not tabActive or not gizmoEligible or io.WantTextInput or io.KeyCtrl or io.KeyAlt or io.KeyShift then return end
   gizmoEnabledByVehicle[vehicleId]=true
-  if not gizmo.isActive(vehicleId,selectedId) then gizmo.enable(vehicleId,selectedId) end
-  gizmo.setMode(mode)
+  if not gizmo.isActive(vehicleId,selectedId,'imgui') then gizmo.enable(vehicleId,selectedId,'imgui') end
+  gizmo.setMode(mode,'imgui')
 end
 function M.onTabInactive()
   setGizmoShortcutMap(false)
   gizmoEligible=false
   if tabActive then
-    gizmo.disable()
+    gizmo.disable('imgui')
     finishGesture()
     tabActive=false
   end
 end
-local function renderGizmoFooter(id)
+local function renderGizmoFooter(id,locked)
   im.Separator()
   if gizmo.isPoseUnavailable() then
     im.TextDisabled('Gizmo: selected part has no visible world-space pose.')
@@ -106,21 +126,23 @@ local function renderGizmoFooter(id)
   im.SetCursorPosX(im.GetCursorPosX()+math.max(0,(im.GetContentRegionAvail().x-total)*0.5))
   im.TextUnformatted(label)
   im.SameLine(0,gap)
-  local active=gizmo.isActive(vehicleId,id)
+  local active=gizmo.isActive(vehicleId,id,'imgui')
   for i,mode in ipairs(modes) do
     if i>1 then im.SameLine() end
     local selected=mode=='Off' and not active or active and gizmo.getMode()==mode
+    if locked and mode~='Off' then im.BeginDisabled() end
     if im.Button((selected and '['..mode..']' or mode)..'##cosmetic_gizmo_'..mode,im.ImVec2(width,0)) then
       if mode=='Off' then
         gizmoEnabledByVehicle[vehicleId]=false
-        gizmo.disable()
+        gizmo.disable('imgui')
         active=false
       else
         gizmoEnabledByVehicle[vehicleId]=true
-        if not active then gizmo.enable(vehicleId,id);active=true end
-        gizmo.setMode(mode)
+        if not active then gizmo.enable(vehicleId,id,'imgui');active=true end
+        gizmo.setMode(mode,'imgui')
       end
     end
+    if locked and mode~='Off' then im.EndDisabled() end
   end
 end
 function M.render()
@@ -130,7 +152,7 @@ function M.render()
   local info=envTraffic.selectorCurrentGELuaCosmeticAdjustments()
   if not info then
     setGizmoShortcutMap(false)
-    gizmo.disable()
+    gizmo.disable('imgui')
     im.TextUnformatted('Select a spawned GELua car to adjust cosmetic parts.')
     return
   end
@@ -141,12 +163,12 @@ function M.render()
     selectedPartName=nil
     errorMessage=nil
     draggingGlassDarkness=false
-    gizmo.disable()
+    gizmo.disable('imgui')
   end
   local bodyParts=info.bodyParts or {}
   if gizmoEnabledByVehicle[info.id]==nil then
     gizmoEnabledByVehicle[info.id]=true
-    gizmo.setMode('Move')
+    gizmo.setMode('Move','imgui')
   end
   if requestedPart then
     for _,part in ipairs(info.parts) do
@@ -163,7 +185,7 @@ function M.render()
     setGizmoShortcutMap(false)
     selectedId=nil
     selectedPartName=nil
-    gizmo.disable()
+    gizmo.disable('imgui')
     im.TextDisabled('No modeled cosmetic or body components are available.')
     return
   end
@@ -173,7 +195,7 @@ function M.render()
     if selectedId==(isBody and 'body:'..part.id or part.id) then current=part;break end
   end
   if not current then
-    gizmo.disable()
+    gizmo.disable('imgui')
     if #info.parts>0 then
       current=info.parts[1]
       selectedId=current.id
@@ -187,7 +209,7 @@ function M.render()
     end
   end
   local state=envTraffic.selectorCurrentGELuaCosmeticAdjustment(selectedId)
-  if not state then setGizmoShortcutMap(false);gizmo.disable();return end
+  if not state then setGizmoShortcutMap(false);gizmo.disable('imgui');return end
   im.TextUnformatted('Selected')
   im.SameLine(175)
   im.PushItemWidth(-1)
@@ -211,8 +233,7 @@ function M.render()
   if im.BeginCombo('##cosmetic_adjust_part',friendly(current.label)) then
     for _,part in ipairs(isBody and bodyParts or info.parts) do
       local id=isBody and 'body:'..part.id or part.id
-      local label=friendly(part.label)
-      if not isBody then label=label..' ('..friendly(part.category)..')' end
+      local label=labels.adjustmentPartLabel(part,isBody)
       if im.Selectable1(label..'##cosmetic_adjust_part_'..id,id==selectedId) then
         choosePart(id,part)
         current=part
@@ -222,26 +243,28 @@ function M.render()
   end
   im.PopItemWidth()
   state=envTraffic.selectorCurrentGELuaCosmeticAdjustment(selectedId)
-  if not state then setGizmoShortcutMap(false);gizmo.disable();return end
+  if not state then setGizmoShortcutMap(false);gizmo.disable('imgui');return end
   if not selectedPartName then selectedPartName=friendly(current.label) end
   if state.detached then
     setGizmoShortcutMap(false)
-    gizmo.disable()
+    gizmo.disable('imgui')
     im.TextDisabled('Repair this detached part before changing its attachment or appearance.')
     return
   end
-  gizmoEligible=not state.glassTint
+  local locked=envTraffic.selectorSplitActive()
+  gizmoEligible=not state.glassTint and not locked and not gizmo.isViewOwned()
   setGizmoShortcutMap(gizmoEligible and not io.WantTextInput and not io.KeyCtrl and not io.KeyAlt and not io.KeyShift)
   if not gizmoEligible then
-    gizmo.disable()
+    if locked then gizmoEnabledByVehicle[info.id]=false end
+    gizmo.disable('imgui')
   else
     if gizmoEnabledByVehicle[info.id] then
-      if not gizmo.isActive(info.id,selectedId) then gizmo.enable(info.id,selectedId) end
-    elseif gizmo.isActive(info.id,selectedId) then
-      gizmo.disable()
+      if not gizmo.isActive(info.id,selectedId,'imgui') then gizmo.enable(info.id,selectedId,'imgui') end
+    elseif gizmo.isActive(info.id,selectedId,'imgui') then
+      gizmo.disable('imgui')
     end
   end
-  im.BeginChild1('CosmeticsAdjustmentScroll',im.ImVec2(0,gizmoEligible and (gizmo.isPoseUnavailable() and -72 or -52) or 0),false)
+  im.BeginChild1('CosmeticsAdjustmentScroll',im.ImVec2(0,(gizmoEligible or locked) and (gizmo.isPoseUnavailable() and -72 or -52) or 0),false)
   if state.glassTint then
     local ptr=colors[1]
     for i=1,3 do ptr[i-1]=state.color[i]/255 end
@@ -459,6 +482,6 @@ function M.render()
   end
   if errorMessage then im.TextWrapped('Cosmetic adjustment: '..errorMessage) end
   im.EndChild()
-  if gizmoEligible then renderGizmoFooter(selectedId) end
+  if gizmoEligible or locked then renderGizmoFooter(selectedId,locked) end
 end
 return M

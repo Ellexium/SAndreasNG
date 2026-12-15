@@ -1,0 +1,28 @@
+{
+  "bank_id": 47,
+  "bank_name": "DIRTBIKE_D",
+  "genrl_bank_index_zero_based": 40,
+  "genrl_bank_number_one_based": 41,
+  "source_folder": "Bank_041",
+  "source_numbering_offset": 6,
+  "vehicles": [
+    {
+      "model_id": 468,
+      "model": "sanchez",
+      "audio_type": "AE_BIKE",
+      "player_bank": "DIRTBIKE_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 471,
+      "model": "quad",
+      "audio_type": "AE_CAR",
+      "player_bank": "DIRTBIKE_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    }
+  ],
+  "source": "https://raw.githubusercontent.com/gta-reversed/gta-reversed/master/source/game_sa/Audio/Entities/AEVehicleAudioEntity.VehicleAudioSettings.h",
+  "notes": ""
+}

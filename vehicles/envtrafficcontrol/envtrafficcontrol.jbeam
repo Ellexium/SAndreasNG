@@ -5,6 +5,10 @@
       "name": "SAndreasNG Vehicle Control"
     },
     "slotType": "main",
+    "slots": [
+      ["type", "default", "description"],
+      ["envtraffic_customize_car", "", "SAndreasNG Car Customization"]
+    ],
     "general": {
       "enableTracking": true
     },

@@ -23,7 +23,7 @@ local rearFollowerGuard = require("controller/envTrafficCarrier/ai/rearFollowerG
 local drivingProfile = require("envTraffic/ai/drivingProfile")
 local physicalSleep = require("controller/envTrafficCarrier/physics/stationarySleep")
 local trafficRecorder = require("controller/envTrafficCarrier/diagnostics/trafficRecorder")
-local stallWatch = require("controller/envTrafficCarrier/diagnostics/stallWatch")
+local stallWatch -- Active diagnostic module; loaded only when explicitly enabled.
 local V = physics.V
 M._grabSpring=require("envTraffic/physics/vehicleGrabSpring")(physics)
 
@@ -266,23 +266,6 @@ local function finite(v, fallback)
   v = tonumber(v)
   if not v or v ~= v or v == math.huge or v == -math.huge then return fallback or 0 end
   return v
-end
-
--- ---------------------------------------------------------------------------
--- Route fallback for pooled worker traffic
--- ---------------------------------------------------------------------------
-
-local function buildLocalFallbackPath(pos,forward)
-  local f=V.norm(V.new(forward.x,forward.y,0))
-  if V.lenSq(f)<0.5 then f=V.new(0,1,0) end
-  local out={}
-  -- Keep a malformed/empty route local to the car instead of falling back to
-  -- the old fallback loop around world origin. GELua normally replaces this
-  -- with a BeamNG navigation route long before the end is reached.
-  for i=0,24 do
-    out[#out+1]={id=i+1,pos=V.add(pos,V.mul(f,i*50)),radius=5,link=nil}
-  end
-  return out
 end
 
 local function unpackPath(raw)
@@ -685,9 +668,9 @@ local function startTraffic(jobId, rawPath, px,py,pz, fx,fy,fz, cruiseMps, initi
   state.surfaceAdhesion=physics.constants.DEFAULT_SURFACE_ADHESION
   state.moveSpeed=V.mul(f,math.max(0,finite(initialSpeedMps,0))/50)
   local path=unpackPath(rawPath)
-  if #path<2 then path=buildLocalFallbackPath(state.pos,state.forward) end
+  if #path==1 then return false,'Incomplete traffic route' end
   agent=trafficAI.newAgent(path,clamp(math.floor(tonumber(initialPathIndex) or 2),2,math.max(2,#path)),
-    {cruiseMps=clamp(cruiseMps or 13.5,5.5,24),routeIsRoad=true})
+    {cruiseMps=clamp(cruiseMps or 13.5,5.5,24),routeIsRoad=#path>=2})
   car={id=trafficJobId,state=state,halfWidth=hw,halfHeight=hh,frontExtent=front,rearExtent=rear,
     chassisBottomExtent=tonumber(geometry.chassisBottomExtent) or hh,
     chassisTopExtent=tonumber(geometry.chassisTopExtent) or hh,wheelRadii={}}
@@ -762,7 +745,7 @@ local function addTrafficJob(jobId, rawPath, px,py,pz, fx,fy,fz, cruiseMps, init
   job._waterSurfaces=nil;job._waterReceivedAt=nil
   job.manualControls={drive=0,brake=0,steer=0,handbrake=false}
   job.disabledControls={drive=0,brake=0,steer=0,handbrake=false}
-  job.manualDisabled=false;job.waterDisabled=false;job.disabled=false
+  job.manualDisabled=#job.agent.path==0;job.waterDisabled=false;job.disabled=job.manualDisabled;job.car.disabled=job.disabled
   job._finalDrive=0;job._finalBrake=0;job._finalSteer=0;job._finalHandbrake=false
   trafficJobById[jobId]=job
   local replaced=false
@@ -1082,7 +1065,7 @@ local function repositionTrafficJob(jobId,epoch,rawPath,px,py,pz,fx,fy,fz,cruise
   epoch=math.floor(tonumber(epoch) or 0)
   if epoch<=(job.populationEpoch or 0) then return false end
   local path=unpackPath(rawPath)
-  if #path<3 then return false end
+  if #path<3 and #path~=0 then return false end
   local f=V.norm(V.new(finite(fx,0),finite(fy,1),0))
   if V.lenSq(f)<0.5 then return false end
   local old=job.state
@@ -1092,8 +1075,8 @@ local function repositionTrafficJob(jobId,epoch,rawPath,px,py,pz,fx,fy,fz,cruise
   job.car.state=new
   job.noMotionThrottleSeconds=0
   job._stallWatch=nil;job._finalDrive=0;job._finalBrake=0;job._finalSteer=0;job._finalHandbrake=false
-  job.agent=trafficAI.newAgent(path,clamp(math.floor(tonumber(index) or 2),2,#path),
-    {cruiseMps=cruise or 13.5,routeIsRoad=not (parkedStatus and parkedStatus~=0)})
+  job.agent=trafficAI.newAgent(path,clamp(math.floor(tonumber(index) or 2),2,math.max(2,#path)),
+    {cruiseMps=cruise or 13.5,routeIsRoad=#path>=2 and not (parkedStatus and parkedStatus~=0)})
   trafficAI.prepareRoute(job.agent,job.car)
   job.car._junctionAgent=job.agent
   job.neighbors={};job.contacts=nil
@@ -1109,7 +1092,7 @@ local function repositionTrafficJob(jobId,epoch,rawPath,px,py,pz,fx,fy,fz,cruise
   job.car.parkedStatus=parkedStatus~=0 and parkedStatus or nil
   job.manualEnabled=false;job.car._junctionManual=false;job.car._narrowManualPath=nil;job.manualControls={drive=0,brake=0,steer=0,handbrake=false}
   job.grabConstraint=nil
-  job.paused=false;job.manualDisabled=false;job.waterDisabled=false;job.disabled=false;job.car.disabled=false;job.populationEpoch=epoch
+  job.paused=false;job.manualDisabled=#path==0;job.waterDisabled=false;job.disabled=job.manualDisabled;job.car.disabled=job.disabled;job.populationEpoch=epoch
   -- TEMP until native player-to-traffic collision ownership is wired:
   -- suppress ambient righting on the worker without changing GE _playerInteracted,
   -- which additionally gates population/recycling and must stay independent.
@@ -1164,7 +1147,7 @@ end
 function M.setTrafficDisabledJob(jobId,value)
   local job=trafficJobById[math.floor(tonumber(jobId) or -1)]
   if not job then return false end
-  job.manualDisabled=value==1 or value==true
+  job.manualDisabled=value==1 or value==true or (#job.agent.path==0 and not job.manualEnabled)
   job.disabled=job.manualDisabled or job.waterDisabled
   job.car.disabled=job.disabled
   job._finalDrive=0;job._finalBrake=0;job._finalSteer=0;job._finalHandbrake=false
@@ -1184,7 +1167,11 @@ local function setTrafficManualJob(jobId,enabled,drive,brake,steer,handbrake)
   job.manualEnabled=enabled==1 or enabled==true
   if job.car then
     job.car._junctionManual=job.manualEnabled
-    if not job.manualEnabled then job.car._narrowManualPath=nil end
+    if not job.manualEnabled then
+      job.car._narrowManualPath=nil
+      -- Route-free jobs cannot be autonomous, even at the queued authority boundary.
+      if #job.agent.path==0 then M.setTrafficDisabledJob(job.id,true) end
+    end
   end
   local c=job.manualControls or {}
   job.manualControls=c
@@ -1269,8 +1256,8 @@ end
 
 -- Each logical traffic job owns its own physical/AI cadence. No worker-wide
 -- step-rate change is allowed: a worker can host near and far vehicles together.
-local function setTrafficRatesBatch(raw,px,py,pz,focusId,manualRoads)
-  M._narrowRoadPass.setPlayer(px,py,pz,lifetime,focusId)
+local function setTrafficRatesBatch(raw,positions,focusId,manualRoads)
+  M._narrowRoadPass.setPlayers(positions,lifetime,focusId)
   for _,r in ipairs(manualRoads) do
     local job=trafficJobById[r[1]]
     if job and job.populationEpoch==r[2] and job.manualEnabled then
@@ -1504,8 +1491,7 @@ local function trafficTick(profileSample,stepDt)
     lastBraking = (not not agent.braking)
     lastFollowCoasting = agent.coastingForLead==true
   end
-  -- Keep the applied controls for the always-on, half-second stall watcher.
-  -- Scalar writes only: no allocations, IPC or log output per physics step.
+  -- Applied controls are shared by traffic replay and optional stall diagnostics.
   if job then
     job._finalDrive=controls.drive or 0;job._finalBrake=controls.brake or 0
     job._finalSteer=controls.steer or 0;job._finalHandbrake=(not not controls.handbrake)
@@ -1952,8 +1938,9 @@ local function setManualCollisionPose(gen,seq,
   colPhysics.setRotorPose(car.collision,rotorPose)
   car.collisionRadius=car.bodyCollisionRadius
   if rotorPose then
-    local x,y,z=rotorPose[1],rotorPose[2],rotorPose[3]
-    car.collisionRadius=math.max(car.collisionRadius,math.sqrt(x*x+y*y+z*z)+rotorPose[4]+rotorPose[5]+rotorPose[9])
+    local rotor=car.collision.rotorSpec
+    local p=rotor.pivot
+    car.collisionRadius=math.max(car.collisionRadius,math.sqrt(p.x*p.x+p.y*p.y+p.z*p.z)+rotor.radius+rotor.thickness+rotorPose[4])
   end
   local extra=m.car.collision.pairSpheres
   if pairPose then
@@ -2018,7 +2005,8 @@ function M.setManualCollisionBodyId(id,...)
   if ok and m then
     M._registeredManual[id].sleepPose=nil
     M._registeredManual[id].dormant=select(14,...)==true
-    m.projectile=select(15,...)==true
+    local projectile=select(15,...)
+    m.projectile=projectile~=0 and projectile or nil
     m.entityId=id
     m.id=-1000000-id
     m.car.id=m.id
@@ -2124,7 +2112,7 @@ local function beginAtlasContact(s,c,leadX,leadY,leadZ,trafficId,isSpeculative)
   row[25],row[26],row[27]=0,0,0
   s._atlasContactRow=row
 end
-local function setAtlasCollisionBody(id,gen,raw,mass,turnMassFactor)
+local function setAtlasCollisionBody(id,gen,raw,mass,turnMassFactor,propSpeed,propUpSpeed,propRestitution)
   if type(raw)~='table' or #raw==0 or #raw>24 then return false end
   local boxes={}
   local reach=0
@@ -2138,11 +2126,23 @@ local function setAtlasCollisionBody(id,gen,raw,mass,turnMassFactor)
     boxes[i]={cx=b[1],cy=b[2],cz=b[3],hx=b[4],hy=b[5],hz=b[6]}
     reach=math.max(reach,math.sqrt(b[1]^2+b[2]^2+b[3]^2)+math.sqrt(b[4]^2+b[5]^2+b[6]^2))
   end
-  mass=math.max(100,math.min(20000,tonumber(mass) or 1500))
-  turnMassFactor=math.max(0.5,math.min(12,tonumber(turnMassFactor) or 3))
+  local prop=propSpeed and propSpeed>0
+  mass=prop and math.max(1,mass) or math.max(100,math.min(20000,tonumber(mass) or 1500))
+  turnMassFactor=prop and turnMassFactor or math.max(0.5,math.min(12,tonumber(turnMassFactor) or 3))
   local s={pos=V.new(),right=V.new(1,0,0),forward=V.new(0,1,0),up=V.new(0,0,1),
     moveSpeed=V.new(),turnSpeed=V.new(),centreOfMass=V.new(),
-    mass=mass,turnMass=mass*turnMassFactor,elasticity=0.1,_atlasReply=atlasReply}
+    mass=mass,turnMass=mass*turnMassFactor,elasticity=prop and propRestitution or 0.1,_atlasReply=atlasReply}
+  if prop then
+    local x0,y0,z0,x1,y1,z1=math.huge,math.huge,math.huge,-math.huge,-math.huge,-math.huge
+    for _,b in ipairs(boxes) do
+      x0=min(x0,b.cx-b.hx);y0=min(y0,b.cy-b.hy);z0=min(z0,b.cz-b.hz)
+      x1=max(x1,b.cx+b.hx);y1=max(y1,b.cy+b.hy);z1=max(z1,b.cz+b.hz)
+    end
+    s.centreOfMass.x,s.centreOfMass.y,s.centreOfMass.z=(x0+x1)*0.5,(y0+y1)*0.5,(z0+z1)*0.5
+    s.propLimit=require('atlasShared/propResponse').limit
+    s.propSpeed,s.propUpSpeed=propSpeed,propUpSpeed
+    s.propSpinLimit=math.min(8,8/math.sqrt((x1-x0)^2+(y1-y0)^2+(z1-z0)^2))
+  end
   local ghost=colPhysics.buildAtlasGhostShell(boxes)
   if ghost and ghost.bounds then
     local b=ghost.bounds
@@ -2228,14 +2228,14 @@ end
 -- but positional recovery is budgeted across the entire pair manifold.
 -- Zero work on speculative contacts. One shared real impact is delivered
 -- independently to each manual receiver; only the row is allocated on a hit.
-function M._appendManualImpact(rows,side,cx,cy,cz,ix,iy,iz,speed,isAtlasContact,targetId,targetKind,rotorHit)
+function M._appendManualImpact(rows,side,cx,cy,cz,ix,iy,iz,speed,isAtlasContact,targetId,targetKind,rotorHit,explosiveOwner)
   if not rows or #rows>=12 then return end
   ix,iy,iz=side*ix,side*iy,side*iz
   if ix==ix and iy==iy and iz==iz and cx==cx and cy==cy and cz==cz and
       ix<1e7 and ix>-1e7 and iy<1e7 and iy>-1e7 and iz<1e7 and iz>-1e7 and
       cx<1e7 and cx>-1e7 and cy<1e7 and cy>-1e7 and cz<1e7 and cz>-1e7 and
       speed==speed and speed>=0 and speed<1e7 then
-    rows[#rows+1]={cx,cy,cz,ix,iy,iz,speed,isAtlasContact and 1 or 0,targetId or 0,targetKind or 0,rotorHit and 1 or 0}
+    rows[#rows+1]={cx,cy,cz,ix,iy,iz,speed,isAtlasContact and 1 or 0,targetId or 0,targetKind or 0,rotorHit and 1 or 0,explosiveOwner or 0}
   end
 end
 
@@ -2338,19 +2338,26 @@ local function solveChassisContact(sa,sb,nx,ny,nz,depth,cx,cy,cz,contactCount,tr
     if speed>p.chSpeedPeak then p.chSpeedPeak=speed end
   end
   if vn< -0.0002 and normalMass>1e-9 then
-    local e=predictiveContact and 0 or (sa.elasticity+sb.elasticity)*0.5
-    j=-(1+max(0,min(e,CONTACT_RESTITUTION)))*vn/normalMass
+    local e=predictiveContact and 0 or (sb.propLimit and sb.elasticity or (sa.elasticity+sb.elasticity)*0.5)
+    j=-(1+(sb.propLimit and e or max(0,min(e,CONTACT_RESTITUTION))))*vn/normalMass
     if sb._atlasReply and sb._atlasPredictiveContact then
       -- Speculative pair budget, not per-slice: maximum 3000 N*s across
       -- the entire four-point manifold, irrespective of current native tune.
       j=min(j,60/max(1,contactCount))
+    end
+    if sb.propLimit then
+      local dv=j*imB*50
+      j=j*sb.propLimit(bv.x*50,bv.y*50,bv.z*50,nx*dv,ny*dv,nz*dv,sb.propSpeed,sb.propUpSpeed)
     end
     contactCore.applyImpulse(sa,-j*nx,-j*ny,-j*nz,raX,raY,raZ)
     contactCore.applyImpulse(sb,j*nx,j*ny,j*nz,rbX,rbY,rbZ)
     collisionCounters.impulses=collisionCounters.impulses+1
     if trafficProfilerEnabled then profileStats.chImpulses=profileStats.chImpulses+1 end
   end
-  if j>0 and soundJob then
+  local gunContact=(manualCollision and manualCollision.projectile==2 and
+    (sa==manualCollision.state or sb==manualCollision.state)) or
+    (manualSecondReply and M._auxManualCollision.projectile==2)
+  if j>0 and soundJob and not gunContact then
     local function belly(state,forceSign)
       local up=state.up
       if not up then return false end
@@ -2373,9 +2380,8 @@ local function solveChassisContact(sa,sb,nx,ny,nz,depth,cx,cy,cz,contactCount,tr
   -- Swept contact point slots 11-16 lie on the ORIGINAL physical surfaces:
   -- use each recipient's own surface rather than their midpoint for sensors.
   if not sb._atlasPredictiveContact and (j>0 or (depth>0 and contactRow and (contactRow[17] or contactRow[18]))) then
-    -- Both manual participants must receive the SAME real collision, with
-    -- opposite signed impulses. Do not treat either body as a traffic job.
-    -- No impact row is produced for prediction without a solver impulse.
+    -- Gun projectiles receive their hit witness; recipients receive physical
+    -- deltas only. The gun impact handler owns their HP and part damage.
     local impactAX,impactAY,impactAZ=cx,cy,cz
     local impactBX,impactBY,impactBZ=cx,cy,cz
     if predictiveContact then
@@ -2385,31 +2391,46 @@ local function solveChassisContact(sa,sb,nx,ny,nz,depth,cx,cy,cz,contactCount,tr
     local magnitude=j>0 and j*50 or 1 -- Unit normal for a rotor-only overlap without chassis impulse.
     local impulseX,impulseY,impulseZ=nx*magnitude,ny*magnitude,nz*magnitude
     local impactSpeed=max(0,-vn*50)
-    if manualCollision then
-      local sm=manualCollision.state
+    local first,second=manualCollision,manualSecondReply and M._auxManualCollision
+    local firstOwner,secondOwner
+    if first and second then
+      local fp,sp=first.projectile,second.projectile
+      if (sp==1 or sp==3) and first.car.collision.sphereOwners then
+        firstOwner=contactRow and (sa==first.state and contactRow[19] or sb==first.state and contactRow[20]) or 0
+        if firstOwner==0 then firstOwner=-2 end
+        if sp==1 then secondOwner=firstOwner end
+      elseif (fp==1 or fp==3) and second.car.collision.sphereOwners then
+        secondOwner=contactRow and (sa==second.state and contactRow[19] or sb==second.state and contactRow[20]) or 0
+        if secondOwner==0 then secondOwner=-2 end
+        if fp==1 then firstOwner=secondOwner end
+      end
+    end
+    if first then
+      local sm=first.state
       local rotorHit=contactRow and ((sa==sm and contactRow[17]) or (sb==sm and contactRow[18]))
-      if (sa==sm or sb==sm) and (j>0 or rotorHit) then
+      if (sa==sm or sb==sm) and (j>0 or rotorHit or firstOwner==-1 or secondOwner==-1) and
+          not (second and second.projectile==2) then
         M._appendManualImpact(manualReply.impactRows,sa==sm and -1 or 1,
           sa==sm and impactAX or impactBX,
           sa==sm and impactAY or impactBY,
           sa==sm and impactAZ or impactBZ,
           impulseX,impulseY,impulseZ,impactSpeed,sb._atlasReply ~= nil,traceOtherId,
           sb._atlasReply and 1 or (manualSecondReply and 2 or 3),
-          rotorHit)
+          rotorHit,firstOwner)
       end
     end
-    if manualSecondReply and M._auxManualCollision then
-      local other=M._auxManualCollision.state
+    if second then
+      local other=second.state
       local rotorHit=contactRow and ((sa==other and contactRow[17]) or (sb==other and contactRow[18]))
-      if (sa==other or sb==other) and (j>0 or rotorHit) then
+      if (sa==other or sb==other) and (j>0 or rotorHit or firstOwner==-1 or secondOwner==-1) and first.projectile~=2 then
         M._appendManualImpact(manualSecondReply.impactRows,sa==other and -1 or 1,
           sa==other and impactAX or impactBX,
           sa==other and impactAY or impactBY,
           sa==other and impactAZ or impactBZ,
           impulseX,impulseY,impulseZ,impactSpeed,sb._atlasReply ~= nil,
-          manualCollision and (manualCollision.entityId or manualCollision.id) or 0,
-          sb._atlasReply and 1 or (manualSecondReply and 2 or 3),
-          rotorHit)
+          first.entityId or first.id,
+          sb._atlasReply and 1 or 2,
+          rotorHit,secondOwner)
       end
     end
   end
@@ -2423,18 +2444,18 @@ local function solveChassisContact(sa,sb,nx,ny,nz,depth,cx,cy,cz,contactCount,tr
         predictiveContact and predictiveContact[11] or cx,
         predictiveContact and predictiveContact[12] or cy,
         predictiveContact and predictiveContact[13] or cz,
-        -nx*j*50,-ny*j*50,-nz*j*50,speed,externalA,lifetime)
+        -nx*j*50,-ny*j*50,-nz*j*50,speed,externalA,lifetime,gunContact)
     end
     if damageB then
       interactionEvents.record(damageB,
         predictiveContact and predictiveContact[14] or cx,
         predictiveContact and predictiveContact[15] or cy,
         predictiveContact and predictiveContact[16] or cz,
-        nx*j*50,ny*j*50,nz*j*50,speed,externalB,lifetime)
+        nx*j*50,ny*j*50,nz*j*50,speed,externalB,lifetime,gunContact)
     end
   end
   local slideSupport=j
-  if atlasRow and not sb._atlasPredictiveContact then
+  if atlasRow and not sb.propLimit and not sb._atlasPredictiveContact then
     local vehicleKey=atlasCollision and atlasCollision.id or 0
     local history=sa._atlasSlideSupports
     local now=lifetime or 0 -- also safe in isolated legacy solver fixtures
@@ -2466,6 +2487,10 @@ local function solveChassisContact(sa,sb,nx,ny,nz,depth,cx,cy,cz,contactCount,tr
       local denom=imA+imB+(axt*axt+ayt*ayt+azt*azt)*itA+(bxt*bxt+byt*byt+bzt*bzt)*itB
       if denom>1e-9 then
         local jt=min(slideSupport*CONTACT_FRICTION,magnitude/denom)
+        if sb.propLimit then
+          local dv=-jt*imB*50
+          jt=jt*sb.propLimit(bv.x*50,bv.y*50,bv.z*50,tx*dv,ty*dv,tz*dv,sb.propSpeed,sb.propUpSpeed)
+        end
         jtRecorded=jt
         if trafficProfilerEnabled and jt>0 then profileStats.chFriction=profileStats.chFriction+1 end
         contactCore.applyImpulse(sa,jt*tx,jt*ty,jt*tz,raX,raY,raZ)
@@ -2510,7 +2535,7 @@ local function solveChassisContact(sa,sb,nx,ny,nz,depth,cx,cy,cz,contactCount,tr
     -- Only native JBeam/Atlas pairs use mass/inertia-weighted yaw recovery.
     -- The shared worker physics module rotates the pose around COM and
     -- returns the linear share of the penetration separation.
-    if sb._atlasReply then
+    if sb._atlasReply and not sb.propLimit then
       local serial=atlasCollision and atlasCollision.serial or 0
       local gen=atlasCollision and atlasCollision.gen or 0
       shA,depenYawA=physics.resolveAtlasOverlapYaw(sa,nz,azc,imA,itA,correction,serial,gen)
@@ -2782,8 +2807,8 @@ local function reportManualTrafficContacts()
     local packed={}
     for i=1,#r.impactRows do
       local p=r.impactRows[i]
-      packed[i]=string.format('{%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%d,%d,%d,%d}',
-        p[1],p[2],p[3],p[4],p[5],p[6],p[7],p[8] or 0,p[9] or 0,p[10] or 0,p[11] or 0)
+      packed[i]=string.format('{%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%d,%d,%d,%d,%d}',
+        p[1],p[2],p[3],p[4],p[5],p[6],p[7],p[8] or 0,p[9] or 0,p[10] or 0,p[11] or 0,p[12] or 0)
     end
     assert(m.entityId,'collision reply missing registered GELua entity ID')
     obj:queueGameEngineLua(string.format(
@@ -3700,6 +3725,20 @@ local function forwardStallToGe(job,episode)
   end
 end
 
+function M.setTrafficStallWatch(value)
+  if value==(stallWatch~=nil) then return end
+  if value then
+    stallWatch=require("controller/envTrafficCarrier/diagnostics/stallWatch")
+  else
+    stallWatch=nil
+    for i=1,#trafficJobs do
+      local job=trafficJobs[i]
+      job._stallWatch=nil
+      job._stallPollSim=nil
+    end
+  end
+end
+
 local function updateGFX(dt)
   if M._ambientStartupTiming and M._ambientStartupTiming.now()>120000 then M.cancelAmbientStartupProfile() end
   local traceEnabled=trafficProfilerEnabled and mode=="trafficPool"
@@ -3758,7 +3797,7 @@ local function updateGFX(dt)
   -- Simulation-time, profiler-independent, read-only forensic watchdog.
   -- Checkpoint progress is each job's actually integrated physics time, not
   -- real GFX dt or the requested fast-forward factor. Profiler is unchanged.
-  if mode=="trafficPool" and advancedTraffic then
+  if stallWatch and mode=="trafficPool" and advancedTraffic then
     stallWatch.poll(trafficJobs,lifetime,trafficSimulationSpeed,vehicleId,log,forwardStallToGe)
   end
   local poseStart=traceEnabled and profileNow() or nil
@@ -3831,7 +3870,7 @@ local function init(jbeamData)
   manualTraceEnabled=false;manualTraceSession=0;manualTraceRows={};manualTraceDrops=0
   clearAtlasCollisionBody()
   atlasVisualAlignmentEnabled=true
-  stallWatch.reset()
+  if stallWatch then stallWatch.reset();stallWatch=nil end
   for i=#collisionOrder,1,-1 do collisionOrder[i]=nil end
   collisionCounters.tested=0;collisionCounters.contacts=0;collisionCounters.impulses=0
   collisionCounters.pairPredictedHits=0
@@ -3855,8 +3894,6 @@ M.setTrafficRoute = setTrafficRoute
 M.setTrafficNeighbors = setTrafficNeighbors
 M.setTrafficGround = setTrafficGround
 M.clearTrafficJobs = clearTrafficJobs
-M.clearTrafficTurnLibrary = require("envTraffic/ai/routeGeometry").clearLibrary
-M.installTrafficTurnLibrary = require("envTraffic/ai/routeGeometry").installLibrary
 M.addTrafficJob = addTrafficJob
 M.setTrafficCollisionJob = setTrafficCollisionJob
 M.setAtlasCollisionBody = setAtlasCollisionBody
@@ -3914,9 +3951,9 @@ function M.beginAmbientStartupProfile(token,attempt)
   local ok,err=pcall(function()
   local started=os.clock()
   C=require('envTraffic/startupTiming').new(function() return (os.clock()-started)*1000 end)
-  M._ambientStartupTiming=C;C.token=token;C.attempt=attempt
+  M._ambientStartupTiming=C;C.token=token;C.attempt=attempt;C.phase="workerCommands"
   for _,key in ipairs({'setTrafficHandlingTuning','setTrafficBodySlidingTuning','clearTrafficJobs',
-    'clearTrafficTurnLibrary','installTrafficTurnLibrary','addTrafficJob','setTrafficCollisionJob',
+    'addTrafficJob','setTrafficCollisionJob',
     'setTrafficPausedJob','setTrafficManualJob','activateTrafficPool'}) do
     C.wrap(M,key,'VLUA.'..key,true)
   end
@@ -3933,6 +3970,7 @@ function M.beginAmbientStartupProfile(token,attempt)
   C.wrap(require('envTraffic/ai/routeGeometry'),'build','VLUA.routeGeometry.build')
   C.wrap(colPhysics,'validate','VLUA.COL.validate')
   C.wrap(require('controller/envTrafficCarrier/ai/junctionConflict'),'prepare','VLUA.junction.prepare')
+  obj:queueGameEngineLua(string.format('if envTraffic then envTraffic._ambientStartupWorkerEntered(%d,%d) end',token,attempt))
   end)
   if not ok then
     if C then C.uninstall() end

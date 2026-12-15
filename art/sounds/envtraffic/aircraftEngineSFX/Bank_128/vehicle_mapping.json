@@ -1,0 +1,30 @@
+{
+  "bank_id": 134,
+  "bank_name": "TWINPROP",
+  "genrl_bank_index_zero_based": 127,
+  "genrl_bank_number_one_based": 128,
+  "source_folder": "Bank_128",
+  "source_numbering_offset": 6,
+  "bank_scope": "vehicle_table",
+  "vehicles": [
+    {
+      "model_id": 511,
+      "model": "beagle",
+      "audio_type": "AE_AIRCRAFT_PLANE",
+      "player_bank": "TWINPROP",
+      "dummy_bank": "TWINPROP_D",
+      "bank_role": "player_bank"
+    },
+    {
+      "model_id": 553,
+      "model": "nevada",
+      "audio_type": "AE_AIRCRAFT_PLANE",
+      "player_bank": "TWINPROP",
+      "dummy_bank": "TWINPROP_D",
+      "bank_role": "player_bank"
+    }
+  ],
+  "source": "https://github.com/gta-reversed/gta-reversed/blob/master/source/game_sa/Audio/Entities/AEVehicleAudioEntity.VehicleAudioSettings.h",
+  "runtime_source": "https://github.com/gta-reversed/gta-reversed/blob/master/source/game_sa/Audio/Entities/AEVehicleAudioEntity.cpp",
+  "notes": ""
+}

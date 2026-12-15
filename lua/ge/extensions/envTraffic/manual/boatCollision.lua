@@ -120,6 +120,12 @@ local function makeInstance(instanceId)
     end
     scrape.observeBody('rigid-boat-'..instanceId,proxy,max(supports,#samples),0,false,false,.92,samples)
   end
+  function M.suspendForMission()
+    generation=generation+1
+    body.generation=body.generation+1
+    serial=0;body.serial=0;replies={}
+    scrape.remove('rigid-boat-'..instanceId)
+  end
   function M.reset()
     scrape.remove('rigid-boat-'..instanceId)
     body,proxy,boat=nil,nil,nil

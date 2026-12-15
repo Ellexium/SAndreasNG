@@ -8,9 +8,12 @@ function M.applyImpulse(s,jx,jy,jz,rx,ry,rz)
   local it=1/max(1,s.turnMass)
   local v,t=s.moveSpeed,s.turnSpeed
   v.x=v.x+jx*im;v.y=v.y+jy*im;v.z=v.z+jz*im
-  t.x=t.x+(ry*jz-rz*jy)*it
-  t.y=t.y+(rz*jx-rx*jz)*it
-  t.z=t.z+(rx*jy-ry*jx)*it
+  local ax,ay,az=(ry*jz-rz*jy)*it,(rz*jx-rx*jz)*it,(rx*jy-ry*jx)*it
+  if s.propLimit then
+    local scale=s.propLimit(t.x*50,t.y*50,t.z*50,ax*50,ay*50,az*50,s.propSpinLimit,math.huge)
+    ax,ay,az=ax*scale,ay*scale,az*scale
+  end
+  t.x=t.x+ax;t.y=t.y+ay;t.z=t.z+az
   -- Preserve the impulse PER CONTACT (normal + friction), not PER BOX.
   -- A summed box impulse loses its application point and collision torque.
   -- The reusable row is created once for each selected Atlas contact.

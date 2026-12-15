@@ -1,0 +1,76 @@
+{
+  "bank_id": 98,
+  "bank_name": "PATHFINDER_D",
+  "genrl_bank_index_zero_based": 91,
+  "genrl_bank_number_one_based": 92,
+  "source_folder": "Bank_092",
+  "source_numbering_offset": 6,
+  "vehicles": [
+    {
+      "model_id": 400,
+      "model": "landstal",
+      "audio_type": "AE_CAR",
+      "player_bank": "PATHFINDER_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 470,
+      "model": "patriot",
+      "audio_type": "AE_CAR",
+      "player_bank": "PATHFINDER_P",
+      "engine_pitch_setting": 1.1892071,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 489,
+      "model": "rancher",
+      "audio_type": "AE_CAR",
+      "player_bank": "PATHFINDER_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 490,
+      "model": "fbiranch",
+      "audio_type": "AE_CAR",
+      "player_bank": "PATHFINDER_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 495,
+      "model": "sandking",
+      "audio_type": "AE_CAR",
+      "player_bank": "PATHFINDER_P",
+      "engine_pitch_setting": 1.1892071,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 505,
+      "model": "rnchlure",
+      "audio_type": "AE_CAR",
+      "player_bank": "PATHFINDER_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 579,
+      "model": "huntley",
+      "audio_type": "AE_CAR",
+      "player_bank": "PATHFINDER_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 599,
+      "model": "copcarru",
+      "audio_type": "AE_CAR",
+      "player_bank": "PATHFINDER_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    }
+  ],
+  "source": "https://raw.githubusercontent.com/gta-reversed/gta-reversed/master/source/game_sa/Audio/Entities/AEVehicleAudioEntity.VehicleAudioSettings.h",
+  "notes": ""
+}

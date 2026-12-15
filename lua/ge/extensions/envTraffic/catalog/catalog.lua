@@ -204,6 +204,7 @@ local function changeExclusion(model,excluded)
   local entry=def and byPath[def.path]
   if entry then entry.enabled=not isExcluded(model) end
   selectionRevision=selectionRevision+1
+  guihooks.trigger('EnvTrafficTrafficChanged')
   return true
 end
 local roadPolicy=require('envTraffic/traffic/roadPolicy')
@@ -717,7 +718,7 @@ local function fromDescriptor(entry,desc)
     paintJobs=paintJobs,
     path=entry.path,model=entry.model,name=entry.name,collision=collision,dummies=desc.dummies,sourceEffects=desc.sourceEffects,siren=siren,sirenError=sirenError,
     dae=dae,daeVariants=variants,hybrid=hybrid,damage=damage,damageError=damageError,extraGeometry=extraGeometry,extraCombinations=extraCombinations,materials=materials,handlingLine=handling,handlingValues=(desc.handling or {}).values,
-    ide=ide,paintSlots=slots,category=entry.category,roadClass=roadPolicy.classify(entry.model,desc,entry.category,dims.halfWidth),colorChoices=validColors,lighting=desc.lighting,headlights=desc.headlights,audio=desc.audio,audioSFX=desc.audioSFX,
+    ide=ide,paintSlots=slots,category=entry.category,roadClass=roadPolicy.classify(entry.model,desc,entry.category,dims.halfWidth),colorChoices=validColors,lighting=desc.lighting,headlights=desc.headlights,audio=desc.audio,audioSFX=desc.audioSFX,saEngineProfile=desc.saEngineProfile,
     wheels=wheels,radii=(function()
       local rr={};for i=1,#wheels do rr[i]=sizing.radii[i] or sizing.rear end;return rr
     end)(),wheelWidths={width,width,width,width},
@@ -761,7 +762,7 @@ function M.refresh()
       category=descriptorCategory(desc),ideClass=ide.vehicle_class or ide.vehicle_type or '-',
       type=ide.vehicle_type or '-',handlingId=ide.handling_id or id,
       frequency=tonumber(ide.frequency) or 0,
-      packId=desc.packId or 'vanilla',packName=desc.packName or 'Vanilla Pack',sourceModel=desc.sourceModel or id,
+      preview=desc.preview,packId=desc.packId or 'vanilla',packName=desc.packName or 'Vanilla Pack',sourceModel=desc.sourceModel or id,
       enabled=not isExcluded(model)}
     -- A malformed descriptor must reject only its own model, never abort the
     -- complete catalog refresh. Per-model errors are UI-visible.
@@ -771,9 +772,9 @@ function M.refresh()
       definitions[path]=def;byPath[path]=entry;byModel[id]=def;entries[#entries+1]=entry
       local bounds=desc.geometry.bounds
       local lo,hi=bounds.minimum,bounds.maximum
-      collisionRows[#collisionRows+1]={def=def,authored=def.collision~=nil,bounds={
-        -tonumber(hi[1]),-tonumber(hi[2]),tonumber(lo[3])+def.originDrop,
-        -tonumber(lo[1]),-tonumber(lo[2]),tonumber(hi[3])+def.originDrop}}
+      def.visualBounds={-tonumber(hi[1]),-tonumber(hi[2]),tonumber(lo[3])+def.originDrop,
+        -tonumber(lo[1]),-tonumber(lo[2]),tonumber(hi[3])+def.originDrop}
+      collisionRows[#collisionRows+1]={def=def,authored=def.collision~=nil,bounds=def.visualBounds}
       def.collision=nil
     else failures[id]=err end
   end)
@@ -798,6 +799,7 @@ function M.refresh()
   end)
   if #entries==0 and not lastError then lastError='No valid car vehicle.json descriptors found in /EnvTraffic_Vehicles/' end
   selectionRevision=selectionRevision+1
+  guihooks.trigger('EnvTrafficTrafficChanged')
   return #entries
 end
 function M.ensureScanned() if not scanned then M.refresh() end end
@@ -815,7 +817,7 @@ function M.getEntryList()
       classificationMissing=profile.metadataMissing==true,
       classificationSizeSource=profile.sizeSource or 'not found',
       ideClass=v.ideClass,type=v.type,handlingId=v.handlingId,frequency=v.frequency,
-      packId=v.packId,packName=v.packName,sourceModel=v.sourceModel,packEnabled=packEnabled(v.packId)}
+      preview=v.preview,packId=v.packId,packName=v.packName,sourceModel=v.sourceModel,packEnabled=packEnabled(v.packId)}
   end
   return out
 end
@@ -847,10 +849,15 @@ function M.setPackEnabled(id,enabled)
   local ok,reason=savePacks()
   if not ok then enabledPacks[id]=prior; return false,tostring(reason) end
   selectionRevision=selectionRevision+1
+  guihooks.trigger('EnvTrafficTrafficChanged')
   return true
 end
-function M.selectedEntries()
+function M.selectedEntries(onlyPath)
   M.ensureScanned()
+  if onlyPath then
+    local entry=byPath[onlyPath]
+    return entry and {entry} or {}
+  end
   local out={}
   for _,e in ipairs(entries) do if e.enabled and packEnabled(e.packId) then out[#out+1]=e end end
   return out
@@ -961,6 +968,29 @@ function M.getDefinition(model)
   M.ensureScanned()
   return byModel[model]
 end
+-- Native selection is explicit, independent of automatic traffic exclusions.
+function M.nativeConfigPath(kind,model,packId)
+  M.ensureScanned()
+  if kind=='car' then
+    local def=byModel[model]
+    if not def then return nil,'catalog_model_missing' end
+    if byPath[def.path].packId~=packId then return nil,'catalog_pack_mismatch' end
+    return def.path
+  end
+  local row=discovery[kind](model)
+  if not row then return nil,'catalog_model_missing' end
+  if (row.descriptor.packId or 'vanilla')~=packId then return nil,'catalog_pack_mismatch' end
+  return row.path
+end
+function M.getVehicleMetadata(kind,model)
+  if kind=='car' then
+    local def=M.getDefinition(model)
+    return def,def and def.name or model
+  end
+  local row=discovery[kind](model)
+  local def=row and row.descriptor
+  return def,def and def.displayName or model
+end
 function M.setEnabled(path,enabled)
   M.ensureScanned()
   local entry=byPath[path]
@@ -993,6 +1023,7 @@ function M.selectAll(enabled)
   end
   for _,entry in ipairs(entries) do entry.enabled=false end
   selectionRevision=selectionRevision+1
+  guihooks.trigger('EnvTrafficTrafficChanged')
   return true
 end
 function M.getExcludedModels()
@@ -1060,6 +1091,8 @@ end
 
 function M._installStartupTiming(C)
   C.wrap(M,'refresh','catalog.catalog.refresh',false)
+  C.wrap(M,'ensureScanned','catalog.catalog.ensureScanned',false)
+  C.bind('catalog.catalog.fileExists',fileExists,function(f) fileExists=f end)
   C.wrap(M,'resolve','catalog.catalog.resolve',false)
   C.wrap(M,'resolveForSpawn','catalog.catalog.resolveForSpawn',false)
   C.wrap(M,'forSpawn','catalog.catalog.forSpawn',false)

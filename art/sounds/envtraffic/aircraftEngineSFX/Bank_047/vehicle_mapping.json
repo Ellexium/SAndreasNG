@@ -1,0 +1,30 @@
+{
+  "bank_id": 53,
+  "bank_name": "FASTPROP",
+  "genrl_bank_index_zero_based": 46,
+  "genrl_bank_number_one_based": 47,
+  "source_folder": "Bank_047",
+  "source_numbering_offset": 6,
+  "bank_scope": "vehicle_table",
+  "vehicles": [
+    {
+      "model_id": 476,
+      "model": "rustler",
+      "audio_type": "AE_AIRCRAFT_PLANE",
+      "player_bank": "FASTPROP",
+      "dummy_bank": "FASTPROP_D",
+      "bank_role": "player_bank"
+    },
+    {
+      "model_id": 513,
+      "model": "stunt",
+      "audio_type": "AE_AIRCRAFT_PLANE",
+      "player_bank": "FASTPROP",
+      "dummy_bank": "FASTPROP_D",
+      "bank_role": "player_bank"
+    }
+  ],
+  "source": "https://github.com/gta-reversed/gta-reversed/blob/master/source/game_sa/Audio/Entities/AEVehicleAudioEntity.VehicleAudioSettings.h",
+  "runtime_source": "https://github.com/gta-reversed/gta-reversed/blob/master/source/game_sa/Audio/Entities/AEVehicleAudioEntity.cpp",
+  "notes": ""
+}

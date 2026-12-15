@@ -25,5 +25,7 @@ end
 M.sinkKeys={[1]='surfaceAsphaltSinkM',[2]='surfaceGravelSinkM',[3]='surfaceDirtSinkM',
   [4]='surfaceSandSinkM',[5]='surfaceGrassSinkM',[6]='surfaceMudSinkM',
   [7]='surfaceRockSinkM',[8]='surfaceSnowSinkM',[9]='surfaceIceSinkM'}
+-- Additional hull drag relative to mud, not tire grip. Unknown and hard road retain baseline.
+M.undersideDragWeights={[2]=0.20,[3]=0.35,[4]=0.70,[5]=0.35,[6]=1,[7]=0.15,[8]=0.60}
 function M.allowRoadEffects(id) return id==nil or id==0 or id==1 end
 return M

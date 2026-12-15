@@ -53,9 +53,8 @@ local SELECT_ADJUSTMENT_TAB=2 -- ImGuiTabItemFlags_SetSelected
 local bodyCosmetics=require('envTraffic/catalog/bodyCosmetics')
 local upgradeCatalog=require('envTraffic/catalog/upgrades')
 
-local function friendlyPartName(name)
-  return (name:gsub('(%u)(%u%l)','%1 %2'):gsub('(%l)(%u)','%1 %2'):gsub('_',' '))
-end
+local customizationLabels=require('envTraffic/ui/customizationLabels')
+local friendlyPartName=customizationLabels.friendlyPartName
 
 local function previewFormat(data)
   if data:sub(1,8)=='\137PNG\r\n\26\n' then return 'png' end
@@ -109,11 +108,16 @@ local function findPreview(base)
   return missingPreview
 end
 
+local function vehiclePreview(row,legacyBase)
+  local path=row.preview
+  return (type(path)=='string' and path:match('^/vehicles/envtrafficcontrol/et_[%w_%-]+%.%w+$') and resolvePreview(path)) or findPreview(legacyBase)
+end
+
 function M.getPursuitPreviews()
   local rows={}
   for _,model in ipairs({'hunter','polmav','maverick'}) do
     local e=discovery.helicopter(model)
-    rows[#rows+1]={model=model,available=e~=nil,preview=e and findPreview(e.base..'preview') or missingPreview}
+    rows[#rows+1]={model=model,available=e~=nil,preview=e and vehiclePreview(e,e.base..'preview') or missingPreview}
   end
   return rows
 end
@@ -203,7 +207,7 @@ local function refresh()
   for _,e in ipairs(catalog.getEntryList()) do
     local def=catalog.getDefinition(e.model)
     if def then rows[#rows+1]={id=e.model,name=e.name,path=e.path,category=e.category,
-      colors=def.colorChoices,paintSlots=def.paintSlots,base='/EnvTraffic_Vehicles/'..e.folder..'/',
+      colors=def.colorChoices,paintSlots=def.paintSlots,preview=e.preview,base='/EnvTraffic_Vehicles/'..e.folder..'/',
       packId=e.packId or 'vanilla',packName=e.packName or 'Vanilla Pack'} end
   end
   local all=discovery.get()
@@ -211,7 +215,7 @@ local function refresh()
     local source=all[kind=='Hovercraft' and 'hovercrafts' or kind:lower()]
     for _,e in ipairs(source) do
       rows[#rows+1]={id=e.model,name=e.descriptor.displayName or e.model,kind=kind,
-        base=e.base,paintSlots=e.descriptor.paintSlots or {1,2},colors={},
+        base=e.base,preview=e.preview,paintSlots=e.descriptor.paintSlots or {1,2},colors={},
         packId=e.descriptor.packId or 'vanilla',packName=e.descriptor.packName or 'Vanilla Pack'}
       local item=rows[#rows]
       for _,choice in ipairs(((e.descriptor.carcols or {}).colorChoices or {})) do
@@ -276,8 +280,20 @@ local function selectedSpawn()
   elseif selected.kind=='Boats' then return ext.geLuaSpawnBoat(nonCarSelection())
   else return ext.geLuaSpawnHovercraft(nonCarSelection()) end
 end
+local function playerDropdown(players,selectedPlayer,label)
+  local found=false
+  for _,player in ipairs(players) do if player==selectedPlayer then found=true;break end end
+  if not found then selectedPlayer=players[1] end
+  if im.BeginCombo(label,selectedPlayer~=nil and extensions.envTraffic.selectorPlayerLabel(selectedPlayer) or 'No joined player') then
+    for _,player in ipairs(players) do
+      if im.Selectable1(extensions.envTraffic.selectorPlayerLabel(player)..'##'..label..player,selectedPlayer==player) then selectedPlayer=player end
+    end
+    im.EndCombo()
+  end
+  return selectedPlayer
+end
 local function spawn(replace)
-  if not selected then return end
+  if not selected or settings.getValue('multiseat') then return end
   local ok,value,mode
   if replace then
     local choice,reason
@@ -297,7 +313,7 @@ local function spawn(replace)
     or ('Vehicle operation failed: '..tostring(value))
 end
 local function drawPreview(item)
-  if not item.previewImage then item.previewImage=findPreview(item.base..'preview') end
+  if not item.previewImage then item.previewImage=vehiclePreview(item,item.base..'preview') end
   local path=item.previewImage
   local image=images[path]
   if image==nil then
@@ -388,34 +404,36 @@ local function drawSelection()
       im.TextWrapped('Config library error: '..tostring(error))
     end
   end
-  do
-    local colors=selected.colors
-    if #selected.paintSlots>0 and colors and #colors>0 then
-      if im.Button('Randomize') then
-        selectedConfigName=nil
-        loadPaletteColor(selected,paletteIndex%#colors+1)
-      end
-      im.SameLine()
-      im.TextDisabled(string.format('%d / %d',paletteIndex,#colors))
+  local colors=selected.colors
+  if #selected.paintSlots>0 and colors and #colors>0 then
+    if im.Button('Randomize') then
+      selectedConfigName=nil
+      loadPaletteColor(selected,paletteIndex%#colors+1)
     end
-    for _,slot in ipairs(selected.paintSlots) do
-      if im.ColorEdit3(colorLabels[slot]..' color##custom_'..slot,customPointers[slot]) then
-        selectedConfigName=nil
-      end
-    end
-    if #selected.paintSlots>0 then
-      for i,label in ipairs(finishLabels) do
-        if im.SliderFloat(label..'##custom_finish_'..i,finishPointers[i],0,1,'%.2f') then
-          selectedConfigName=nil
-        end
-      end
-    else im.TextDisabled('This model has no paintable material slots') end
+    im.SameLine()
+    im.TextDisabled(string.format('%d / %d',paletteIndex,#colors))
   end
+  for _,slot in ipairs(selected.paintSlots) do
+    if im.ColorEdit3(colorLabels[slot]..' color##custom_'..slot,customPointers[slot]) then
+      selectedConfigName=nil
+    end
+  end
+  if #selected.paintSlots>0 then
+    for i,label in ipairs(finishLabels) do
+      if im.SliderFloat(label..'##custom_finish_'..i,finishPointers[i],0,1,'%.2f') then
+        selectedConfigName=nil
+      end
+    end
+  else im.TextDisabled('This model has no paintable material slots') end
   if im.Button('Spawn') then spawn(false) end
   im.SameLine()
   if im.Button('Replace Current') then spawn(true) end
 end
 local function renderSpawn()
+    if settings.getValue('multiseat') then
+      im.TextWrapped('Vehicle spawning and replacement are managed by BeamNG\'s native vehicle selector during split-screen.')
+      return
+    end
     local packLabel='Default'
     for _,pack in ipairs(packOptions) do
       if pack.id==spawnPack then packLabel=pack.name;break end
@@ -538,7 +556,7 @@ local otherCategory='Tuners'
 local otherPack='vanilla'
 local otherPacks,otherPackName
 local otherRevision=-1
-local upgradeOptionLabels
+local upgradeOptionLabels=customizationLabels.upgradeOptionLabels
 local otherUpgradeCategory=nil
 local otherUpgradePart=nil
 local otherUpgradeCategories=nil
@@ -761,16 +779,21 @@ local function syncCurrentColorPointers(colors)
     for channel=1,3 do pointer[channel-1]=(colors[slot] and colors[slot][channel] or 255)/255 end
   end
 end
-local function setCurrentColorMode(e)
-  currentVehicleId=e.id
-  currentVehicleKind=e.kind
-  currentVehicleModel=e.model
+local currentPaintColors,currentPaintFinish
+local function syncCurrentPaint(e)
+  currentPaintColors,currentPaintFinish=e.colors,e.finish
   syncCurrentColorPointers(e.colors)
   for i,field in ipairs(finishFields) do
     currentFinish[i][0]=(e.finish and e.finish[field]) or finishDefaults[i]
   end
   releasedAt=-1
   editPending=false
+end
+local function setCurrentColorMode(e)
+  currentVehicleId=e.id
+  currentVehicleKind=e.kind
+  currentVehicleModel=e.model
+  syncCurrentPaint(e)
   applyingError=nil
   upgradeError=nil
   wheelSource='Other SAndreasNG Vehicles'
@@ -791,44 +814,10 @@ local function applyCurrentPaint()
   local ok,reason=extensions.envTraffic.selectorApplyCurrentGELuaPaint(editedColor())
   applyingError=not ok and tostring(reason) or nil
 end
-local upgradeVehicleNames
-local function upgradeNameMap()
-  if not upgradeVehicleNames then
-    upgradeVehicleNames={}
-    for _,entry in ipairs(catalog.getEntryList()) do
-      upgradeVehicleNames[entry.model]=entry.name
-    end
-  end
-  return upgradeVehicleNames
-end
-upgradeOptionLabels=function(group,showSources)
-  local counts,occurrences,labels={},{},{}
-  for _,option in ipairs(group.options) do
-    local label=friendlyPartName(option.label or option.id)
-    counts[label]=(counts[label] or 0)+1
-  end
-  local names=showSources and upgradeNameMap() or nil
-  for _,option in ipairs(group.options) do
-    local label=friendlyPartName(option.label or option.id)
-    if showSources and counts[label]>1 then
-      occurrences[label]=(occurrences[label] or 0)+1
-      label=label..' '..occurrences[label]
-      local vehicles={}
-      for model,compatible in pairs(option.compatible or {}) do
-        if compatible then vehicles[#vehicles+1]=names[model] or friendlyPartName(model) end
-      end
-      table.sort(vehicles)
-      if #vehicles>0 then label=label..' ('..table.concat(vehicles,', ')..')' end
-    end
-    labels[option.id]=label
-  end
-  return labels
-end
 local function refreshWheelPacks(options)
   if wheelView.options==options then return end
-  local packs,byPack,labels={}, {}, {}
+  local packs,byPack,labels={}, {}, customizationLabels.wheelOptionLabels(options)
   for _,option in ipairs(options) do
-    labels[option.id]=friendlyPartName(option.label or option.id)
     if option.source=='Other SAndreasNG Vehicles' then
       local group=byPack[option.packId]
       if not group then
@@ -964,7 +953,14 @@ local function cycleUpgrade(ext,group,chosen,step)
   for i,option in ipairs(group.options) do
     if option.id==chosen then current=i;break end
   end
-  local nextIndex=(current+step)%(#group.options+1)
+  local nextIndex
+  if chosen and current==0 then
+    -- The installed part is filtered out: step forward to the first permitted
+    -- option, backward to Stock. With no permitted options either removes it.
+    nextIndex=step>0 and #group.options>0 and 1 or 0
+  else
+    nextIndex=(current+step)%(#group.options+1)
+  end
   local nextPart=nil
   if nextIndex>0 then nextPart=group.options[nextIndex].id end
   local ok,reason=ext.selectorApplyCurrentGELuaUpgrade(group.name,nextPart)
@@ -1110,7 +1106,7 @@ local function renderCosmetics(e)
     local names=upgradeOptionLabels(group,upgrades.allowAll)
     local chosen=upgrades.installed[group.name]
     local label=chosen and names[chosen] or 'Stock / None' 
-    local categoryLabel=friendlyPartName(group.name)..(upgrades.allowAll and group.unsupported and '*' or '')
+    local categoryLabel=customizationLabels.upgradeCategoryLabel(group,upgrades.allowAll)
     if im.SmallButton('<##upg_prev_'..group.name) then
       cycleUpgrade(ext,group,chosen,-1)
     end
@@ -1121,13 +1117,7 @@ local function renderCosmetics(e)
     im.SameLine(0,7)
     if chosen then
       if im.Selectable1(categoryLabel..'##upg_focus_'..group.name,false,0,im.ImVec2(102,0)) then
-        for _,option in ipairs(group.options) do
-          if option.id==chosen then
-            local part=option.parts[1]
-            if part then cosmeticsAdjustmentTab.requestFocus(part.name) end
-            break
-          end
-        end
+        if group.adjustPart then cosmeticsAdjustmentTab.requestFocus(group.adjustPart) end
       end
       if im.IsItemHovered() then im.SetTooltip('Open in Cosmetics Adjustment') end
     else
@@ -1199,7 +1189,8 @@ local function prepareCustomizeVehicle()
     currentVehicleId=nil
     return nil
   end
-  if currentVehicleId~=e.id or currentVehicleKind~=e.kind then setCurrentColorMode(e) end
+  if currentVehicleId~=e.id or currentVehicleKind~=e.kind then setCurrentColorMode(e)
+  elseif currentPaintColors~=e.colors or currentPaintFinish~=e.finish then syncCurrentPaint(e) end
   if configSaveVehicle~=e.id then
     configSaveVehicle=e.id
     configMessage=nil
@@ -1211,15 +1202,12 @@ end
 local function renderCustomizeHeader(e)
   im.TextUnformatted('Current Vehicle: '..e.name)
   local history=envTraffic.selectorCurrentGELuaCustomizeHistory()
-  local io=im.GetIO()
-  local ctrlZ=history and io.KeyCtrl and not io.KeyAlt and not io.WantTextInput
-    and im.IsKeyPressed(im.Key_Z)
   local undo=im.Button('Undo##customize_all_undo',im.ImVec2(100,0))
   im.SameLine(0,10)
   local redo=im.Button('Redo##customize_all_redo',im.ImVec2(100,0))
   if history then
-    local doUndo=(undo or ctrlZ and not io.KeyShift) and history.canUndo
-    local doRedo=(redo or ctrlZ and io.KeyShift) and history.canRedo
+    local doUndo=undo and history.canUndo
+    local doRedo=redo and history.canRedo
     if doUndo or doRedo then
       cosmeticsAdjustmentTab.finishGesture()
       envTraffic.selectorEndCurrentGELuaCustomizeHistoryGesture()
@@ -1324,14 +1312,24 @@ local function renderCustomizeSavedConfigurations(e)
 end
 
 local function renderCustomize()
-  local e=prepareCustomizeVehicle()
+  local players=extensions.envTraffic.selectorSplitPlayers()
   local frameHeight=im.GetFrameHeight()
   -- Header and footer are sibling child windows, never inside the scrollable editor.
-  if im.BeginChild1('CurrentGELuaCustomizeHeader',im.ImVec2(0,frameHeight*3+38),true) then
+  local e
+  if im.BeginChild1('CurrentGELuaCustomizeHeader',im.ImVec2(0,frameHeight*(players and 4 or 3)+38),true) then
+    if players then
+      local customizePlayer=extensions.envTraffic.selectorGetCustomizePlayer()
+      local nextPlayer=playerDropdown(players,customizePlayer,'Target Player##customize')
+      if nextPlayer~=customizePlayer then cosmeticsAdjustmentTab.finishGesture() end
+      extensions.envTraffic.selectorSetCustomizePlayer(nextPlayer)
+    else
+      extensions.envTraffic.selectorSetCustomizePlayer(nil)
+    end
+    e=prepareCustomizeVehicle()
     if e then
       e=renderCustomizeHeader(e)
       renderCustomizeSectionTabs()
-    else im.TextUnformatted('No SAndreasNG vehicle focused') end
+    else im.TextUnformatted(players and 'Current Vehicle: no SAndreasNG vehicle for target player' or 'No SAndreasNG vehicle focused') end
   end
   im.EndChild()
 
@@ -1366,6 +1364,7 @@ local manageCounts={}
 local manageSelected=nil
 local manageImages={}
 local nativeVehicles=require('envTraffic/manual/nativeVehicles')
+local vehicleCycler=require('envTraffic/manual/vehicleCycler')
 local manageConfigMeta=nil
 local manageModelLookup={}
 local manageDirty=true
@@ -1479,8 +1478,9 @@ local function manageRebuild()
       class=({car='Cars',helicopter='Helicopters',plane='Planes',boat='Boats',hovercraft='Hovercraft'})[entry.vehicleClass]
       model=entry.model
       local def=manageModelLookup[class..':'..model]
-      name=def and def.name or model
-      thumbnail=def and findPreview(def.base..'preview') or missingPreview
+      local _,displayName=catalog.getVehicleMetadata(entry.vehicleClass,model)
+      name=displayName
+      thumbnail=def and vehiclePreview(def,def.base..'preview') or missingPreview
       paintSlots=def and def.paintSlots or {1,2}
       palette=def and def.colors
     end
@@ -1603,7 +1603,12 @@ local function manageAction(item,action)
   end
   manageNotice=ok and (action..' completed: '..item.name) or (action..' failed: '..tostring(reason))
 end
-local function manageCard(item)
+local function manageCardLabel(item,owners)
+  local player=owners[item.key]
+  local name=item.name:sub(1,22)
+  return player~=nil and ('(P'..(player+1)..') '..name) or name
+end
+local function manageCard(item,label)
   local image=manageImages[item.image]
   if image==nil then
     image=imageUtils.texObj(item.image) or false
@@ -1641,7 +1646,6 @@ local function manageCard(item)
     im.ImDrawList_AddRect(im.GetWindowDrawList(),im.GetItemRectMin(),im.GetItemRectMax(),
       im.GetColorU322(im.ImVec4(1,0.48,0.08,1)),4,0,3)
   end
-  local label=item.name:sub(1,22)
   im.SetCursorPosX(im.GetCursorPosX()+math.max(0,(140-im.CalcTextSize(label).x)*0.5))
   im.TextUnformatted(label)
   im.EndGroup()
@@ -1661,6 +1665,7 @@ local function renderManage()
     manageRevision=-1
   end
   manageRebuild()
+  local owners=vehicleCycler.playerOwners()
   local aimLock=extensions.envTraffic.getRemoteViewAimLock()
   if aimLock~=nil then
     if im.Button((aimLock and '[X] ' or '[ ] ')..'Aim lock: driven vehicle##remoteView') then
@@ -1695,7 +1700,7 @@ local function renderManage()
     local last=math.min(#manageFiltered,first+perPage-1)
     local cardWidth=140
     for i=first,last do
-      cardWidth=math.max(cardWidth,im.CalcTextSize(manageFiltered[i].name:sub(1,22)).x)
+      cardWidth=math.max(cardWidth,im.CalcTextSize(manageCardLabel(manageFiltered[i],owners)).x)
     end
     local columns,stride,gap=previewGridLayout(im.GetContentRegionAvail().x,cardWidth)
     local left=im.GetCursorPosX()+gap
@@ -1703,7 +1708,8 @@ local function renderManage()
       local column=(i-first)%columns
       if column>0 then im.SameLine(0,0) end
       im.SetCursorPosX(left+column*stride)
-      manageCard(manageFiltered[i])
+      local row=manageFiltered[i]
+      manageCard(row,manageCardLabel(row,owners))
     end
   end
   im.EndChild()
@@ -1715,7 +1721,9 @@ local function renderManage()
   if item then
     if manageColorsId~=item.key then manageLoadPaint(item) end
     im.Separator()
-    im.TextUnformatted('Selected: '..item.name..'  |  '..item.class..'  |  # '..item.id)
+    local player=owners[item.key]
+    im.TextUnformatted('Selected: '..item.name..'  |  '..item.class..'  |  # '..item.id..
+      (player~=nil and ('  |  Player '..(player+1)) or ''))
     if #item.paintSlots>0 then
       if im.Button('Randomize##managed') then manageRandomize(item) end
       local changed=false
@@ -1929,7 +1937,7 @@ local function renderTrafficExclusions(packs)
       for i=row*columns+1,rowLast do
         local entry=filtered[i]
         im.BeginGroup()
-        if not entry.previewImage then entry.previewImage=findPreview(entry.previewBase) end
+        if not entry.previewImage then entry.previewImage=vehiclePreview(entry,entry.previewBase) end
         local path=entry.previewImage
         local image=images[path]
         if image==nil then

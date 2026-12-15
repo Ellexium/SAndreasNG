@@ -1,0 +1,13 @@
+{
+  "bank_id": 9,
+  "bank_name": "AIPROP",
+  "genrl_bank_index_zero_based": 2,
+  "genrl_bank_number_one_based": 3,
+  "source_folder": "Bank_003",
+  "source_numbering_offset": 6,
+  "bank_scope": "reserve_unverified_usage",
+  "vehicles": [],
+  "source": "https://github.com/gta-reversed/gta-reversed/blob/master/source/game_sa/Audio/Entities/AEVehicleAudioEntity.VehicleAudioSettings.h",
+  "runtime_source": "https://github.com/gta-reversed/gta-reversed/blob/master/source/game_sa/Audio/Entities/AEVehicleAudioEntity.cpp",
+  "notes": ""
+}

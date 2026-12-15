@@ -4,6 +4,7 @@ local core=require('envTraffic/physics/geRuntime')
 local terraEnvironment=require('envTraffic/bridge/terraEnvironment')
 local surfaceContinuity=require('envTraffic/physics/surfaceContinuity')
 local wheelMaterial=require('envTraffic/physics/wheelMaterial')
+local bodySlidingSettings=require('envTraffic/physics/bodySlidingSettings')
 local manualCapture=require('envTraffic/diagnostics/manualCollisionCapture')
 local V=core.V
 local GTA_DT=50/30
@@ -12,6 +13,7 @@ function M.new(onWheelGroundTrace,onBodyGroundTrace)
   local G={contacts={},hits=0,floor=nil}
   local state,vehicle,wheelLocals,wheelRadii
   local tick=0
+  local softGroundEnabled=false
   local wheelSurfaces,bodySurfaces={},{}
   local materialRecords={}
   local normalScratch,arm,velocityScratch,axis,force=V.new(),V.new(),V.new(),V.new(),V.new()
@@ -167,7 +169,14 @@ local function manualGroundOracle(st,quadrant,lx,ly,lz,radius,wx,wy,wz,gtaDt)
       end
     end
   end
-  return wx,wy,height,nx,ny,nz
+  local surfaceId
+  if softGroundEnabled and gap<0.035 and st.up.x*nx+st.up.y*ny+st.up.z*nz>0.35 then
+    local key=-quadrant -- wheel records use positive indices; hull records use their own footprint.
+    local m=materialRecords[key]
+    if not m then m={};materialRecords[key]=m end
+    surfaceId=wheelMaterial.resolve(m,wx,wy,height,bodySurfaces[quadrant].source,tick)
+  end
+  return wx,wy,height,nx,ny,nz,surfaceId
 end
 
 local manualGroundDummy={{},{},{},{}}
@@ -184,6 +193,7 @@ function G.support(postStep)
     n.x,n.y,n.z=support.nx or 0,support.ny or 0,support.nz or 1
     if n.z>=0.18 then normal=n end
   end
+  softGroundEnabled=bodySlidingSettings.get().carUndersideSoftGround>0
   G.hits=core.constrainCOLGround(state,shape,manualGroundDummy,
     normal,nil,GTA_DT,nil,manualGroundOracle)
   state._envCOLGroundPost=nil

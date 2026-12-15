@@ -1,0 +1,20 @@
+{
+  "bank_id": 68,
+  "bank_name": "HARVESTER_D",
+  "genrl_bank_index_zero_based": 61,
+  "genrl_bank_number_one_based": 62,
+  "source_folder": "Bank_062",
+  "source_numbering_offset": 6,
+  "vehicles": [
+    {
+      "model_id": 532,
+      "model": "combine",
+      "audio_type": "AE_CAR",
+      "player_bank": "HARVESTER_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    }
+  ],
+  "source": "https://raw.githubusercontent.com/gta-reversed/gta-reversed/master/source/game_sa/Audio/Entities/AEVehicleAudioEntity.VehicleAudioSettings.h",
+  "notes": ""
+}

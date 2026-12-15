@@ -19,7 +19,7 @@ local function callSelected(method,...)
 end
 local function prepare(entry)
   entry.audio.setEnabled(enabled)
-  local ok,why=entry.audio.prepareAtSpawn(entry.rig.getActiveVehicleDefinition(),entry.rig.getAudioState())
+  local ok,why=entry.audio.prepareAtSpawn(entry.rig.getActiveVehicleDefinition(),entry.rig.getSoundPosition())
   entry.error=ok and nil or why
   if not ok then log('E',TAG,'GELua '..entry.id..' native audio carrier failed: '..tostring(why)) end
   return ok,why
@@ -50,24 +50,39 @@ function M.reconcile(registry)
     if e.kind=='car' and not e.audioCarrierDisabled and not carriers[e.id] then M.attach(e.id,e.instance) end
   end)
 end
+function M.carrierId(id)
+  local entry=carriers[id]
+  return entry and entry.audio.carrierId()
+end
 function M.select(id)
   id=tonumber(id)
   selectedId=id and carriers[id] and id
   return selectedId
 end
-function M.update(dt)
+function M.recoverLostCarriers()
+  local recovered=0
+  for i=1,#order do
+    local entry=carriers[order[i]]
+    if entry.audio.recoverLostCarrier(entry.rig.getSoundPosition) then
+      entry.error=nil
+      recovered=recovered+1
+    end
+  end
+  return recovered
+end
+function M.update(dt,activeRegistry)
   local tp=profiler.begin(false)
   for i=1,#order do
     local entry=carriers[order[i]]
-    if entry then entry.audio.update(dt,entry.rig.getAudioState) end
+    if entry and (not activeRegistry or activeRegistry.get(entry.id)) then entry.audio.update(dt,entry.rig.getAudioState) end
   end
   profiler.finish('audio.gelua.nativeCarriers',tp,nil,#order)
 end
-function M.updatePresentation(dt)
+function M.updatePresentation(dt,activeRegistry)
   local tp=profiler.begin(false)
   for i=1,#order do
     local entry=carriers[order[i]]
-    if entry then entry.audio.updatePresentation(dt,entry.rig.getAudioRenderPosition) end
+    if entry and (not activeRegistry or activeRegistry.get(entry.id)) then entry.audio.updatePresentation(dt,entry.rig.getAudioRenderPosition) end
   end
   profiler.finish('audio.gelua.carrierTransforms',tp,nil,#order)
 end
@@ -97,7 +112,7 @@ function M.setSoundPreset(v)
   if not ok then return false,why end
   -- Audition is an explicit sound change, unlike selecting another vehicle.
   -- Rebuild only this car's voice immediately, never in a per-frame update.
-  if not entry.audio.hasActiveCarrier() then return entry.audio.spawnSelectedPreset(entry.rig.getAudioState()) end
+  if not entry.audio.hasActiveCarrier() then return entry.audio.spawnSelectedPreset(entry.rig.getSoundPosition()) end
   return true
 end
 function M.setTracking(v) return callSelected('setTracking',v) end
@@ -117,8 +132,9 @@ function M.snapshot()
     if e then
       local s=e.audio.snapshot()
       if s.active then live=live+1 end
-      voices[#voices+1]={geluaId=e.id,carrierId=s.carrierId,preset=s.preset,
-        active=s.active,error=e.error or s.lastError,soundSource=s.soundSource}
+      voices[#voices+1]={geluaId=e.id,carrierId=s.carrierId,lostCarrierId=s.lostCarrierId,preset=s.preset,
+        active=s.active,error=e.error or s.lastError,soundSource=s.soundSource,
+        rpm=s.rpm,commands=s.commands,moves=s.moves,health=s.health}
     end
   end
   snap.enabled=enabled

@@ -39,9 +39,13 @@ end
 function M.vehicles(packId,category)
   local list={}
   for _,e in ipairs(catalog.getEntryList()) do
-    if e.packId==packId and catalog.getDefinition(e.model).hybrid and
-      ((category=='Tuners' and isTuner(e)) or (category~='Tuners' and e.category==category)) then
-      list[#list+1]={id=e.model,label=e.name}
+    if (not packId or e.packId==packId) and catalog.getDefinition(e.model).hybrid and
+      (not category or (category=='Tuners' and isTuner(e)) or (category~='Tuners' and e.category==category)) then
+      local row={id=e.model,label=e.name}
+      if not packId then
+        row.packId,row.packName,row.category,row.tuner=e.packId,e.packName,e.category,isTuner(e)
+      end
+      list[#list+1]=row
     end
   end
   table.sort(list,function(a,b) return a.label==b.label and a.id<b.id or a.label<b.label end)

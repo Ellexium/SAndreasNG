@@ -5,10 +5,11 @@ local allowed={['Coupes & Compacts']=true,Lowriders=true,['SUVs & Pickups']=true
   ['Sedans & Wagons']=true,['Sports & Super']=true,Tuners=true,Vans=true}
 local slots,grid,collection,revision,status={},{},nil,nil,nil
 local bySpot,eligible,templates={},{},{}
-local nearbyCache
+local nearbyCaches={}
 local CELL=100
 local PLACEMENT_RADIUS,QUERY_MOVEMENT=500,50
 local QUERY_RADIUS=PLACEMENT_RADIUS+QUERY_MOVEMENT
+M.placementRadius=PLACEMENT_RADIUS
 M.placementRadiusSq=PLACEMENT_RADIUS*PLACEMENT_RADIUS
 local function cell(x) return math.floor(x/CELL) end
 local function fits(s,d)
@@ -30,11 +31,11 @@ function M.refresh()
   end
   if not source or not source.sorted then
     slots,grid,collection,revision,status={},{},nil,nil,'Parked cars not supported by level'
-    bySpot,eligible,templates={},{},{};nearbyCache=nil
+    bySpot,eligible,templates={},{},{};nearbyCaches={}
     return false
   end
   collection,revision=source,rev
-  slots={};grid={};bySpot={};eligible={};templates={};status=nil;nearbyCache=nil
+  slots={};grid={};bySpot={};eligible={};templates={};status=nil;nearbyCaches={}
   local models={}
   for _,entry in ipairs(catalog.selectedEntries()) do
     if allowed[entry.category] then
@@ -83,7 +84,7 @@ function M.refresh()
 end
 function M.reset()
   slots,grid,collection,revision,status={},{},nil,nil,nil
-  bySpot,eligible,templates={},{},{};nearbyCache=nil
+  bySpot,eligible,templates={},{},{};nearbyCaches={}
 end
 function M.status() return status end
 function M.pickTemplate() return templates[math.random(#templates)] end
@@ -92,9 +93,11 @@ M.fits=fits
 -- The buffered candidate list remains complete inside the movement margin.
 -- Placement callers enforce the exact radius against the current focus.
 function M.nearby(pos)
+  local key=pos.player or 0
+  local nearbyCache=nearbyCaches[key]
   if nearbyCache then
     local dx,dy,dz=nearbyCache.x-pos.x,nearbyCache.y-pos.y,nearbyCache.z-pos.z
-    if dx*dx+dy*dy+dz*dz<=QUERY_MOVEMENT*QUERY_MOVEMENT then return nearbyCache.slots end
+    if dx*dx+dy*dy+dz*dz<=QUERY_MOVEMENT*QUERY_MOVEMENT then return nearbyCache.slots,nearbyCache end
   end
   local nearby,weights={},{}
   for x=cell(pos.x-QUERY_RADIUS),cell(pos.x+QUERY_RADIUS) do
@@ -115,8 +118,9 @@ function M.nearby(pos)
     end
   end
   table.sort(nearby,function(a,b) return weights[a]<weights[b] end)
-  nearbyCache={x=pos.x,y=pos.y,z=pos.z,slots=nearby}
-  return nearby,true
+  nearbyCache={x=pos.x,y=pos.y,z=pos.z,slots=nearby,cursor=0}
+  nearbyCaches[key]=nearbyCache
+  return nearby,nearbyCache
 end
 function M.current(slot) return bySpot[slot.spot] end
 function M.isEligible(path) return eligible[path]==true end
@@ -145,6 +149,8 @@ end
 
 function M._installStartupTiming(C)
   C.wrap(M,'refresh','traffic.parkingSlots.refresh',false)
+  C.wrap(M,'fits','traffic.parkingSlots.fits',false)
+  C.wrap(M,'pickTemplate','traffic.parkingSlots.pickTemplate',false)
   C.wrap(M,'nearby','traffic.parkingSlots.nearby',false)
   C.wrap(M,'placement','traffic.parkingSlots.placement',false)
   C.wrap(M,'isClear','traffic.parkingSlots.isClear',false)

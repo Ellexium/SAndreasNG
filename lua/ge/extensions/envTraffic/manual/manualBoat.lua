@@ -51,7 +51,20 @@ end
   if not ok then return false,err end
     return true
   end
-  function M.destroy()
+  function M.setMissionDormant(value)
+  if value then
+    M.releaseControls()
+    M.onPlayerVehicleSwitched(true)
+    source2DFX.hide("boat_"..tostring(instanceId))
+    boatParticles.suspend(instanceId)
+    boatSfx.releaseBoat(instanceId)
+    boatSfx.releaseWaterMotion('disabled_boat_'..instanceId)
+    collision.suspendForMission()
+  end
+  require('envTraffic/presentation/sceneFolders').setMissionDormant(rendered.owner,value)
+end
+
+function M.destroy()
     boatSfx.releaseBoat(instanceId)
     boatSfx.releaseWaterMotion('disabled_boat_'..instanceId)
     boatParticles.release(instanceId)
@@ -98,16 +111,36 @@ end
     return true
   end
   local selectedPaintColors,selectedPaintFinish=nil,nil
-  function M.getPaintSelection()
+  function M.getEditablePaintSlots()
+  local found,slots={},{}
+  for _,def in pairs(rendered and rendered.paintBindings or {}) do
+    local slot=require('envTraffic/presentation/materials').paintSlot(def)
+    if slot then found[slot]=true end
+  end
+  for i=1,4 do if found[i] then slots[#slots+1]=i end end
+  return slots
+end
+function M.getOriginalPaintFinish()
+  local result={}
+  local names={}
+  for name in pairs(rendered and rendered.paintOriginals or {}) do names[#names+1]=name end
+  table.sort(names)
+  for _,name in ipairs(names) do
+    for i=1,4 do
+      for key,value in pairs(rendered.paintOriginals[name][i] or {}) do
+        if result[key]==nil then result[key]=value end
+      end
+    end
+  end
+  return result
+end
+function M.getPaintSelection()
   return {colors=rendered and rendered.paintColors or selectedPaintColors,
     finish=rendered and rendered.asset and rendered.asset.customFinish or selectedPaintFinish}
 end
 function M.setPaintSelection(colors,finish)
     selectedPaintColors,selectedPaintFinish=colors,finish
   end
-function M.rebindCollisionMeshes(replacements)
-  visuals.rebindCollisionMeshes(rendered,replacements)
-end
 
 function M.rebuildProceduralVisuals()
   if not rendered then return false,'No active vehicle visuals to rebuild' end
@@ -148,6 +181,18 @@ end
       local obj,visualError=visuals.create(a)
       if not obj then error('Catalog boat visual: '..tostring(visualError)) end
       rendered=obj
+      if obj.paintColors then
+        local rows={}
+        for i=1,4 do
+          local c=obj.paintColors[i] or obj.paintColors[1]
+          if c then rows[i]={c[1],c[2],c[3]} end
+        end
+        obj.paintColors=rows
+      end
+      if not M.originalPaintColors then
+        M.originalPaintColors={}
+        for i,c in pairs(obj.paintColors or {}) do M.originalPaintColors[i]={c[1],c[2],c[3]} end
+      end
       source2DFX.prepare("boat_"..tostring(instanceId),a.descriptor,obj.owner);asset=a;geometry=g
       local pos,forward=spawnBasis(placement)
       -- When spawned over water, position the keel near the surface instead
@@ -335,6 +380,9 @@ end
   function M.isCameraAttached() return state~=nil and camera.enabled end
   function M.isActive() return state~=nil end
   function M.getInstanceId() return instanceId end
+  function M.getPauseHighlightGeometry()
+    return renderPose or state,asset and asset.descriptor.geometry
+  end
   function M.getCameraTarget(viewOnly)
     if not state or (not viewOnly and not camera.enabled) then return nil end
     local p=renderPose or P.predict(state,accumulator)

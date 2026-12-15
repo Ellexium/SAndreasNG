@@ -47,29 +47,28 @@ end
 local function eligible(job,clock,realClock)
   local car=job.car
   if not job.configured or not car or car.parkedStatus or car.dormant or car.paused or car.manualControlled or
-      car._catalogManual or car._ambientAwaitingPose or car._ambientEmergencyPending or
+      car._ambientAwaitingPose or car._ambientEmergencyPending or
       car._ambientPhaseQuarantineRequested or car._trafficPhysicalEligible~=false then return false end
   return job.lastSeen>=clock-.35 and job.lastSeenReal and job.lastSeenReal>=realClock-1
 end
 
 local function canRetire(car,protectedId)
-  return not (car.dormant or car.paused or car.manualControlled or car._catalogManual or
+  return not (car.dormant or car.paused or car.manualControlled or
     car.disabled or car._playerInteracted or car.id==protectedId or car._ambientAwaitingPose or
     car._ambientEmergencyPending or car._ambientPhaseQuarantineRequested or car._ambientFalling or
     car._overtakeEscape or car._queueBreaker)
 end
 
-local function cameraDistance2(car,cam)
-  local p,c=car.state.pos,cam.pos
-  local x,y,z=p.x-c.x,p.y-c.y,p.z-c.z
-  return x*x+y*y+z*z
-end
-
-local function offscreen(car,cam,th,tv)
-  if lod.visible(cam,car,th,tv) then return false end
-  -- A submitted visible pose can lag the authoritative worker pose.
-  return not (car.renderPose and (car._bodyVisible or car._nativeVisible) and
-    lod.visible(cam,car,th,tv,car.renderPose))
+local function offscreen(car,views)
+  for i=1,views.count do
+    local cam=views[i]
+    local th,tv=cam.tanH*1.1,cam.tanV*1.1
+    if lod.visible(cam,car,th,tv) then return false end
+    -- A submitted visible pose can lag the authoritative worker pose.
+    if car.renderPose and (car._bodyVisible or car._nativeVisible) and
+        lod.visible(cam,car,th,tv,car.renderPose) then return false end
+  end
+  return true
 end
 
 function M.clear(w)
@@ -81,8 +80,8 @@ function M.clear(w)
   end
 end
 
-function M.scan(w,cam,clock,realClock,protectedId,retire,playerPos)
-  if not cam or not retire then M.clear(w);return 0 end
+function M.scan(w,views,clock,realClock,protectedId,retire,positions)
+  if not views.complete or views.count==0 or #positions==0 or not retire then M.clear(w);return 0 end
   local order=w._overlapOrder
   if not order then order={};w._overlapOrder=order end
   local stamp=(w._overlapStamp or 0)+1
@@ -116,7 +115,6 @@ function M.scan(w,cam,clock,realClock,protectedId,retire,playerPos)
     order[k+1]=a
   end
   local retired=0
-  local th,tv=cam.tanH*1.1,cam.tanV*1.1
   for i=1,n-1 do
     local a=order[i]
     if not a.car.dormant then
@@ -133,11 +131,11 @@ function M.scan(w,cam,clock,realClock,protectedId,retire,playerPos)
           local ac,bc=a.car,b.car
           local victim
           if a._overlapVictim and b._overlapVictim then
-            local ad,bd=cameraDistance2(ac,cam),cameraDistance2(bc,cam)
+            local ad,bd=lod.nearestDistanceSquared(views,ac.state.pos),lod.nearestDistanceSquared(views,bc.state.pos)
             victim=(ad>bd or (ad==bd and ac.id>bc.id)) and ac or bc
           else victim=a._overlapVictim and ac or bc end
-          if offscreen(ac,cam,th,tv) and offscreen(bc,cam,th,tv) and
-              not (playerPos and narrowRoadPass.eligible(ac,ac.ai,bc,bc.ai,playerPos.x,playerPos.y,playerPos.z)) then
+          if offscreen(ac,views) and offscreen(bc,views) and
+              not narrowRoadPass.eligible(ac,ac.ai,bc,bc.ai,positions) then
             -- A failed queue submission leaves the vehicle live; do not repeatedly
             -- attempt retirement against the same unavailable worker this cycle.
             if not retire(victim,'offscreen_penetration') then return retired end

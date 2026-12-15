@@ -69,9 +69,6 @@ function M.new(instanceSuffix)
     sceneFolders.destroyVehicle(S.folder)
     S.folder=nil
   end
-  function S.rebindCollisionMeshes(replacements)
-    pmMaterialFirst.rebindFields(S.objects,replacements)
-  end
   function S.rebuild(excluded)
     local jobs={}
     for i=1,#S.objects do

@@ -6,6 +6,8 @@ local fragments=require('envTraffic/physics/generalFragmentManager')
 local fleet=require('envTraffic/fleet/core')
 local collisionAudio=require('envTraffic/audio/collisionSettings')
 local terra=require('envTraffic/bridge/terraEnvironment')
+local lod=require('envTraffic/presentation/lod')
+local spawnViews,updateViews={},{}
 local BURN_PATH='/art/sounds/envtraffic/impactsfx/burning.wav'
 local burnAvailable=nil
 local max,min=math.max,math.min
@@ -375,7 +377,6 @@ local function burningGain(slot,now)
   return tuning.burningVolume*min(rampIn,rampOut)
 end
 local function updateBurning(slot,now,audible)
-  if not slot.burn then return end
   local gain=audible and burningGain(slot,now) or 0
   if slot.burn.setVolumePitchCT then slot.burn:setVolumePitchCT(gain,1,0,0)
   else field(slot.burn,'volume',gain) end
@@ -552,28 +553,8 @@ function M.spawn(pos,target,smokeOnly)
   local s=config.get()
   if smokeOnly and not s.aircraftSmokeEnabled then return false,'Aircraft smoke disabled' end
   if not smokeOnly and not s.fireEnabled and not s.smokeEnabled then return false,'Fire and smoke both disabled' end
-  local ok,err=ensure()
-  if not ok then return false,err end
-  local camera
-  if type(getCameraPosition)=='function' then camera=getCameraPosition() end
-  if camera then
-    local dx,dy,dz=pos.x-camera.x,pos.y-camera.y,pos.z-camera.z
-    if dx*dx+dy*dy+dz*dz>s.drawDistance*s.drawDistance then return false,'Beyond VFX draw distance' end
-  end
-  local slot=selectSlot()
-  if not slot then return false,errorText end
-  local function activate(obj,prefix,enabled,density)
-    obj:setActive(false)
-    if enabled and density>0 then
-      local level=min(8,max(1,math.floor(density/3*8+0.5)))
-      obj:setEmitterDataBlock(emitters[prefix..level])
-      obj:setPosRot(pos.x,pos.y,pos.z,0,0,0,1)
-      obj:setActive(particleTime.running())
-      return true
-    end
-    return false
-  end
-  slot.anchor=nil
+  local burning=not smokeOnly and s.fireEnabled and s.fireDensity>0
+  local multiseat=settings.getValue('multiseat')
   local anchor
   if target then
     if target.kind=='native' then
@@ -587,14 +568,38 @@ function M.spawn(pos,target,smokeOnly)
     anchor.sphere=sp;anchor.x=sp[1];anchor.y=sp[2];anchor.z=sp[3]+sp[4]
     anchor.offsetX=0;anchor.offsetY=0;anchor.offsetZ=sp[4]
   end
+  pos=(anchor and anchoredPosition(anchor)) or pos
+  lod.collectCameras(spawnViews)
+  local visual=lod.withinCameraDistance(spawnViews,pos.x,pos.y,pos.z,s.drawDistance*s.drawDistance)
+  -- Retain attached smoke even before a view reaches it. Keep the existing
+  -- out-of-range burning admission policy; audio ownership is unchanged.
+  local follows=anchor and (s.impactFollowVehicle or smokeOnly or anchor.kind=='fragment' or (anchor.kind=='native' and anchor.node~=nil))
+  if not visual and not (multiseat and burning) and not (follows and not burning) then
+    return false,'Beyond VFX draw distance'
+  end
+  local ok,err=ensure()
+  if not ok then return false,err end
+  local slot=selectSlot()
+  if not slot then return false,errorText end
+  local function activate(obj,prefix,enabled,density)
+    obj:setActive(false)
+    if enabled and density>0 then
+      local level=min(8,max(1,math.floor(density/3*8+0.5)))
+      obj:setEmitterDataBlock(emitters[prefix..level])
+      obj:setPosRot(pos.x,pos.y,pos.z,0,0,0,1)
+      obj:setActive(visual and particleTime.running())
+      return true
+    end
+    return false
+  end
   slot.anchor=anchor
   slot.smokeOnly=smokeOnly==true
+  slot.visual=visual
   slot.burning=false
   if target and (s.impactFollowVehicle or target.node~=nil) and not slot.anchor then
     errorText='Unable to attach fire to '..tostring(target.kind)..' target ID '..tostring(target.id)
   end
-  pos=(anchor and anchoredPosition(anchor)) or pos
-  slot.fireOn=activate(slot.fire,'Fire',not smokeOnly and s.fireEnabled,s.fireDensity)
+  slot.fireOn=activate(slot.fire,'Fire',burning,s.fireDensity)
   local water=terra.waterSurfaceAt(pos.x,pos.y,pos.z-.35)
   slot.smokeWet=water~=nil and pos.z<=water+.12
   slot.smokeWaterNext=clock+.16
@@ -609,19 +614,19 @@ function M.spawn(pos,target,smokeOnly)
   if slot.light then slot.light:setLightEnabled(false) end
   slot.flickerPhase=(count%7)*1.19
   slot.nextLight=0
-  if not smokeOnly and s.fireLightEnabled and s.fireEnabled and s.fireDensity>0 then
+  if visual and burning and s.fireLightEnabled then
     local ready,problem=pcall(updateLight,slot,s,clock)
     if not ready then errorText=tostring(problem) end
   end
   slot.active=true;slot.startTime=clock;slot.untilTime=clock+s.duration
-  if not smokeOnly and s.fireEnabled and s.fireDensity>0 then
+  if burning then
     local soundOk,soundErr=pcall(function()
       local sound=burningEmitter(slot)
       if sound then
         sound:setPosition(vec3(pos.x,pos.y,pos.z))
         sound:play()
         slot.burning=true
-        updateBurning(slot,clock,false)
+        updateBurning(slot,clock,multiseat)
       end
     end)
     if not soundOk then errorText=tostring(soundErr) end
@@ -749,26 +754,22 @@ function M.update(dt)
   end
   clock=clock+dt
   local s=config.get()
+  local multiseat=settings.getValue('multiseat')
+  local nearest,camera,best
+  updateViews.count=nil
+  local rangeSq=s.drawDistance*s.drawDistance
   for _,slot in ipairs(slots) do
     if slot.active then
       if clock>=slot.untilTime then
         stop(slot)
       else
-        if slot.emissionPaused then
-          slot.fire:setActive(slot.fireOn)
-          slot.smoke:setActive(slot.smokeOn and not slot.smokeWet)
-          slot.emissionPaused=false
-        end
         if slot.anchor then
           local p=anchoredPosition(slot.anchor,slot.pos)
           if p then
-            if slot.burn then slot.burn:setPosition(vec3(p.x,p.y,p.z)) end
+            if slot.burning then slot.burn:setPosition(vec3(p.x,p.y,p.z)) end
             if s.impactFollowVehicle or slot.smokeOnly or slot.anchor.kind=='fragment' or (slot.anchor.kind=='native' and slot.anchor.node~=nil) then
-              if s.fireEnabled and s.fireDensity>0 then slot.fire:setPosRot(p.x,p.y,p.z,0,0,0,1) end
-              if (slot.smokeOnly and s.aircraftSmokeEnabled and s.aircraftSmokeDensity>0) or
-                  (not slot.smokeOnly and s.smokeEnabled and s.smokeDensity>0) then
-                slot.smoke:setPosRot(p.x,p.y,p.z,0,0,0,1)
-              end
+              if slot.visual and slot.fireOn then slot.fire:setPosRot(p.x,p.y,p.z,0,0,0,1) end
+              if slot.visual and slot.smokeOn then slot.smoke:setPosRot(p.x,p.y,p.z,0,0,0,1) end
             else
               slot.anchor=nil
             end
@@ -802,42 +803,51 @@ function M.update(dt)
             stop(slot)
           elseif wet~=slot.smokeWet then
             slot.smokeWet=wet
-            slot.smoke:setActive(not wet and ((slot.smokeOnly and s.aircraftSmokeEnabled and s.aircraftSmokeDensity>0) or
-              (not slot.smokeOnly and s.smokeEnabled and s.smokeDensity>0)))
+            slot.smoke:setActive(slot.visual and slot.smokeOn and not wet)
           end
         end
-        if slot.active and clock>=slot.nextLight then
+        if slot.active then
+          if updateViews.count==nil then lod.collectCameras(updateViews) end
+          local p=slot.pos
+          local visual=lod.withinCameraDistance(updateViews,p.x,p.y,p.z,rangeSq)
+          if visual~=slot.visual or slot.emissionPaused then
+            slot.visual=visual;slot.emissionPaused=false
+            if visual then
+              if slot.fireOn then slot.fire:setPosRot(p.x,p.y,p.z,0,0,0,1) end
+              if slot.smokeOn then slot.smoke:setPosRot(p.x,p.y,p.z,0,0,0,1) end
+              slot.nextLight=0
+            elseif slot.light then slot.light:setLightEnabled(false) end
+            slot.fire:setActive(visual and slot.fireOn)
+            slot.smoke:setActive(visual and slot.smokeOn and not slot.smokeWet)
+          end
+        end
+        if slot.active and slot.visual and slot.fireOn and clock>=slot.nextLight then
           local ok,err=pcall(updateLight,slot,s,clock)
           if not ok then errorText=tostring(err) end
           slot.nextLight=clock+LIGHT_UPDATE_PERIOD
         end
-      end
-    end
-  end
-  if next(carSlots) then updateCarSmoke(s) end
-  local nearest
-  for _,slot in ipairs(slots) do
-    if slot.active and slot.burning then nearest=slot;break end
-  end
-  if nearest then
-    local camera=getCameraPosition()
-    if camera then
-      local p=nearest.pos
-      local dx,dy,dz=p.x-camera.x,p.y-camera.y,p.z-camera.z
-      local best=dx*dx+dy*dy+dz*dz
-      for _,slot in ipairs(slots) do
-        if slot.active and slot.burning and slot~=nearest then
-          p=slot.pos
-          dx,dy,dz=p.x-camera.x,p.y-camera.y,p.z-camera.z
-          local d=dx*dx+dy*dy+dz*dz
-          if d<best then best=d;nearest=slot end
+        if slot.active and slot.burning then
+          if multiseat then
+            updateBurning(slot,clock,true)
+          else
+            if not nearest then camera=getCameraPosition();nearest=slot end
+            if camera then
+              local p=slot.pos
+              local dx,dy,dz=p.x-camera.x,p.y-camera.y,p.z-camera.z
+              local d=dx*dx+dy*dy+dz*dz
+              if not best or d<best then nearest=slot;best=d end
+            end
+          end
         end
       end
     end
+  end
+  if nearest then
     for _,slot in ipairs(slots) do
-      if slot.active and slot.burn then updateBurning(slot,clock,slot==nearest) end
+      if slot.active and slot.burning then updateBurning(slot,clock,slot==nearest) end
     end
   end
+  if next(carSlots) then updateCarSmoke(s) end
   if initialized and revision~=preparedRevision then
     -- Datablock changes affect new particles; shut down old emitters first.
     clearResources()

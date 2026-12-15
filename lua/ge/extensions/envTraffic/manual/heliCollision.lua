@@ -20,7 +20,7 @@ local sounds=require('envTraffic/audio/collisionSfx')
 local aircraftResponse=require('envTraffic/manual/aircraftCollisionResponse')
 local stableRest=require('envTraffic/physics/stableRest')
 local rotorDisc=require('envTraffic/physics/rotorDisc')
-local customSfxSettings=require('envTraffic/audio/customSfxSettings')
+local vehicleRuntimeSettings=require('envTraffic/config/vehicleRuntimeSettings')
 local gunImpactParticles=require('envTraffic/presentation/gunImpactParticles')
 local springSfx=require('envTraffic/audio/customVehicleSfx')
 local scrapeSfx=require('envTraffic/audio/scrapeSfx')
@@ -52,10 +52,10 @@ local function worldCollisionShape()
   if not shape then return nil end
   local rotor=flight and flight.mainRotorCollision
   if not rotor or (tonumber(flight.rotorRPM) or 0)<0.15 then return shape end
-  local cfg=customSfxSettings.get()
+  local cfg=vehicleRuntimeSettings.getPower()
   local extras=rotorDisc.build(rotor,flight.rotorRPM,flight.rotorAngle,cfg.heliRotorTipGrid,cfg.heliRotorTipCubeSize)
   if #extras==0 then return shape end
-  local fast=(flight.rotorRPM or 0)>=0.33
+  local fast=rotorDisc.isDisc(rotor,flight.rotorRPM)
   local target=fast and worldSampleShape or slowRotorShape
   if fast and target.sourceShape==shape and target.sourceRotor==rotor then return target end
   local dst=target.spheres
@@ -122,27 +122,34 @@ local function probeRotorTips(dt,launching)
   local y=p.y-r.y*hub.x-f.y*hub.y+u.y*hub.z
   local z=p.z-r.z*hub.x-f.z*hub.y+u.z*hub.z
   local radius=spec.radius
-  local cfg=customSfxSettings.get()
+  local cfg=vehicleRuntimeSettings.getPower()
   local angle=flight.rotorAngle or 0
   local omega=flight.rotorRPM==0 and flight.rotary.main.omega or 30*flight.rotorRPM
   local advance=math.max(-1.1,math.min(1.1,omega*dt))
   local best=nil
-  local probes=(flight.rotorRPM or 0)>=.33 and 8 or 6
-  local spread=math.min(.32,cfg.heliRotorTipCubeSize*.6/math.max(radius,.1))
+  local disc=rotorDisc.isDisc(spec,flight.rotorRPM)
+  local probes=disc and 8 or #spec.blades*3
   for j=0,probes-1 do
-    local a=-(angle+advance*(j%3)/2)+math.floor(j/3)*math.pi+(j%3-1)*spread
-    if (flight.rotorRPM or 0)>=.33 then a=j*math.pi/4 end
+    local a,span
+    if disc then a,span=j*math.pi/4,radius
+    else
+      local blade=spec.blades[math.floor(j/3)+1]
+      span=blade[2]
+      local spread=math.min(.32,cfg.heliRotorTipCubeSize*.6/math.max(span,.1))
+      a=blade[1]-(angle+advance*(j%3)/2)+(j%3-1)*spread
+    end
     local ca,sa=math.cos(a),math.sin(a)
     local dx,dy,dz=-r.x*ca-f.x*sa,-r.y*ca-f.y*sa,-r.z*ca-f.z*sa
-    local distance=terra.castStaticRay(x,y,z,dx,dy,dz,radius+cfg.heliRotorTipCubeSize*.35)
-    if type(distance)=='number' and distance>0 and distance<radius+cfg.heliRotorTipCubeSize*.35 then
+    local reach=span+cfg.heliRotorTipCubeSize*.35
+    local distance=terra.castStaticRay(x,y,z,dx,dy,dz,reach)
+    if type(distance)=='number' and distance>0 and distance<reach then
       if not best or distance<best.distance then
-        local nx,ny,nz=terra.reconstructContactNormal(x,y,z,dx,dy,dz,distance,radius+.3)
+        local nx,ny,nz=terra.reconstructContactNormal(x,y,z,dx,dy,dz,distance,span+.3)
         if type(nx)~='number' then nx,ny,nz=-dx,-dy,-dz end
         best={nx=nx,ny=ny,nz=nz,x=x+dx*distance,y=y+dy*distance,z=z+dz*distance,distance=distance}
       end
     elseif not best then
-      best=rotorGroundTip(x+dx*radius,y+dy*radius,z+dz*radius,z,spec.thickness,radius)
+      best=rotorGroundTip(x+dx*span,y+dy*span,z+dz*span,z,spec.thickness,span)
     end
   end
   if best then return best,true end
@@ -191,7 +198,7 @@ local function rotorStrike(hits,dt,tipHit,blocked,launching)
     return
   end
   if flight.rotorRPM<.02 then return end
-  local cfg=customSfxSettings.get()
+  local cfg=vehicleRuntimeSettings.getPower()
   nextRotorStrikeAt=time+cfg.heliRotorHitInterval
   -- The first actual blade strike must drop below the static-blade threshold.
   -- Subsequent strikes drain more speed without stalling the rotating blades.
@@ -815,6 +822,13 @@ function M.getLandingSupport(slot)
   end
   return sp and {x=sp[1],y=sp[2],z=sp[3],radius=sp[4],owner=sp.owner} or nil
 end
+function M.suspendForMission()
+  generation=generation+1
+  body.generation=body.generation+1
+  body.serial=0;repliedByCarrier={}
+  springSfx.resetSuspension('manualHelicopter'..instanceSuffix)
+  scrapeSfx.remove('rigid-heli'..instanceSuffix)
+end
 function M.reset()
   originalRockstarShape=nil;activeRockstarShape=nil
   rigidSupportOriginal=nil;detachedRigidParts={}
@@ -827,7 +841,7 @@ function M.reset()
   landingCount=0;landingWheels={};landingContacts={};supportMode='wheels';rigidSupportShape=nil
   skidRestTicks=0;skidResting=false
 end
-function M.configure(asset,low,high,s)
+function M.configure(asset,low,high,s,rotorSpec)
   M.reset()
   local shape,why,scale=colGeometry(asset)
   if not shape then reason=why;return false,why end
@@ -959,7 +973,7 @@ function M.configure(asset,low,high,s)
   for i,face in ipairs(shape.faces) do activeRockstarShape.faces[i]=face end
   local base=assert(s.baseHandling,'GTA base handling required for ground physics')
   local converted=core.convertHandlingToGameUnits(base)
-  local def={collision=shape,dummies=asset.descriptor and asset.descriptor.dummies,wheels=landingWheels,halfWidth=max(.1,(high[1]-low[1])*.5),
+  local def={collision=shape,rotorSpec=rotorSpec,dummies=asset.descriptor and asset.descriptor.dummies,wheels=landingWheels,halfWidth=max(.1,(high[1]-low[1])*.5),
     frontExtent=max(.1,-low[2]),rearExtent=max(.1,high[2]),
     halfHeight=max(.1,abs(low[3]),abs(high[3]))}
   if supportMode=='hull_support' then def.pairOnlySupports=rigidSupportOriginal end
@@ -1107,7 +1121,7 @@ function M.applyResponse(gen,serial,dvx,dvy,dvz,dtx,dty,dtz,dpx,dpy,dpz,dyaw,imp
     for i=1,#impacts do
       local h=impacts[i]
       local n=sqrt(h[4]^2+h[5]^2+h[6]^2)
-      if h[11]==1 and n>0 then
+      if h[11]==1 and (h[12] or 0)==0 and n>0 then
         pull()
         rotorStrike(nil,0,{x=h[1],y=h[2],z=h[3],nx=h[4]/n,ny=h[5]/n,nz=h[6]/n},false,false)
         push()
@@ -1136,7 +1150,7 @@ function M.getDebugCar(model,renderPose)
     _debugWheelContacts=supportMode=='wheels' and landingContacts or {},
     _debugRigidUndersideSpheres=supportMode=='hull_support' and rigidSupportShape.spheres,
     _debugRotorSpheres=flight and rotorDisc.build(flight.mainRotorCollision,flight.rotorRPM,flight.rotorAngle,
-      customSfxSettings.get().heliRotorTipGrid,customSfxSettings.get().heliRotorTipCubeSize) or nil}
+      vehicleRuntimeSettings.getPower().heliRotorTipGrid,vehicleRuntimeSettings.getPower().heliRotorTipCubeSize) or nil}
 end
 -- Read-only suspension pose for the procedural helicopter wheel meshes.
 -- Use the same wheel-line contact and lower limit as the flight collision solver.

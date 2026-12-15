@@ -1,7 +1,8 @@
 -- In-game GELua part handles. Only the existing cosmetic adjustment owner writes transforms.
 local M={}
 local im=ui_imgui
-local selectedVehicle,selectedPart
+local selectedVehicle,selectedPart,owner
+local viewPointerBlocked=false
 local mode='Move'
 local drag
 local hoverAxis
@@ -33,26 +34,42 @@ local function getSnapshot()
   return pose.adjustment,pose
 end
 local function endDrag()
-  if drag then envTraffic.selectorEndCurrentGELuaCosmeticAdjustmentGesture() end
+  if not drag then return end
   drag=nil
+  envTraffic.selectorEndCurrentGELuaCosmeticAdjustmentGesture(selectedVehicle)
+  if owner=='vue' then envTraffic._notifyCarConfigChanged(selectedVehicle) end
 end
-function M.disable()
+function M.disable(requester)
+  if requester and owner~=requester then return end
   endDrag()
-  selectedVehicle,selectedPart=nil,nil
+  selectedVehicle,selectedPart,owner=nil,nil,nil
+  viewPointerBlocked=false
   poseUnavailable=false
   hoverAxis=nil
   gizmoCapturedMouse=false
 end
-function M.enable(vehicleId,partId)
+function M.enable(vehicleId,partId,requester)
+  if owner=='vue' and requester~='vue' then return end
+  if M.isActive(vehicleId,partId,requester) then return end
   M.disable()
-  selectedVehicle,selectedPart=vehicleId,partId
+  if envTraffic.selectorSplitActive() then return end
+  selectedVehicle,selectedPart,owner=vehicleId,partId,requester
 end
-function M.isActive(vehicleId,partId)
-  return selectedVehicle==vehicleId and selectedPart==partId
+function M.isActive(vehicleId,partId,requester)
+  return selectedVehicle==vehicleId and selectedPart==partId and (not requester or requester==owner)
+end
+function M.isViewOwned() return owner=='vue' end
+function M.isViewDragging(id) return owner=='vue' and drag~=nil and selectedVehicle==id end
+function M.setViewPointerBlocked(value)
+  if owner=='vue' then
+    viewPointerBlocked=value
+    if value then endDrag();hoverAxis=nil;gizmoCapturedMouse=false end
+  end
 end
 function M.getMode() return mode end
 function M.isPoseUnavailable() return poseUnavailable end
-function M.setMode(value)
+function M.setMode(value,requester)
+  if owner=='vue' and requester~='vue' then return end
   if mode~=value then endDrag();mode=value end
 end
 local function sizeFor(position)
@@ -154,7 +171,7 @@ end
 -- A camera drag owns right mouse input; the gizmo only captures active left drags.
 function M.update()
   if not selectedVehicle then return end
-  if im.GetIO().KeyCtrl or im.IsMouseDown(1) then
+  if (owner=='vue' and viewPointerBlocked) or im.GetIO().KeyCtrl or im.IsMouseDown(1) then
     endDrag()
     hoverAxis=nil
     gizmoCapturedMouse=false
@@ -162,6 +179,7 @@ function M.update()
   end
   local state,pose=getSnapshot()
   if not state then
+    if owner=='vue' then local id=selectedVehicle;M.disable('vue');envTraffic._notifyCarConfigChanged(id);return end
     poseUnavailable=true
     endDrag()
     hoverAxis=nil

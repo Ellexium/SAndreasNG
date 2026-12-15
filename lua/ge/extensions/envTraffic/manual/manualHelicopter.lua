@@ -11,12 +11,13 @@ local searchlight=require('envTraffic/presentation/heliSearchlight')
 local policeGun=require('envTraffic/presentation/polmavGun')
 local searchlightSlot,policeGunSlot
 local P=require('envTraffic/physics/heliPhysics')
+local customSfx=require('envTraffic/audio/customVehicleSfx')
 local aircraftWater=require('envTraffic/physics/aircraftWater')
 local waterEffects=require('envTraffic/presentation/waterVehicleEffects')
 local stableRest=require('envTraffic/physics/stableRest')
 local rotorWash=require('envTraffic/presentation/heliRotorWash')
 local rotorDisc=require('envTraffic/physics/rotorDisc')
-local customSfxSettings=require('envTraffic/audio/customSfxSettings')
+local vehicleRuntimeSettings=require('envTraffic/config/vehicleRuntimeSettings')
   local worldCapture=require('envTraffic/diagnostics/worldCollisionCapture')
 local pilot=require('envTraffic/ai/heliPilot')
 local terraEnvironment=require('envTraffic/bridge/terraEnvironment')
@@ -39,17 +40,7 @@ local visualWarning=nil
 local ticks,dropped=0,0
 local accumulator=0
 local camera={enabled=false,prevFree=false,prevName=nil,error=nil}
-local heliActionMapActive=false
-local function setHeliActionMap(active)
-  if heliActionMapActive==active then return true end
-  local ok,err=pcall(function()
-    local actionMap=scenetree and scenetree.findObject and scenetree.findObject('EnvTrafficHeliActionMap')
-    if not actionMap then error('EnvTrafficHeliActionMap is missing; reload input bindings for V181') end
-    if active then actionMap:push() else actionMap:pop() end
-  end)
-  if ok then heliActionMapActive=active end
-  return ok,err
-end
+
 local debug=false
 local contacts={}
 local collisionShell={halfWidth=0,frontExtent=0,rearExtent=0,chassisBottomExtent=0,chassisTopExtent=0,
@@ -74,9 +65,8 @@ local function spawnBasis(placement)
   return sharedSpawnBasis.resolve(P,instanceId,surfaceHeight,9.0,5,5,40,2.5,1.9,placement)
 end
 local function restoreCamera(nativeOwnsCamera)
-  setHeliActionMap(false)
+
   if not camera.enabled then return end
-  if not M.managedControl then keyboard.clear(heldKeys,state,'heli') end
   cameraAttachment.restore(camera,nativeOwnsCamera)
 end
 function M.setCameraEnabled(value)
@@ -85,14 +75,22 @@ function M.setCameraEnabled(value)
   if not state then camera.error='Spawn a helicopter before attaching its camera';return false,camera.error end
   local ok,err=cameraAttachment.attach(camera,'Ellexium Orbit camera support not installed','BeamNG camera API unavailable')
   if not ok then return false,err end
-  local pushed,reason=setHeliActionMap(true)
-  if not pushed then
-    camera.error='Helicopter keyboard map failed to activate: '..tostring(reason)
-    restoreCamera()
-    return false,camera.error
-  end
+
   return true
 end
+function M.setMissionDormant(value)
+  if value then
+    M.releaseControls()
+    M.onPlayerVehicleSwitched(true)
+    source2DFX.hide("heli_"..tostring(instanceId))
+    if searchlightSlot then searchlight.present(searchlightSlot,renderPose,nil,false,0) end
+    rotorWash.suspend(instanceId)
+    waterEffects.suspend('heli',instanceId)
+    collision.suspendForMission()
+  end
+  require('envTraffic/presentation/sceneFolders').setMissionDormant(rendered.owner,value)
+end
+
 function M.destroy()
     pcall(function() require('envTraffic/diagnostics/aircraftComponents').resetDebris(M,true) end)
   rotorWash.release(instanceId)
@@ -169,18 +167,35 @@ function M.setBaseHandlingLine(line)
   return true
 end
 local selectedPaintColors,selectedPaintFinish=nil,nil
+function M.getEditablePaintSlots()
+  local found,slots={},{}
+  for _,def in pairs(rendered and rendered.paintBindings or {}) do
+    local slot=require('envTraffic/presentation/materials').paintSlot(def)
+    if slot then found[slot]=true end
+  end
+  for i=1,4 do if found[i] then slots[#slots+1]=i end end
+  return slots
+end
+function M.getOriginalPaintFinish()
+  local result={}
+  local names={}
+  for name in pairs(rendered and rendered.paintOriginals or {}) do names[#names+1]=name end
+  table.sort(names)
+  for _,name in ipairs(names) do
+    for i=1,4 do
+      for key,value in pairs(rendered.paintOriginals[name][i] or {}) do
+        if result[key]==nil then result[key]=value end
+      end
+    end
+  end
+  return result
+end
 function M.getPaintSelection()
   return {colors=rendered and rendered.paintColors or selectedPaintColors,
     finish=rendered and rendered.asset and rendered.asset.customFinish or selectedPaintFinish}
 end
 function M.setPaintSelection(colors,finish)
   selectedPaintColors,selectedPaintFinish=colors,finish
-end
-function M.rebindCollisionMeshes(replacements)
-  visuals.rebindCollisionMeshes(rendered,replacements)
-  local rebind=require('envTraffic/presentation/pmMaterialFirst').rebindFields
-  rebind(searchlightSlot,replacements)
-  rebind(policeGunSlot,replacements)
 end
 
 function M.rebuildProceduralVisuals()
@@ -220,6 +235,18 @@ function M.spawn(placement)
     local obj,why=visuals.create(a)
     if not obj then error('Helicopter visual build failed: '..tostring(why)) end
     rendered=obj
+      if obj.paintColors then
+        local rows={}
+        for i=1,4 do
+          local c=obj.paintColors[i] or obj.paintColors[1]
+          if c then rows[i]={c[1],c[2],c[3]} end
+        end
+        obj.paintColors=rows
+      end
+      if not M.originalPaintColors then
+        M.originalPaintColors={}
+        for i,c in pairs(obj.paintColors or {}) do M.originalPaintColors[i]={c[1],c[2],c[3]} end
+      end
     if a.model=='polmav' then
       searchlightSlot=searchlight.create(obj.owner,obj.runtimeMaterials)
       policeGunSlot=policeGun.create(obj.owner,obj.runtimeMaterials)
@@ -264,13 +291,13 @@ function M.spawn(placement)
     collisionShell.chassisTopExtent=math.max(0.1,maxz)
     shellHeight=maxz-minz
     shellCenterHeight=(minz+maxz)*0.5
-    local collisionOK,collisionReason=collision.configure(a,lo,hi,state)
+    local collisionOK,collisionReason=collision.configure(a,lo,hi,state,obj.mainRotorCollision)
     if not collisionOK then error(collisionReason) end
     if placement and placement.airborne then
       -- A replacement begins in powered hover, without a ground correction.
       state.rotorRPM=1
       state.powerFactor=1
-      state.powerRampElapsed=customSfxSettings.get().heliPowerRampSeconds
+      state.powerRampElapsed=vehicleRuntimeSettings.getPower().heliPowerRampSeconds
       state.collective=clamp(pilot.hoverCollective(state),0,1)
       state.collectiveSource='ai'
     elseif placement and placement.resolveGround then
@@ -281,7 +308,7 @@ function M.spawn(placement)
     end
     local fxOk,fxWhy=waterEffects.prepare('heli',instanceId,state.waterShape)
     if not fxOk then log('W',TAG,'Helicopter water particles: '..tostring(fxWhy)) end
-    if fxOk then
+    if fxOk and state.rcAgility==0 then
       local washOK,washReason=rotorWash.prepare(instanceId,rendered,w,l)
       if not washOK then log('W',TAG,'Helicopter rotor wash: '..tostring(washReason)) end
     end
@@ -334,7 +361,7 @@ function M.dropAtCamera(position,forward)
   state.up=P.v(0,0,1)
   state.vel=P.v(0,0,0);state.angVel=P.v(0,0,0)
   state.grounded=false;state.lastCollision='none'
-  local ok,err=collision.configure(asset,dims.minimum,dims.maximum,state)
+  local ok,err=collision.configure(asset,dims.minimum,dims.maximum,state,rendered.mainRotorCollision)
   if not ok then return false,err end
   require('envTraffic/diagnostics/aircraftComponents').reapplyDebrisCollision(M)
   accumulator=0;renderPose=nil
@@ -368,7 +395,7 @@ function M.resetPhysics(home)
     state=fresh
     state.mainRotorCollision=rendered.mainRotorCollision
     visuals.setMainRotorDetached(rendered,false)
-    local ok,why=collision.configure(asset,dims.minimum,dims.maximum,state)
+    local ok,why=collision.configure(asset,dims.minimum,dims.maximum,state,rendered.mainRotorCollision)
     if not ok then
       state=old
       return false,why
@@ -389,7 +416,7 @@ function M.repair()
   local descriptor=asset.descriptor or {}
   local dims=(descriptor.geometry or {}).chassisBounds or (descriptor.geometry or {}).bounds or {}
   if not dims.minimum or not dims.maximum then return false,'Missing helicopter collision bounds' end
-  ok,why=collision.configure(asset,dims.minimum,dims.maximum,state)
+  ok,why=collision.configure(asset,dims.minimum,dims.maximum,state,rendered.mainRotorCollision)
   if not ok then return false,why end
   state.mainRotorCollision=rendered.mainRotorCollision
   state.mainRotorDetached=false
@@ -412,7 +439,7 @@ function M.setKey(name,value)
   if M.managedControl then return true end
   if not state then return false end
   local amount=value==true and 1 or (tonumber(value) or 0)
-  if amount~=0 and not camera.enabled then return false end
+
   if not keyboard.set(heldKeys,name,amount) then return false end
   if heldKeys[name]~=0 and ai.active then pilot.cancel(ai,state) end
   return keyboard.apply(heldKeys,state,'heli')
@@ -552,7 +579,7 @@ function M.onUpdate(dt,secondaryCrash,secondaryReady,grab)
     commanded=state.pendingStructuralImpact~=nil or state.pendingGearBreaks~=nil or state.rotorRPM>0
   end
   commanded=commanded or state.rotary.main.omega~=0 or state.rotary.tail.omega~=0
-  if stableRest.keep(state,grab or commanded or (state.waterImmersion or 0)>.01,terraEnvironment.waterSurfaceAt,dt) then
+  if stableRest.keep(state,grab or commanded or (state.waterImmersion or 0)>.01,terraEnvironment.waterWaveSurfaceAt,dt) then
     if secondaryCrash and not secondaryReady then
       require('envTraffic/manual/geLuaRegistry').armSecondaryCrash(instanceId)
     end
@@ -571,7 +598,7 @@ function M.onUpdate(dt,secondaryCrash,secondaryReady,grab)
         local components=require('envTraffic/diagnostics/aircraftComponents')
         components.onImpact(M,'helicopter',pending)
       end
-      local crashBefore=secondaryCrash and secondaryReady and P.length(state.vel)
+      local crashBefore=(not secondaryCrash or secondaryReady) and P.length(state.vel)
       collision.preStep(DT,ai.active and ai.nav.takeoffZ~=nil and not (state.disabled or state.waterDisabled or state.tailBoomGroundShutdown))
       if state.pendingMainRotorDetachment then
         state.pendingMainRotorDetachment=nil
@@ -608,15 +635,13 @@ function M.onUpdate(dt,secondaryCrash,secondaryReady,grab)
       end
       collision.postStep(DT)
       local impact=state.pendingStructuralImpact
-      if secondaryCrash then
-        if crashBefore and impact then
-          impact.crashBefore=crashBefore
-          impact.crashAfter=P.length(state.vel)
-        elseif not secondaryReady and not impact then
-          -- A completed contact-free physics step separates the two crashes.
-          require('envTraffic/manual/geLuaRegistry').armSecondaryCrash(instanceId)
-          secondaryReady=true
-        end
+      if crashBefore and impact then
+        impact.crashBefore=crashBefore
+        impact.crashAfter=P.length(state.vel)
+      elseif secondaryCrash and not secondaryReady and not impact then
+        -- A completed contact-free physics step separates the two crashes.
+        require('envTraffic/manual/geLuaRegistry').armSecondaryCrash(instanceId)
+        secondaryReady=true
       end
       if state.damageTailBoomLost and state.grounded and P.length(state.vel)<2 then
         state.tailBoomGroundShutdown=true
@@ -656,12 +681,17 @@ function M.onPreRender(realDt,simDt)
     policeGun.present(policeGunSlot,renderPose,ai.tracking=='pursue' and ai.trackedPosition or nil,operational)
   end
   waterEffects.present('heli',instanceId,renderPose,simDt)
-  rotorWash.present(instanceId,renderPose,simDt,state.rotorRPM or (state.debug and state.debug.rotorRPM) or state.collective)
+  if state.rcAgility==0 then
+    rotorWash.present(instanceId,renderPose,simDt,state.rotorRPM or (state.debug and state.debug.rotorRPM) or state.collective)
+  end
   if debug and debugDrawer then
     local pos=state.pos
     debugDrawer:drawLine(vec3(pos.x,pos.y,pos.z),
       vec3(pos.x+state.up.x*2,pos.y+state.up.y*2,pos.z+state.up.z*2),ColorF(0.2,1,0.8,1),3)
   end
+end
+function M.getPauseHighlightGeometry()
+  return renderPose or state,asset and asset.descriptor.geometry
 end
 function M.getCameraTarget(viewOnly)
   if not state or (not viewOnly and not camera.enabled) then return nil end
@@ -821,6 +851,7 @@ function M.setDetachedAircraftParts(parts)
   end
   if state.damageTailBoomLost then state.damageTailRotorLost=true
   else state.tailBoomGroundShutdown=false end
+  if state.damageTailRotorLost then customSfx.stopHelicopterTail(instanceId) end
   -- Disconnect the rear wheel's actual ground constraint along with the tail.
   -- An unchanged wheel shape would otherwise support the detached boom in air.
   state.structuralTailWheelBreaks=state.structuralTailWheelBreaks or {}
@@ -883,7 +914,10 @@ function M.setMainRotorDetached(value)
   visuals.setMainRotorDetached(rendered,value)
   state.mainRotorDetached=value
   state.mainRotorCollision=not value and rendered.mainRotorCollision or nil
-  if value then state.rotorRPM=0;state.rotary.main.omega=0 end
+  if value then
+    state.rotorRPM=0;state.rotary.main.omega=0
+    customSfx.releaseHelicopter(instanceId)
+  end
 end
 function M.detachMainRotor(violent)
   if not state or state.mainRotorDetached then return false end
@@ -906,7 +940,7 @@ function M.getStructuralDebugSource(physicsOnly)
   return {path=asset.dae,descriptor=asset.descriptor,pose=renderPose or state,spheres=collision.getStructuralSpheres(),faces=collision.getStructuralFaces(),velocity=state.vel,angularVelocity=state.angVel,
     rotorCollision=state.mainRotorCollision,rotorRPM=state.rotorRPM,rotorAngle=state.rotorAngle,
     rotorSpheres=not physicsOnly and rotorDisc.build(state.mainRotorCollision,state.rotorRPM,state.rotorAngle,
-      customSfxSettings.get().heliRotorTipGrid,customSfxSettings.get().heliRotorTipCubeSize)}
+      vehicleRuntimeSettings.getPower().heliRotorTipGrid,vehicleRuntimeSettings.getPower().heliRotorTipCubeSize)}
 end
 function M.getScrapeRenderPose() return renderPose or state end
 function M.getSoundState(useRenderPose)

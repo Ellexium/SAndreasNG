@@ -72,7 +72,8 @@ local pausedFrustumExits=0
 local lightingAdmitted=0
 local lightingCulled=0
 local lightingResumed=0
-local pausedCameraState=nil -- scalars, not an engine-owned mutable vec3
+local pausedCameraState=nil -- scalars, not engine-owned mutable vectors
+local presentationCameras={count=0,complete=false}
 local lodBodyWrites=0
 local lodLampWrites=0
 local lodWheelWrites=0
@@ -586,33 +587,20 @@ end
 
 -- Every VLua spotlight group uses the camera radius OR its frustum.
 -- No player-position or manually-controlled vehicle exceptions.
-local function lightingEligible(car,camera,distSq,visible)
-  if not camera or not camera.pos or not car.state or not car.state.pos then return false end
-  if not distSq then
-    local p,c=car.state.pos,camera.pos
-    local dx,dy,dz=p.x-c.x,p.y-c.y,p.z-c.z
-    distSq=dx*dx+dy*dy+dz*dz
-  end
-  if distSq<=spotlightCameraRadius.getSquared() then return true end
+local function lightingEligible(car,views,distSq,visible)
+  if views.count==0 then return false end
+  if distSq and distSq<=spotlightCameraRadius.getSquared() then return true end
   local margin=spotlightFrustumMargin.get()
   local s=car.state
   if visible~=nil and margin==0 and car.halfWidth and car.frontExtent and car.rearExtent and car.halfHeight
       and s.right and s.forward and s.up then return visible end
-  return lod.lightingVisible(camera,car,margin)
+  return lod.lightingVisibleAny(views,car,margin)
 end
--- Signal presentation uses a strict camera-relative 100 ft radius (30.48 m).
--- Do not change AI signal intent; only disable expensive visual signals.
+-- Signal intent is unchanged; presentation uses the nearest camera's 100 ft radius.
 local SIGNAL_RANGE_SQ=30.48*30.48
-local function updateSignalPresentationRange(car,camera,distSq)
-  local near=not (car.parkedStatus and not car.manualControlled) -- camera unavailable: fail open for driving cars
-  if near and not car.manualControlled and camera and camera.pos and car.state and car.state.pos then
-    if not distSq then
-      local p,c=car.state.pos,camera.pos
-      local dx,dy,dz=p.x-c.x,p.y-c.y,p.z-c.z
-      distSq=dx*dx+dy*dy+dz*dz
-    end
-    near=distSq<=SIGNAL_RANGE_SQ
-  end
+local function updateSignalPresentationRange(car,distSq)
+  local near=not (car.parkedStatus and not car.manualControlled)
+  if near and not car.manualControlled and distSq then near=distSq<=SIGNAL_RANGE_SQ end
   if car._presentationSignalNear~=near then
     -- Force a material and hybrid state update on the next admitted visit.
     car._hybridSentNight=nil
@@ -620,8 +608,8 @@ local function updateSignalPresentationRange(car,camera,distSq)
   car._presentationSignalNear=near
   return near
 end
-local function setLightingAdmission(car,camera,distSq,visible)
-  local admitted=lightingEligible(car,camera,distSq,visible)
+local function setLightingAdmission(car,views,distSq,visible)
+  local admitted=lightingEligible(car,views,distSq,visible)
   if admitted and car._lightingEligible==false then
     lightingResumed=lightingResumed+1
     -- Clear the material state cache so the first eligible update cannot
@@ -636,7 +624,7 @@ end
 
 -- Public in-game presentation is independent of both AI and the physics tick.
 -- No far/offscreen setPosRot, no far wheel transforms, immediate live-pose catch-up.
-local function updateCarVisual(car,ref,cam,renderDt,refIsCamera,pausedFrustumEntry)
+local function updateCarVisual(car,views,fallback,renderDt,pausedFrustumEntry)
   if visualTraceActive then profiler.visualVisit() end
   local phaseT=visualTraceActive and profiler.timestamp() or nil
   if car._ambientEmergencyPending then
@@ -662,15 +650,16 @@ local function updateCarVisual(car,ref,cam,renderDt,refIsCamera,pausedFrustumEnt
     return
   end
   if phaseT then profiler.visualStage('earlyGate',phaseT);phaseT=profiler.timestamp() end
-  local tier,interval,distSq=rateTiers.classify(car.state.pos,ref)
+  local distSq=lod.nearestDistanceSquared(views,car.state.pos,fallback)
+  local tier,interval=rateTiers.classify(distSq)
   local far=tier~=0
   if phaseT then profiler.visualStage('lodRules',phaseT);phaseT=profiler.timestamp() end
   local visible
-  if far and cam then visible=lod.visible(cam,car) end
+  if far then visible=lod.visibleAny(views,car) end
   if phaseT then profiler.visualStage('visibility',phaseT) end
-  local cameraDist=refIsCamera and distSq or nil
-  updateSignalPresentationRange(car,cam,cameraDist)
-  local admitted=setLightingAdmission(car,cam,cameraDist,visible)
+  local cameraDist=views.complete and distSq or nil
+  updateSignalPresentationRange(car,cameraDist)
+  local admitted=setLightingAdmission(car,views,cameraDist,visible)
   if admitted then
     local glowT=profiler.begin(false)
     if not car.parkedStatus or car.manualControlled then resources.updateBrakeSignal(car,renderDt) end
@@ -680,13 +669,13 @@ local function updateCarVisual(car,ref,cam,renderDt,refIsCamera,pausedFrustumEnt
   phaseT=visualTraceActive and profiler.timestamp() or nil
   -- Camera-only radius. Never substitute the player position when camera data
   -- is unavailable. Reuse the tier's squared distance; no extra world query.
-  local cameraUncapped=refIsCamera and rateTiers.isWithinCameraSphere(distSq) or false
+  local cameraUncapped=rateTiers.isWithinCameraSphere(cameraDist)
   car._cameraPresentationUncapped=cameraUncapped
   if cameraUncapped then cameraUncappedCars=cameraUncappedCars+1 end
   local distantShell=car._hybridEnabled and distSq~=nil and distSq>=NATIVE_SHELL_SQ
   local shellChanged=car._hybridEnabled and car._hybridDistanceShell~=distantShell and hybridNative.setDistanceShell(car,distantShell)
   local hasVlo=car._hybridEnabled and #car.vehicleDef.hybrid.vloMeshes>0
-  local vloOnly=hasVlo and backendMode=='vlua' and lod.vloOnly(cam,car,distSq)
+  local vloOnly=hasVlo and backendMode=='vlua' and lod.vloOnlyAll(views,car,distSq)
   local vloChanged=hasVlo and car._hybridVloOnly~=vloOnly and hybridNative.setVloOnly(car,vloOnly)
   if vloChanged and car._tankMeshes then
     local show=not vloOnly and car._bodyVisible==true
@@ -888,7 +877,7 @@ local function updateCarVisual(car,ref,cam,renderDt,refIsCamera,pausedFrustumEnt
     lampVisuals.present(car.lamps,car._bodyVisible==true and not car.disabled,bodyPos,xAxis,yAxis,pose.up,
       publishFleetLamp)
   end
-  profiler.finish('fleet.lampVisualUpdates',lampT,nil,#(car.lamps or {}))
+  profiler.finish('fleet.lampVisualUpdates',lampT,nil,car.lamps and #car.lamps or 0)
   if not far and not distantShell and car.wheelVisuals and next(car.wheelVisuals)~=nil then
     local wheelT=profiler.begin(false)
     if car._hybridEnabled then
@@ -1042,22 +1031,6 @@ local function appendPresentationSnapshot(s)
 end
 
 
-function M.rebindCollisionMeshes(replacements)
-  local rebind=pmMaterialFirst.rebindFields
-  for _,car in ipairs(cars) do
-    if car.visuals then
-      rebind(car,replacements)
-      rebind(car.visuals,replacements)
-      rebind(car.wheelVisuals,replacements)
-      rebind(car._tankMeshes,replacements)
-      rebind(car._ambientClosureVisuals,replacements)
-      local control=car._ambientImpactControl
-      if control then
-        require('envTraffic/presentation/closureProcedural').rebindCollisionMeshes(control.renderer,replacements)
-      end
-    end
-  end
-end
 
 function M.bindCars(ref) cars=ref end
 -- Explicit GPU-facing warmup for intact AND damaged closure PMs and lamp states.
@@ -1329,6 +1302,7 @@ function M.queueFleetWarmup(ref)
   return true
 end
 
+function M.isFleetWarmupVisible() return fleetWarmupState=='visible' end
 function M.fleetWarmupSnapshot()
   return {state=fleetWarmupState,phase=fleetWarmupPhase,
     phaseFrames=fleetWarmupPhaseFrames,cars=fleetWarmupCars,
@@ -1396,79 +1370,80 @@ function M.appendSnapshot(s) return appendPresentationSnapshot(s) end
 local function presentPausedFrustumTransitions()
   if not visualModeTransformsActive() or visualRevealFrames>0
       or fleetWarmupState=='pending' or fleetWarmupState=='visible' then return end
-  local camera=lod.camera()
-  if not camera then
-    -- Camera loss is one transition: extinguish once, then do no pose work.
+  local views=presentationCameras
+  lod.collectCameras(views)
+  if views.count==0 then
     if pausedCameraState~=false then
       spotlights.updateFleet(cars,nil,false,false,presentationClock)
       pausedCameraState=false
     end
     return
   end
-  -- Keep pause-frame work O(1) until the camera moves or its FOV changes.
-  -- Copy numeric scalars: engine camera vectors may be reused/mutated in place.
-  local previousCamera=pausedCameraState
-  if previousCamera then
-    local p,f,r,u=camera.pos,camera.forward,camera.right,camera.up
-    if previousCamera[1]==p.x and previousCamera[2]==p.y and previousCamera[3]==p.z
-      and previousCamera[4]==f.x and previousCamera[5]==f.y and previousCamera[6]==f.z
-      and previousCamera[7]==r.x and previousCamera[8]==r.y and previousCamera[9]==r.z
-      and previousCamera[10]==u.x and previousCamera[11]==u.y and previousCamera[12]==u.z
-      and previousCamera[13]==camera.tanH and previousCamera[14]==camera.tanV
-      and previousCamera[15]==spotlightCameraRadius.get()
-      and previousCamera[16]==spotlightFrustumMargin.get() then
-      return
+  -- Compare only the displayed views' scalar projection state while paused.
+  -- No fleet traversal until a camera, layout or lighting setting changes.
+  local cache=pausedCameraState or {}
+  local radius,margin=spotlightCameraRadius.get(),spotlightFrustumMargin.get()
+  local changed=cache.count~=views.count or cache.complete~=views.complete
+    or cache.radius~=radius or cache.margin~=margin
+  cache.count,cache.complete,cache.radius,cache.margin=views.count,views.complete,radius,margin
+  for i=1,views.count do
+    local cam=views[i]
+    local p,f,r,u=cam.pos,cam.forward,cam.right,cam.up
+    local j=(i-1)*14
+    if cache[j+1]~=p.x or cache[j+2]~=p.y or cache[j+3]~=p.z
+      or cache[j+4]~=f.x or cache[j+5]~=f.y or cache[j+6]~=f.z
+      or cache[j+7]~=r.x or cache[j+8]~=r.y or cache[j+9]~=r.z
+      or cache[j+10]~=u.x or cache[j+11]~=u.y or cache[j+12]~=u.z
+      or cache[j+13]~=cam.tanH or cache[j+14]~=cam.tanV then
+      changed=true
+      cache[j+1],cache[j+2],cache[j+3]=p.x,p.y,p.z
+      cache[j+4],cache[j+5],cache[j+6]=f.x,f.y,f.z
+      cache[j+7],cache[j+8],cache[j+9]=r.x,r.y,r.z
+      cache[j+10],cache[j+11],cache[j+12]=u.x,u.y,u.z
+      cache[j+13],cache[j+14]=cam.tanH,cam.tanV
     end
   end
-  local cache=previousCamera or {}
   pausedCameraState=cache
-  local p,f,r,u=camera.pos,camera.forward,camera.right,camera.up
-  cache[1],cache[2],cache[3]=p.x,p.y,p.z
-  cache[4],cache[5],cache[6]=f.x,f.y,f.z
-  cache[7],cache[8],cache[9]=r.x,r.y,r.z
-  cache[10],cache[11],cache[12]=u.x,u.y,u.z
-  cache[13],cache[14]=camera.tanH,camera.tanV
-  cache[15]=spotlightCameraRadius.get()
-  cache[16]=spotlightFrustumMargin.get()
-  local ref=camera.pos
+  if not changed then return end
   for i=1,#cars do
     local car=cars[i]
     if car and car.body and car.state and not car.dormant and not car._ambientEmergencyPending then
-      local visible=lod.visible(camera,car)
-      setLightingAdmission(car,camera)
-      local wasNear=car._presentationSignalNear
-      updateSignalPresentationRange(car,camera)
-      car._spotlightBodyPublished=false
+      local distSq=lod.nearestDistanceSquared(views,car.state.pos)
+      local tier=rateTiers.classify(distSq)
+      local inFrustum
+      if tier~=0 then inFrustum=lod.visibleAny(views,car) end
+      local visible=tier==0 or inFrustum
       local previous=car._pausedFrustumVisible
       car._pausedFrustumVisible=visible
-      if visible then
-        local shouldVlo=false
-        local hasVlo=car._hybridEnabled and #car.vehicleDef.hybrid.vloMeshes>0
-        if hasVlo and backendMode=='vlua' then
-          local _,_,distSq=rateTiers.classify(car.state.pos,ref)
-          shouldVlo=lod.vloOnly(camera,car,distSq)
+      car._spotlightBodyPublished=false
+      local hybrid=car._hybridEnabled and not car._hybridParked
+      local hasVlo=hybrid and #car.vehicleDef.hybrid.vloMeshes>0
+      local shouldVlo=hasVlo and backendMode=='vlua' and lod.vloOnlyAll(views,car,distSq)
+      local shell=hybrid and distSq~=nil and distSq>=NATIVE_SHELL_SQ
+      if visible and (previous==false or car._offscreenFrozen or car._bodyVisible==false
+          or car._lastPresentationTier~=tier
+          or (hybrid and car._hybridDistanceShell~=shell)
+          or (hasVlo and car._hybridVloOnly~=shouldVlo)) then
+        -- One pose publication on admission or detail transition; no clock advance.
+        updateCarVisual(car,views,nil,0,true)
+        if previous==false then pausedFrustumEntries=pausedFrustumEntries+1 end
+      else
+        local wasNear,wasLit=car._presentationSignalNear,car._lightingEligible
+        updateSignalPresentationRange(car,distSq)
+        local admitted=setLightingAdmission(car,views,distSq,inFrustum)
+        if visible then
+          if admitted and (wasNear~=car._presentationSignalNear or wasLit==false) then
+            if not car.parkedStatus or car.manualControlled then resources.updateBrakeSignal(car,0) end
+            if car._hybridEnabled then hybridNative.update(car,(car._driverHeadlights==nil and nightLighting.night or car._driverHeadlights) and not car.disabled) end
+            refreshStationaryLamps(car)
+          end
+        elseif previous==true or car._bodyVisible==true then
+          setBodyVisible(car,false)
+          setWheelDetailActive(car,false)
+          if car._lampDetailActive then lampVisuals.hide(car.lamps);car._lampDetailActive=false end
+          car._offscreenFrozen=true
+          pausedFrustumExits=pausedFrustumExits+1
         end
-        if previous==false or car._offscreenFrozen or car._bodyVisible==false
-            or (hasVlo and car._hybridVloOnly~=shouldVlo) then
-          -- One discrete PM publication, irrespective of the last rate/zero
-          -- deadline. Force current authority pose; do not advance the clock.
-          updateCarVisual(car,ref,camera,0,true,true)
-          if previous==false then pausedFrustumEntries=pausedFrustumEntries+1 end
-        end
-        if wasNear~=car._presentationSignalNear and car._lightingEligible~=false then
-          if not car.parkedStatus or car.manualControlled then resources.updateBrakeSignal(car,0) end
-          if car._hybridEnabled then hybridNative.update(car,(car._driverHeadlights==nil and nightLighting.night or car._driverHeadlights) and not car.disabled) end
-          refreshStationaryLamps(car)
-        end
-      elseif (previous==true or car._bodyVisible==true)
-          and rateTiers.classify(car.state.pos,ref)~=0 then
-        -- Leaving the frustum is one visibility event, not a pose update.
-        -- Keep the last submitted transform cached for the next entry.
-        setBodyVisible(car,false)
-        setWheelDetailActive(car,false)
-        if car._lampDetailActive then lampVisuals.hide(car.lamps);car._lampDetailActive=false end
-        car._offscreenFrozen=true
-        pausedFrustumExits=pausedFrustumExits+1
       end
     end
   end
@@ -1476,11 +1451,11 @@ local function presentPausedFrustumTransitions()
   -- lights are positioned using cached render poses after visible entrants
   -- publish their one-frame geometry, and offscreen lights are disabled.
   local spotT=profiler.begin(false)
-  spotlights.updateFleet(cars,ref,nightLighting.night,true,presentationClock)
+  spotlights.updateFleet(cars,nil,nightLighting.night,true,presentationClock)
   for _,car in ipairs(cars) do
     if not car.dormant then
       source2DFX.update(car._twoDFXKey,car.renderPose,car.bodyVisualZOffset,0,
-        car._lightingEligible~=false and car._bodyVisible==true and not car._hybridVloOnly and not car.dormant and not car.disabled,ref)
+        car._lightingEligible~=false and car._bodyVisible==true and not car._hybridVloOnly and not car.dormant and not car.disabled,views)
     end
   end
   profiler.finish('fleet.spotlightUpdates',spotT,nil,#cars)
@@ -1512,6 +1487,7 @@ function M.present(dtReal,dtSim,mode,clock,simulationCarry)
   -- New objects are revealed only after their current pose has been published.
   if visualRevealFrames>0 then visualRevealFrames=visualRevealFrames-1 end
   local vt,vg=profiler.begin(true)
+  local sampledCameras=false
   if fleetWarmupState=='visible' then
     if not advanceFleetWarmup() then
       profiler.finish('fleet.renderVisuals',vt,vg,#cars)
@@ -1519,9 +1495,10 @@ function M.present(dtReal,dtSim,mode,clock,simulationCarry)
     end
     finishFleetWarmup(true)
   elseif fleetWarmupState=='pending' and visualRevealFrames<=0 and visualModeTransformsActive() then
-    local camera=lod.camera()
-    if camera then
-      stageFleetWarmup(camera)
+    lod.collectCameras(presentationCameras)
+    sampledCameras=true
+    if presentationCameras.complete then
+      stageFleetWarmup(presentationCameras[1])
       profiler.finish('fleet.renderVisuals',vt,vg,#cars)
       return -- first detail frame: retain positions until the next render
     end
@@ -1532,8 +1509,17 @@ function M.present(dtReal,dtSim,mode,clock,simulationCarry)
   -- same no-transform path but owns no ProceduralMesh objects at all.
   if visualModeTransformsActive() then
     local setupT=profiler.begin(false)
-    local camera=lod.camera()
-    local ref,refKind=lod.referencePosition(camera)
+    local views=presentationCameras
+    if not sampledCameras then lod.collectCameras(views) end
+    local ref,refKind,fallback
+    if views.complete then
+      ref,refKind=views[1].pos,"camera"
+    elseif not views.split and views.count==0 then
+      fallback,refKind=lod.distanceReference()
+      ref=fallback
+    else
+      refKind="none"
+    end
     wheelDetailReference=refKind
     lodDistanceSource=refKind
     lodFrozenCars=0; lodFarVisibleCars=0; lodFarCars=0
@@ -1543,12 +1529,11 @@ function M.present(dtReal,dtSim,mode,clock,simulationCarry)
     profiler.finish('fleet.renderSetup',setupT,nil,#cars)
     visualTraceActive=profiler.visualBeginFrame()
     local carT=profiler.begin(false)
-    local refIsCamera=refKind=='camera'
     for _,car in ipairs(cars) do
       car._spotlightBodyPublished=false
       car._tankTurretPublished=false
       if car._tankTurret then tankTurret.step(car._tankTurret,dtSim) end
-      updateCarVisual(car,ref,camera,dtReal,refIsCamera,false)
+      updateCarVisual(car,views,fallback,dtReal,false)
       if car._tankTurret and not car._tankTurretPublished and car._tankMeshes and car._tankVisible and car.renderPose
           and car._bodyPosScratch and car._bodyAxesScratch and not car._offscreenFrozen then
         local x,y=car._bodyAxesScratch[1],car._bodyAxesScratch[2]
@@ -1572,11 +1557,11 @@ function M.present(dtReal,dtSim,mode,clock,simulationCarry)
     local carDt=profiler.finish('fleet.carVisualUpdates',carT,nil,#cars)
     profiler.visualFinishFrame(carDt)
     local spotT=profiler.begin(false)
-    spotlights.updateFleet(cars,ref,nightLighting.night,true,presentationClock)
+    spotlights.updateFleet(cars,nil,nightLighting.night,true,presentationClock)
     for _,car in ipairs(cars) do
       if not car.dormant then
         source2DFX.update(car._twoDFXKey,car.renderPose,car.bodyVisualZOffset,dtSim,
-          car._lightingEligible~=false and car._bodyVisible==true and not car._hybridVloOnly and not car.dormant and not car.disabled,ref)
+          car._lightingEligible~=false and car._bodyVisible==true and not car._hybridVloOnly and not car.dormant and not car.disabled,views,fallback)
       end
     end
     profiler.finish('fleet.spotlightUpdates',spotT,nil,#cars)

@@ -18,6 +18,9 @@ local orbitSettings = require('ellexiumOrbitModules/settings')
 local rollNudge = require('ellexiumOrbitModules/rollNudge')
 local orbitCommands = require('ellexiumOrbitModules/commands')
 
+-- Diagnostic build: capture the persisted order before native camera construction.
+log('I','EllexiumOrbit.CameraOrder','MODULE_LOAD saved='..tostring(settings.getValue('cameraConfig')))
+
 local C = {}
 C.__index = C
 
@@ -29,8 +32,7 @@ local center = vec3()
 local forwardDir, leftDir, upDir = vec3(), vec3(), vec3()
 local flatForwardDir = vec3()
 local pitchAwareForwardDir = vec3()
-local cameraForwardDir = vec3(0, 1, 0)
-local bboxOffsetLocal, bboxOffsetWorld = vec3(), vec3()
+local bboxOffsetWorld = vec3()
 local targetPos, calculatedCamPos, camPos = vec3(), vec3(), vec3()
 local trailerAimTargetOffset = vec3()
 local trailerAimTargetPos = vec3()
@@ -39,7 +41,6 @@ local cameraRightDir, cameraUpDir, cameraSideOffset = vec3(), vec3(), vec3()
 local targetSideOffset, camSideOffset = vec3(), vec3()
 local shakeOffset = vec3()
 local shakeTargetOffset = vec3()
-local shakeSmoothedOffset = vec3()
 local cleanAimDir = vec3()
 local actualCameraOffsetDir = vec3()
 
@@ -57,9 +58,7 @@ local orbitScratch = {
   upDir = upDir,
   flatForwardDir = flatForwardDir,
   pitchAwareForwardDir = pitchAwareForwardDir,
-  cameraForwardDir = cameraForwardDir,
 
-  bboxOffsetLocal = bboxOffsetLocal,
   bboxOffsetWorld = bboxOffsetWorld,
 
   targetPos = targetPos,
@@ -79,7 +78,6 @@ local orbitScratch = {
 
   shakeOffset = shakeOffset,
   shakeTargetOffset = shakeTargetOffset,
-  shakeSmoothedOffset = shakeSmoothedOffset,
 
   cleanAimDir = cleanAimDir,
   actualCameraOffsetDir = actualCameraOffsetDir,
@@ -89,6 +87,8 @@ local orbitScratch = {
 local activeEllexiumOrbitInstance = nil
 local ellexiumOrbitRefreshRequested = false
 local ellexiumOrbitResetAfterRefreshRequested = false
+-- Only the explicitly transferred main-view pose survives a native camera cache rebuild.
+local mainHandoff, handoffSerial = nil, 0
 
 local safeNumber = util.safeNumber
 local safeBool = util.safeBool
@@ -126,11 +126,11 @@ local function copyTargetVec(dst,src,dx,dy,dz)
   return dst
 end
 
-local function readEnvTrafficTarget()
+local function readEnvTrafficTarget(player, vehicleId)
   local fn=_G and _G.envTrafficGetProceduralCameraTarget or nil
   if type(fn)~="function" then return nil end
 
-  local ok,target=pcall(fn)
+  local ok,target=pcall(fn,player,vehicleId)
   if not ok or type(target)~="table" or target.active~=true then return nil end
   if type(target.pos)~="table" or type(target.forward)~="table"
       or type(target.right)~="table" or type(target.up)~="table" then
@@ -1156,7 +1156,7 @@ local function applyProceduralSizeEnvelope(self,target)
   self.sizeAwareHeightAim=clamp(height*0.08,0,0.35)
 end
 
-local function saveProceduralOrbitState(self)
+local function saveProceduralOrbitState(self, data)
   if not self or self._envTrafficTargetActive~=true then return end
 
   local minDist=getProceduralMinimumDistance(self)
@@ -1170,6 +1170,69 @@ local function saveProceduralOrbitState(self)
     self._envTrafficProceduralOrbitStates=self._envTrafficProceduralOrbitStates or {}
     self._envTrafficProceduralOrbitStates[key]=saved
   end
+  if mainHandoff and data and data.renderView=="main" and self._handoffSerial==mainHandoff.serial then
+    mainHandoff.pose=saved
+  end
+end
+
+-- Native split teardown can discard the main camera cache more than once.
+-- The transfer belongs to the logical target, not a particular camera object.
+function C:queueProceduralHandoff(player, host, actor, distance, rotation)
+  handoffSerial=handoffSerial+1
+  mainHandoff={player=player,host=host,actor=actor,serial=handoffSerial,
+    pose={camDist=distance,camRot=copyOrbitVec(rotation,0,-17,0)}}
+end
+
+-- A completed multiseat session requests the ordinary camera reset, not
+-- a fixed distance. Consume only after the final procedural target attaches.
+function C:queueProceduralRecenter(player,host,actor)
+  handoffSerial=handoffSerial+1
+  mainHandoff={player=player,host=host,actor=actor,serial=handoffSerial,recenter=true}
+end
+
+function C:getProceduralHandoffPose(player,host,actor,context)
+  local h=mainHandoff
+  if context==nil and h and h.pose and h.player==player and h.host==host and h.actor==actor and self._handoffSerial~=h.serial then
+    return h.pose.camDist,h.pose.camRot
+  end
+  return self.camDist,self.camRot
+end
+
+local function handoffForFrame(data,target)
+  local h=mainHandoff
+  if not h or data.renderView~="main" then return end
+  if data.player~=h.player or data.vid~=h.host or (target and target.instanceId~=h.actor) then
+    mainHandoff=nil
+    return
+  end
+  if target then return h end
+end
+
+local function applyProceduralHandoff(self,h,target)
+  if not h or self._handoffSerial==h.serial then return end
+  if h.recenter then
+    h.recenter=nil
+    self._handoffSerial=h.serial
+    -- This is an explicit recenter, not a configurator-induced reset.
+    self._suppressNextConfiguratorReset=false
+    core_camera.clearInputs(MoveManager)
+    self:reset()
+    -- reset clears the sizing envelope; rebuild it before caching the reset
+    -- distance, including when the next native frame recreates this instance.
+    applyProceduralSizeEnvelope(self,target)
+    self.camDist=sizeAwareResetDistance(self)
+    h.pose={camDist=self.camDist,camRot=copyOrbitVec(self.camRot,0,-17,0)}
+    return true
+  end
+  local pose=h.pose
+  self.camDist=math.max(pose.camDist,getProceduralMinimumDistance(self))
+  self.camLastDist=self.camDist
+  self.camRot=applyPlainOrbitVec(self.camRot,pose.camRot,0,-17,0)
+  self.camLastRot:set(math.rad(self.camRot.x),math.rad(self.camRot.y),0)
+  self.cameraResetted=0
+  memory.resetForVehicleSwitched(self)
+  self._handoffSerial=h.serial
+  return true
 end
 
 local function enterProceduralOrbitState(self,target)
@@ -1237,14 +1300,14 @@ local function enterProceduralOrbitState(self,target)
   -- Restored camRot stays relative to this new basis.
   local heading=target and target.forward or nil
   if heading then
-    cameraForwardDir:set(safeNumber(heading.x,0),safeNumber(heading.y,1),0)
-    if cameraForwardDir:squaredLength()<0.000001 then
-      cameraForwardDir:set(0,1,0)
+    self.cameraForwardDir:set(safeNumber(heading.x,0),safeNumber(heading.y,1),0)
+    if self.cameraForwardDir:squaredLength()<0.000001 then
+      self.cameraForwardDir:set(0,1,0)
     else
-      cameraForwardDir:normalize()
+      self.cameraForwardDir:normalize()
     end
     if self._wantedTargetSmoothDir and self._wantedTargetSmoothDir.set then
-      self._wantedTargetSmoothDir:set(cameraForwardDir)
+      self._wantedTargetSmoothDir:set(self.cameraForwardDir)
     end
   end
 
@@ -1359,9 +1422,13 @@ end
 
 
 function C:init()
+  self._handoffSerial=nil
   self.disabledByDefault = false
 
   self.cameraResetted = 3
+  self.cameraForwardDir = vec3(0, 1, 0)
+  self.bboxOffsetLocal = vec3()
+  self.shakeSmoothedOffset = vec3()
   self.collision = collision()
   self.collision:init()
 
@@ -1517,7 +1584,7 @@ function C:reset()
     self.speedFocusHeightOffset = 0
 
     shakeTargetOffset:set(0, 0, 0)
-    shakeSmoothedOffset:set(0, 0, 0)
+    self.shakeSmoothedOffset:set(0, 0, 0)
     self._shakeTime = 0
 
     rollNudge.resetState(self)
@@ -1588,7 +1655,7 @@ function C:reset()
 
 
   shakeTargetOffset:set(0, 0, 0)
-  shakeSmoothedOffset:set(0, 0, 0)
+  self.shakeSmoothedOffset:set(0, 0, 0)
 
 
   self._shakeTime = 0
@@ -1764,9 +1831,9 @@ local function updateBoundingBoxOffset(data, self)
       applyProceduralSizeEnvelope(self,target)
     end
 
-    bboxOffsetLocal:set(0,0,clamp(safeNumber(target.centerHeight,0.35),-1.0,1.0))
+    self.bboxOffsetLocal:set(0,0,clamp(safeNumber(target.centerHeight,0.35),-1.0,1.0))
     local vehicleRotWithUp=quatFromDir(forwardDir,upDir)
-    bboxOffsetWorld:set(bboxOffsetLocal:rotated(vehicleRotWithUp))
+    bboxOffsetWorld:set(self.bboxOffsetLocal:rotated(vehicleRotWithUp))
     self.bboxOffsetReady=true
     return true
   end
@@ -1776,7 +1843,7 @@ local function updateBoundingBoxOffset(data, self)
   -- This replaces stock orbit's hidden mode-name-specific offset injection.
 
   if not data or not data.veh or not data.pos then
-    bboxOffsetLocal:set(0, 0, 0)
+    self.bboxOffsetLocal:set(0, 0, 0)
     bboxOffsetWorld:set(0, 0, 0)
     self.bboxOffsetReady = false
     return false
@@ -1789,7 +1856,7 @@ local function updateBoundingBoxOffset(data, self)
   end)
 
   if not okQuat then
-    bboxOffsetLocal:set(0, 0, 0)
+    self.bboxOffsetLocal:set(0, 0, 0)
     bboxOffsetWorld:set(0, 0, 0)
     self.bboxOffsetReady = false
     return false
@@ -1801,11 +1868,11 @@ local function updateBoundingBoxOffset(data, self)
     local okBb = pcall(function()
       local vehId = data.veh:getID()
       bbCenter:set(be:getObjectOOBBCenterXYZ(vehId))
-      bboxOffsetLocal:set((bbCenter - (data.pos + center)):rotated(reverseVehicleRot))
+      self.bboxOffsetLocal:set((bbCenter - (data.pos + center)):rotated(reverseVehicleRot))
     end)
 
     if not okBb then
-      bboxOffsetLocal:set(0, 0, 0)
+      self.bboxOffsetLocal:set(0, 0, 0)
       bboxOffsetWorld:set(0, 0, 0)
       self.bboxOffsetReady = false
       return false
@@ -1816,7 +1883,7 @@ local function updateBoundingBoxOffset(data, self)
 
   local okWorld = pcall(function()
     local vehicleRotWithUp = quatFromDir(forwardDir, upDir)
-    bboxOffsetWorld:set(bboxOffsetLocal:rotated(vehicleRotWithUp))
+    bboxOffsetWorld:set(self.bboxOffsetLocal:rotated(vehicleRotWithUp))
   end)
 
   if not okWorld then
@@ -1888,9 +1955,8 @@ function C:update(data)
   local upDir = S.upDir
   local flatForwardDir = S.flatForwardDir
   local pitchAwareForwardDir = S.pitchAwareForwardDir
-  local cameraForwardDir = S.cameraForwardDir
+  local cameraForwardDir = self.cameraForwardDir
 
-  local bboxOffsetLocal = S.bboxOffsetLocal
   local bboxOffsetWorld = S.bboxOffsetWorld
 
   local targetPos = S.targetPos
@@ -1909,7 +1975,7 @@ function C:update(data)
 
   local shakeOffset = S.shakeOffset
   local shakeTargetOffset = S.shakeTargetOffset
-  local shakeSmoothedOffset = S.shakeSmoothedOffset
+  local shakeSmoothedOffset = self.shakeSmoothedOffset
 
   local cleanAimDir = S.cleanAimDir
   local actualCameraOffsetDir = S.actualCameraOffsetDir
@@ -1919,7 +1985,8 @@ function C:update(data)
 
   local envOriginalPos, envOriginalVel, envOriginalSpeed, envOriginalVeh
   local envOriginalTarget, envOriginalRefNodes
-  local target=readEnvTrafficTarget()
+  local target=readEnvTrafficTarget(data.player,data.vid)
+  local handoff=handoffForFrame(data,target)
   local envOverride=false
 
   if target~=nil then
@@ -2057,7 +2124,7 @@ function C:update(data)
     if pausedCatchupArtificialDt == true then
       data.dt = originalDataDt
     end
-    if envOverride==true then saveProceduralOrbitState(self) end
+    if envOverride==true then saveProceduralOrbitState(self, data) end
     if envOverride then
     restoreEnvTrafficTarget(data, self, envOriginalPos, envOriginalVel, envOriginalSpeed, envOriginalVeh, envOriginalTarget, envOriginalRefNodes)
   end
@@ -2075,7 +2142,7 @@ function C:update(data)
     if pausedCatchupArtificialDt == true then
       data.dt = originalDataDt
     end
-    if envOverride==true then saveProceduralOrbitState(self) end
+    if envOverride==true then saveProceduralOrbitState(self, data) end
     if envOverride then
     restoreEnvTrafficTarget(data, self, envOriginalPos, envOriginalVel, envOriginalSpeed, envOriginalVeh, envOriginalTarget, envOriginalRefNodes)
   end
@@ -2155,8 +2222,10 @@ function C:update(data)
     U.memory.applyResetFrame(self, data)
 
     self.lastTargetPos:set(targetPos)
-    core_camera.clearInputs()
+    core_camera.clearInputs(MoveManager)
   end
+
+  local appliedHandoff=handoff and applyProceduralHandoff(self,handoff,target)
 
   local yawInput = 0.1 * (MoveManager.yawRight - MoveManager.yawLeft)
   local pitchInput = 0.1 * (MoveManager.pitchDown - MoveManager.pitchUp)
@@ -3300,13 +3369,17 @@ function C:update(data)
 
 
   self.collision:update(data)
+  if appliedHandoff then
+    local dx,dy,dz=data.res.pos.x-targetPos.x,data.res.pos.y-targetPos.y,data.res.pos.z-targetPos.z
+    log('I','EllexiumOrbit.Handoff',string.format('RENDER_POSE player=%d host=%d actor=%d distance=%.3f smoothed=%.3f rendered=%.3f fov=%.3f',handoff.player,handoff.host,handoff.actor,self.camDist,self.camLastDist,math.sqrt(dx*dx+dy*dy+dz*dz),data.res.fov))
+  end
 
   if pausedCatchupArtificialDt == true then
     data.dt = originalDataDt
   end
 
 
-  if envOverride==true then saveProceduralOrbitState(self) end
+  if envOverride==true then saveProceduralOrbitState(self, data) end
   if envOverride then
     restoreEnvTrafficTarget(data, self, envOriginalPos, envOriginalVel, envOriginalSpeed, envOriginalVeh, envOriginalTarget, envOriginalRefNodes)
   end

@@ -1,0 +1,10 @@
+{
+  "devicetype": "xidevice",
+  "version": 1,
+  "bindings": [
+    {
+      "action": "envTraffic_walkEnterGeLua",
+      "control": "modifier1 btn_b"
+    }
+  ]
+}

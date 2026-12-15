@@ -190,6 +190,12 @@ end
 local function soundAt(x,y,z,impulse,speed,kind)
   sounds.hit('manual-airplane'..instanceSuffix,x,y,z,impulse,speed,kind)
 end
+function M.suspendForMission()
+  generation=generation+1
+  body.generation=body.generation+1
+  body.serial=0;repliedByCarrier={}
+  springSfx.resetSuspension('manualAirplane'..instanceSuffix)
+end
 function M.reset()
   springSfx.resetSuspension('manualAirplane'..instanceSuffix)
   body=nil;proxy=nil;flight=nil;repliedByCarrier={};reason='not spawned'

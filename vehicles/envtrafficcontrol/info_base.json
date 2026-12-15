@@ -1,1 +1,6 @@
-{"Configuration":"","Description":"Single fixed JBeam that owns native player context while a GELua car or helicopter is selected.","Value":0}
+{
+  "Configuration": "",
+  "Description": "Single fixed JBeam that owns native player context while a GELua car or helicopter is selected.",
+  "Value": 0,
+  "isAuxiliary": false
+}

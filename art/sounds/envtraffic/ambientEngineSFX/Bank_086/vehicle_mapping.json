@@ -1,0 +1,76 @@
+{
+  "bank_id": 92,
+  "bank_name": "MUSTANG_D",
+  "genrl_bank_index_zero_based": 85,
+  "genrl_bank_number_one_based": 86,
+  "source_folder": "Bank_086",
+  "source_numbering_offset": 6,
+  "vehicles": [
+    {
+      "model_id": 419,
+      "model": "esperant",
+      "audio_type": "AE_CAR",
+      "player_bank": "MUSTANG_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 496,
+      "model": "blistac",
+      "audio_type": "AE_CAR",
+      "player_bank": "MUSTANG_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 517,
+      "model": "majestic",
+      "audio_type": "AE_CAR",
+      "player_bank": "MUSTANG_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 533,
+      "model": "feltzer",
+      "audio_type": "AE_CAR",
+      "player_bank": "MUSTANG_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 559,
+      "model": "jester",
+      "audio_type": "AE_CAR",
+      "player_bank": "MUSTANG_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 565,
+      "model": "flash",
+      "audio_type": "AE_CAR",
+      "player_bank": "MUSTANG_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 566,
+      "model": "tahoma",
+      "audio_type": "AE_CAR",
+      "player_bank": "MUSTANG_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 589,
+      "model": "club",
+      "audio_type": "AE_CAR",
+      "player_bank": "MUSTANG_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    }
+  ],
+  "source": "https://raw.githubusercontent.com/gta-reversed/gta-reversed/master/source/game_sa/Audio/Entities/AEVehicleAudioEntity.VehicleAudioSettings.h",
+  "notes": ""
+}

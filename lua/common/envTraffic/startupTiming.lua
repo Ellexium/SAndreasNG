@@ -2,7 +2,7 @@
 local M={}
 function M.new(clock)
   local timer=not clock and hptimer() or nil
-  local C={rows={},stack={},restore={},timeline={},rootMs=0}
+  local C={rows={},stack={},restore={},timeline={},rootMs=0,rootByPhase={},phase="setup",slowCalls={}}
   function C.now() return clock and clock() or timer:stop() end -- BeamNG hptimer:stop() returns elapsed milliseconds.
   local function enter(name)
     local parent=C.stack[#C.stack]
@@ -11,15 +11,38 @@ function M.new(clock)
     C.stack[#C.stack+1]=s
     return s
   end
+  local function root(ms)
+    C.rootMs=C.rootMs+ms
+    C.rootByPhase[C.phase]=(C.rootByPhase[C.phase] or 0)+ms
+  end
+  local function record(path,name,ms,selfMs,ok)
+    local r=C.rows[path]
+    if not r then r={path=path,name=name,calls=0,totalMs=0,selfMs=0,maxMs=0,errors=0};C.rows[path]=r end
+    r.calls=r.calls+1;r.totalMs=r.totalMs+ms;r.selfMs=r.selfMs+selfMs;r.maxMs=math.max(r.maxMs,ms)
+    if not ok then r.errors=r.errors+1 end
+  end
+  function C.account(name,ms)
+    ms=math.max(0,ms)
+    root(ms);record(name,name,ms,ms,true)
+  end
   local function leave(s,ok)
     local ms=math.max(0,C.now()-s.start)
     C.stack[#C.stack]=nil
     local parent=C.stack[#C.stack]
-    if parent then parent.child=parent.child+ms else C.rootMs=C.rootMs+ms end
-    local r=C.rows[s.path]
-    if not r then r={path=s.path,name=s.name,calls=0,totalMs=0,selfMs=0,maxMs=0,errors=0};C.rows[s.path]=r end
-    r.calls=r.calls+1;r.totalMs=r.totalMs+ms;r.selfMs=r.selfMs+math.max(0,ms-s.child);r.maxMs=math.max(r.maxMs,ms)
-    if not ok then r.errors=r.errors+1 end
+    if parent then parent.child=parent.child+ms else root(ms) end
+    local selfMs=math.max(0,ms-s.child)
+    record(s.path,s.name,ms,selfMs,ok)
+    -- Bounded individual slow calls, ranked by exclusive rather than nested time.
+    if selfMs>=10 then
+      local list=C.slowCalls
+      local idx=#list+1
+      if idx>64 then
+        idx=1
+        for i=2,#list do if list[i].selfMs<list[idx].selfMs then idx=i end end
+        if selfMs<=list[idx].selfMs then return end
+      end
+      list[idx]={path=s.path,startMs=s.start,totalMs=ms,selfMs=selfMs,phase=C.phase}
+    end
   end
   function C.call(name,fn,...)
     local s=enter(name)
@@ -60,7 +83,8 @@ function M.new(clock)
     for _,g in ipairs(flat) do g.avgMs=g.totalMs/g.calls;g.selfSharePercent=C.rootMs>0 and 100*g.selfMs/C.rootMs or 0 end
     table.sort(rows,function(a,b) return a.selfMs>b.selfMs end)
     table.sort(flat,function(a,b) return a.selfMs>b.selfMs end)
-    return {scopes=rows,flat=flat,rootTotalMs=C.rootMs,timeline=C.timeline}
+    table.sort(C.slowCalls,function(a,b) return a.selfMs>b.selfMs end)
+    return {scopes=rows,flat=flat,rootTotalMs=C.rootMs,rootByPhase=C.rootByPhase,timeline=C.timeline,slowCalls=C.slowCalls}
   end
   function C.uninstall()
     for i=#C.restore,1,-1 do C.restore[i]() end

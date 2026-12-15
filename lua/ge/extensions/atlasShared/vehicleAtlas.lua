@@ -136,6 +136,7 @@ local REACTION_DEFAULTS={
   heavyDirectionalSpeedMS=1.0,
   impactBudget=30000, impactBudgetWindow=0.10,
   strictRotation=1,
+  propRestitution=0.10, propSpeed=15, propUpSpeed=4,
 }
 local REACTION_BOUNDS={
   impulseScale={0,3}, pulseDuration={0.008,0.3}, patchNodes={1,24},
@@ -150,6 +151,7 @@ local REACTION_BOUNDS={
   heavyDirectionalSpeedMS={0.1,10},
   impactBudget={0,100000}, impactBudgetWindow={0.03,0.5},
   strictRotation={0,1},
+  propRestitution={0,0.5}, propSpeed={1,40}, propUpSpeed={0,15},
 }
 local REACTION_SETTINGS_PATH='/settings/atlas_jbeam_impact_tuner.json'
 local function readReactionSettings(t)
@@ -414,7 +416,18 @@ local function buildState(vehicle,vehicleId,vdata,model)
     stats.buildFailures=stats.buildFailures+1
     return nil,err
   end
+  local metadata=core_vehicles and core_vehicles.getModel(model)
+  local prop=metadata and metadata.model and metadata.model.Type=='Prop' or false
+  local mass=knownVehicleMasses[vehicleId]
+  if prop and not mass then
+    mass=0
+    for _,node in pairs(vdata.nodes) do
+      mass=mass+(tonumber(node.nodeWeight or node.nodeMass or node.mass or node.weight) or 0)
+    end
+    if mass<=0 then return nil,'prop mass unavailable' end
+  end
   local state={
+    prop=prop,
     vehicleId=vehicleId,
     vehicleObject=vehicle,
     vdataToken=vdata,
@@ -434,7 +447,7 @@ local function buildState(vehicle,vehicleId,vdata,model)
     poseReady=false,
     suspended=false,
     vehicleAabb=nil,
-    vehicleMass=knownVehicleMasses[vehicleId] or 1500.0,
+    vehicleMass=prop and mass or math.max(100,math.min(mass or 1500,20000)),
     motionSupports={},reactionSimClock=0,
     impactTokens=nil,impactTokenClock=0,
   }
@@ -471,10 +484,11 @@ function M.setVehicleMass(vehicleId,mass)
   vehicleId=tonumber(vehicleId)
   mass=tonumber(mass)
   if not vehicleId or not mass or mass<=0 then return false end
-  mass=math.max(100.0,math.min(mass,20000.0))
+  if mass~=mass or mass==math.huge then return false end
   knownVehicleMasses[vehicleId]=mass
   local state=states[vehicleId]
   if state then
+    mass=state.prop and mass or math.max(100,math.min(mass,20000))
     state.vehicleMass=mass
     if state.boxes then
       for i=1,#state.boxes do state.boxes[i].vehicleMass=mass end
@@ -822,6 +836,10 @@ end
 function M.queueReaction(box,nx,ny,nz,jx,jy,jz,maxPatchNodes,duration,faceHint,consumer)
   if not box or not boxIsCollidable(box) then return 0 end
   local face=faceHint or faceFromContactNormal(box,nx,ny,nz)
+  if box.atlasOwner and box.atlasOwner.prop then
+    local n=M.queueReactionAtPoint(box,box.x,box.y,box.z,nx,ny,nz,jx,jy,jz,maxPatchNodes,duration,consumer)
+    return n,face
+  end
   if faceHint then stats.reactionFaceHints=stats.reactionFaceHints+1 end
   local tune=consumer=='envTraffic' and tuneFor(consumer) or REACTION_DEFAULTS
   local patch=limitedPatchCached(box,face,maxPatchNodes,tune.interiorShield>=0.5,
@@ -912,12 +930,14 @@ function M.queueReactionAtPoint(box,wx,wy,wz,nx,ny,nz,jx,jy,jz,maxPatchNodes,dur
   local tuning=consumer=='envTraffic' and tuneFor(consumer) or nil
   local nodes=tuning and math.min(tuning.patchNodes,maxPatchNodes or tuning.patchNodes) or maxPatchNodes
   local safety=tuning or REACTION_DEFAULTS
+  local prop=box.atlasOwner and box.atlasOwner.prop
+  local minMass=prop and 0 or safety.minReceiverMass
   local face=faceFromContactNormal(box,nx,ny,nz)
   local initiallySelectedFace=face
   local patch,rejectedInterior,rejectedMass=contactPatch(box,wx,wy,wz,nodes,
     tuning and tuning.weightFloor or 0.04,tuning and tuning.weightPower or 1.0,
     face,safety.interiorShield>=0.5,safety.surfaceDepth,
-    safety.minReceiverMass,safety.massBias)
+    minMass,safety.massBias)
   stats.interiorCandidatesRejected=stats.interiorCandidatesRejected+rejectedInterior
   stats.lightCandidatesRejected=stats.lightCandidatesRejected+rejectedMass
   if #patch==0 and safety.interiorShield>=0.5 then
@@ -938,7 +958,7 @@ function M.queueReactionAtPoint(box,wx,wy,wz,nx,ny,nz,jx,jy,jz,maxPatchNodes,dur
         local trial,_,_,nearest=contactPatch(box,wx,wy,wz,nodes,
           tuning and tuning.weightFloor or 0.04,
           tuning and tuning.weightPower or 1.0,candidate,true,
-          safety.surfaceDepth,safety.minReceiverMass,safety.massBias)
+          safety.surfaceDepth,minMass,safety.massBias)
         if #trial>=2 and nearest<=0.95*0.95 and nearest<bestDistance then
           bestPatch,bestFace,bestDistance=trial,candidate,nearest
         end
@@ -958,6 +978,22 @@ function M.queueReactionAtPoint(box,wx,wy,wz,nx,ny,nz,jx,jy,jz,maxPatchNodes,dur
           fallbackFrom=face~=initiallySelectedFace and initiallySelectedFace or nil})
     end
     return 0
+  end
+  if prop then
+    local magnitude=math.sqrt(jx*jx+jy*jy+jz*jz)
+    if magnitude<=1e-7 or magnitude~=magnitude or magnitude==math.huge then return 0 end
+    local duration=safety.pulseDuration
+    local recorderId
+    if recorderOn then
+      recorderId=recordReaction('prop',consumer,box,patch,recVector(wx,wy,wz),
+        recVector(nx,ny,nz),recVector(jx,jy,jz),nil,duration,face,{projection='nativeProp'})
+    end
+    local queue=pendingFor(consumer)
+    queue[#queue+1]={patch=patch,impulse={x=jx,y=jy,z=jz},duration=duration,
+      prop={x=wx,y=wy,z=wz,speed=safety.propSpeed,up=safety.propUpSpeed},
+      recorderId=recorderId,atlasBox=box.id,atlasFace=face}
+    stats.impulseRequests=stats.impulseRequests+1
+    return #patch,patch,recorderId
   end
   local rawX,rawY,rawZ=jx,jy,jz
   -- V049: carry-through must attenuate the *incoming contact force*, not
@@ -1215,7 +1251,7 @@ function M.flushImpulses(vehicle,consumer)
   local nativeLimit=consumer=='envTraffic' and string.format(
     'extensions.atlasSharedVehicle.setActuatorForceLimit(%.12g);extensions.atlasSharedVehicle.setStrictRotationEnabled(%s);',
     tuneFor(consumer).nodeForceLimit,
-    tuneFor(consumer).strictRotation>=0.5 and 'true' or 'false') or ''
+    not queue[1].prop and tuneFor(consumer).strictRotation>=0.5 and 'true' or 'false') or ''
   vehicle:queueLuaCommand("if extensions.atlasSharedVehicle then "..nativeLimit..
     "extensions.atlasSharedVehicle.queueImpulses("..payload..") end")
   if hooks and hooks.finish then hooks.finish("engine.atlas.queueLuaCommand",stamp,count) end

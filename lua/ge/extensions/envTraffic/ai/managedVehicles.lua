@@ -14,7 +14,7 @@ local min,max,sqrt,atan2=math.min,math.max,math.sqrt,math.atan2
 local function clamp(v,lo,hi) return max(lo,min(hi,v)) end
 local function current()
   if carrier.isSelected() and carrier.targetType()=='gelua' then
-    local e=registry.selected()
+    local e=carrier.controlledEntry(registry)
     if e then return 'gelua',e.id end
   end
   local v=be:getPlayerVehicle(0)
@@ -24,7 +24,7 @@ end
 local function playerTarget()
   if carrier.isSelected() then
     if carrier.targetType()=='gelua' then
-      local e=registry.selected()
+      local e=carrier.controlledEntry(registry)
       if e then return 'gelua',e.id end
     elseif carrier.targetType()=='traffic' then
       local id=require('envTraffic/fleet/core').getManualControlId()
@@ -269,6 +269,8 @@ function M.command(kind,id,mode,targetKind,targetId)
   if kind=='gelua' then
     local e=registry.get(id)
     if not e then return false,'Vehicle no longer exists' end
+    local _,owner=carrier.ownerOfActor(id)
+    if owner and owner~=carrier then return false,'Vehicle is controlled by another local player' end
     actorClass=e.kind
     if e.disabled or e.instance.isWaterDisabled() then return false,'Vehicle is disabled' end
   elseif kind=='native' then
@@ -329,7 +331,9 @@ function M.update(dt,suspendPlayerTarget)
   route.beginTick()
   for kind,row in pairs(jobs) do
     for id,job in pairs(row) do
-      if not (suspendPlayerTarget and job.targetKind=='player') then
+      if not (suspendPlayerTarget and (job.targetKind=='player' or
+          (kind=='gelua' and registry.isDormant(id)) or
+          (job.targetKind=='gelua' and registry.isDormant(job.targetId)))) then
         if not updateJob(kind,id,job) then stop(kind,id,false) end
       end
     end

@@ -8,11 +8,6 @@ local rotorDisc=require("envTraffic/physics/rotorDisc")
 function M.setRotorPose(shape,row)
   shape.rotorPose=row
   shape.rotorBalls=nil
-  if not row then return end
-  local spec=shape.rotorSpec
-  if not spec or spec.pivot.x~=row[1] or spec.pivot.y~=row[2] or spec.pivot.z~=row[3] or spec.radius~=row[4] or spec.thickness~=row[5] then
-    shape.rotorSpec={pivot={x=row[1],y=row[2],z=row[3]},radius=row[4],thickness=row[5]}
-  end
 end
 
 local function finite(v)
@@ -56,7 +51,7 @@ function M.validate(raw)
     faces[i]={row[1],row[2],row[3],row[4],row[5],row[6],row[7],row[8],row[9],radius}
   end
   return {spheres=spheres,faces=faces,pairSpheres=pairSpheres,
-    worldSpheres={},worldFaces={}}
+    worldSpheres={},worldFaces={},sphereOwners=raw.sphereOwners,faceOwners=raw.faceOwners,rotorSpec=raw.rotorSpec}
 end
 
 -- Called ONCE per active car per pair-solver tick, never once per candidate pair.
@@ -93,7 +88,7 @@ function M.transform(shape,state,offsetX,offsetY,offsetZ)
   if rotor then
     local balls=shape.rotorBalls
     if not balls then
-      balls=rotorDisc.build(shape.rotorSpec,rotor[6],rotor[7],rotor[8],rotor[9])
+      balls=rotorDisc.build(shape.rotorSpec,rotor[1],rotor[2],rotor[3],rotor[4])
       shape.rotorBalls=balls
     end
     for i=1,#balls do
@@ -178,7 +173,7 @@ end
 -- Keep spatially separate contacts instead of allowing one large sphere to
 -- dictate the response of the entire chassis. No allocations on candidate hits.
 local MANIFOLD_MAX=4
-local function addContact(out,count,nx,ny,nz,penetration,cx,cy,cz,dirX,dirY,dirZ,dirLen,face,rotorA,rotorB)
+local function addContact(out,count,nx,ny,nz,penetration,cx,cy,cz,dirX,dirY,dirZ,dirLen,face,rotorA,rotorB,ownerA,ownerB)
   if penetration<=0 or penetration~=penetration then return count end
   local alignment=dirLen>0.01 and (nx*dirX+ny*dirY+nz*dirZ)/dirLen or 1
   -- Oppositely facing interior primitive overlaps are not exterior contacts.
@@ -210,6 +205,7 @@ local function addContact(out,count,nx,ny,nz,penetration,cx,cy,cz,dirX,dirY,dirZ
   c[1],c[2],c[3],c[4]=nx,ny,nz,penetration
   c[5],c[6],c[7],c[8],c[9]=cx,cy,cz,score,face and 1 or 0
   c[17],c[18]=rotorA,rotorB
+  c[19],c[20]=ownerA,ownerB
   c[11],c[12],c[13]=nil,nil,nil
   return count
 end
@@ -217,6 +213,10 @@ end
 -- Evaluate the compact GTA spheres AND Rockstar's authored physical faces;
 -- the 194-triangle GTA shadow model is never used for physics. Returns the
 -- number of independently selected contacts stored in the reusable array.
+local function sphereOwner(shape,i)
+  if shape.rotorPose and i>=shape.rotorFirst then return -1 end
+  return shape.sphereOwners[i] or 0
+end
 function M.contacts(a,b,out)
   local sa,sb=a.worldSpheres,b.worldSpheres
   local fa,fb=a.worldFaces,b.worldFaces
@@ -237,7 +237,8 @@ function M.contacts(a,b,out)
           (s[1]+nx*s[4]+o[1]-nx*o[4])*0.5,
           (s[2]+ny*s[4]+o[2]-ny*o[4])*0.5,
           (s[3]+nz*s[4]+o[3]-nz*o[4])*0.5,
-          dirX,dirY,dirZ,dirLen,false,a.rotorPose and i>=a.rotorFirst,b.rotorPose and j>=b.rotorFirst)
+          dirX,dirY,dirZ,dirLen,false,a.rotorPose and i>=a.rotorFirst,b.rotorPose and j>=b.rotorFirst,
+          a.sphereOwners and sphereOwner(a,i),b.sphereOwners and sphereOwner(b,j))
       end
     end
   end
@@ -260,7 +261,8 @@ function M.contacts(a,b,out)
             (px+s[1]+nx*s[4])*0.5,
             (py+s[2]+ny*s[4])*0.5,
             (pz+s[3]+nz*s[4])*0.5,
-            dirX,dirY,dirZ,dirLen,true,a.rotorPose and i>=a.rotorFirst,false)
+            dirX,dirY,dirZ,dirLen,true,a.rotorPose and i>=a.rotorFirst,false,
+            a.sphereOwners and sphereOwner(a,i),b.faceOwners and b.faceOwners[j])
         end
       end
     end
@@ -284,7 +286,8 @@ function M.contacts(a,b,out)
             (px+s[1]-nx*s[4])*0.5,
             (py+s[2]-ny*s[4])*0.5,
             (pz+s[3]-nz*s[4])*0.5,
-            dirX,dirY,dirZ,dirLen,true,false,b.rotorPose and i>=b.rotorFirst)
+            dirX,dirY,dirZ,dirLen,true,false,b.rotorPose and i>=b.rotorFirst,
+            a.faceOwners and a.faceOwners[j],b.sphereOwners and sphereOwner(b,i))
         end
       end
     end
@@ -396,7 +399,7 @@ function M.sweptPair(a,b,out,squish)
   local ca,cb=a.car.collision,b.car.collision
   local sa,sb=ca.worldSpheres,cb.worldSpheres
   local bestT=1.000001
-  local nx,ny,nz,paX,paY,paZ,pbX,pbY,pbZ,faceHit,rotorA,rotorB
+  local nx,ny,nz,paX,paY,paZ,pbX,pbY,pbZ,faceHit,rotorA,rotorB,ownerA,ownerB
   for i=1,#sa do
     local s=sa[i]
     for j=1,#sb do
@@ -414,6 +417,7 @@ function M.sweptPair(a,b,out,squish)
             pbX,pbY,pbZ=o[1]-ux*o[4],o[2]-uy*o[4],o[3]-uz*o[4]
             faceHit=false
             rotorA,rotorB=ca.rotorPose and i>=ca.rotorFirst,cb.rotorPose and j>=cb.rotorFirst
+            ownerA,ownerB=ca.sphereOwners and sphereOwner(ca,i),cb.sphereOwners and sphereOwner(cb,j)
           end
         end
       end
@@ -435,6 +439,7 @@ function M.sweptPair(a,b,out,squish)
             paX,paY,paZ=s[1]+ux*s[4],s[2]+uy*s[4],s[3]+uz*s[4]
             pbX,pbY,pbZ=qx,qy,qz;faceHit=true
             rotorA,rotorB=ca.rotorPose and i>=ca.rotorFirst,false
+            ownerA,ownerB=ca.sphereOwners and sphereOwner(ca,i),cb.faceOwners and cb.faceOwners[j]
           end
         end
       end
@@ -457,6 +462,7 @@ function M.sweptPair(a,b,out,squish)
             pbX,pbY,pbZ=s[1]-ux*s[4],s[2]-uy*s[4],s[3]-uz*s[4]
             faceHit=true
             rotorA,rotorB=false,cb.rotorPose and i>=cb.rotorFirst
+            ownerA,ownerB=ca.faceOwners and ca.faceOwners[j],cb.sphereOwners and sphereOwner(cb,i)
           end
         end
       end
@@ -471,6 +477,7 @@ function M.sweptPair(a,b,out,squish)
   c[11],c[12],c[13]=paX,paY,paZ
   c[14],c[15],c[16]=pbX,pbY,pbZ
   c[17],c[18]=rotorA,rotorB
+  c[19],c[20]=ownerA,ownerB
   return 1
 end
 
@@ -518,7 +525,7 @@ function M.atlasGroundedBasis(traffic,player)
   local ts,ps=traffic.state,player.state
   local g=traffic.groundNormal
   local gp=traffic.groundPoint
-  if not (ts and ps and g and gp and player.shape and player.shape.worldBoxes) then return nil end
+  if not (ts and ps and g and gp and player.shape and player.shape.worldBoxes) or ps.propLimit then return nil end
   if ts.up.z<0.78 or ps.up.z<0.78 then return nil end
   local gx,gy,gz=g.x,g.y,g.z
   local gl=sqrt(gx*gx+gy*gy+gz*gz)

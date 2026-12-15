@@ -1,0 +1,116 @@
+{
+  "bank_id": 86,
+  "bank_name": "MERC_D",
+  "genrl_bank_index_zero_based": 79,
+  "genrl_bank_number_one_based": 80,
+  "source_folder": "Bank_080",
+  "source_numbering_offset": 6,
+  "vehicles": [
+    {
+      "model_id": 405,
+      "model": "sentinel",
+      "audio_type": "AE_CAR",
+      "player_bank": "MERC_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 409,
+      "model": "stretch",
+      "audio_type": "AE_CAR",
+      "player_bank": "MERC_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 420,
+      "model": "taxi",
+      "audio_type": "AE_CAR",
+      "player_bank": "MERC_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 426,
+      "model": "premier",
+      "audio_type": "AE_CAR",
+      "player_bank": "MERC_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 445,
+      "model": "admiral",
+      "audio_type": "AE_CAR",
+      "player_bank": "MERC_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 507,
+      "model": "elegant",
+      "audio_type": "AE_CAR",
+      "player_bank": "MERC_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 560,
+      "model": "sultan",
+      "audio_type": "AE_CAR",
+      "player_bank": "MERC_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 561,
+      "model": "stratum",
+      "audio_type": "AE_CAR",
+      "player_bank": "MERC_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 580,
+      "model": "stafford",
+      "audio_type": "AE_CAR",
+      "player_bank": "MERC_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 585,
+      "model": "emperor",
+      "audio_type": "AE_CAR",
+      "player_bank": "MERC_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 596,
+      "model": "copcarla",
+      "audio_type": "AE_CAR",
+      "player_bank": "MERC_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 597,
+      "model": "copcarsf",
+      "audio_type": "AE_CAR",
+      "player_bank": "MERC_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    },
+    {
+      "model_id": 598,
+      "model": "copcarvg",
+      "audio_type": "AE_CAR",
+      "player_bank": "MERC_P",
+      "engine_pitch_setting": 1.0,
+      "engine_volume_offset_db": 0.0
+    }
+  ],
+  "source": "https://raw.githubusercontent.com/gta-reversed/gta-reversed/master/source/game_sa/Audio/Entities/AEVehicleAudioEntity.VehicleAudioSettings.h",
+  "notes": ""
+}
