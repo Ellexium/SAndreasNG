@@ -154,7 +154,8 @@ local function rebuild()
     indexedKeys[meta.key]=true
   end)
   indexReady=true
-  return segmentCount>0,segmentCount>0 and nil or 'No eligible navigation roads'
+  if segmentCount>0 then return true end
+  return false,'No eligible navigation roads'
 end
 local function refreshNear(pos,range)
   local f=pos.forward or pos.roadFacing

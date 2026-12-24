@@ -158,7 +158,12 @@ local function sampleUnionHull(s,shape)
   end
   -- Terra currently returns only submerged surfaces. Query at a point
   -- below the lowest hull element, rather than at its elevated origin.
-  local surface,_,_,_,_,gx,gy,mean,_,bound=terra.waterWaveAt(s.pos.x,s.pos.y,lowerZ-.05,false,true)
+  local surface,gx,gy,mean,bound
+  if s.benchmarkWaterLevel~=nil then surface=s.benchmarkWaterLevel
+  else
+    local a,b,c,d,h
+    surface,a,b,c,d,gx,gy,mean,h,bound=terra.waterWaveAt(s.pos.x,s.pos.y,lowerZ-.05,false,true)
+  end
   if not surface then return 0,nil,0 end
   local volume=0
   local moment=v()
@@ -215,7 +220,8 @@ local function sampleHull(s)
       local world=add(s.pos,worldV(s,v(sp[1],sp[2],sp[3])))
       -- Sampling from the lower surface works with Terra's submerged-only
       -- reports even while the boat origin and sphere center remain dry.
-      local surface=terra.waterWaveSurfaceAt(world.x,world.y,world.z-radius)
+      local surface=s.benchmarkWaterLevel
+      if surface==nil then surface=terra.waterWaveSurfaceAt(world.x,world.y,world.z-radius) end
       local fraction,cap=0,0
       if surface then fraction,cap=sphereSubmersion(surface,world.z,radius) end
       -- Radius cubed is proportional to actual COL sphere volume; common
@@ -350,7 +356,8 @@ local function stepCore(s,dt)
   local propeller=hullPoint(s,propLocal.x,propLocal.y,propLocal.z)
   -- Original submerged propeller gate: z-0.5 < waterLevel; depth is
   -- clamped to 1 and squared when less than 1.
-  local surface=waterSurface(propeller.x,propeller.y,propeller.z-0.5)
+  local surface=s.benchmarkWaterLevel
+  if surface==nil then surface=waterSurface(propeller.x,propeller.y,propeller.z-0.5) end
   local depth=surface and clamp(surface-propeller.z+0.5,0,1) or 0
   local propellerDepth=depth*depth
   debug.waterSurface=surface

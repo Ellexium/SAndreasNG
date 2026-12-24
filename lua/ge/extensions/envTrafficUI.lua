@@ -26,7 +26,6 @@ local waterEffectsTab=require('envTraffic/ui/waterEffectsTab')
 local trafficInspectorTab=require('envTraffic/ui/trafficInspectorTab')
 local roadWidthsTab=require('envTraffic/ui/roadWidthsTab')
 local profilerTab=require('envTraffic/ui/profilerTab')
-local aircraftStructuresTab=require('envTraffic/ui/aircraftStructuresTab')
 local collisionTab=require('envTraffic/ui/collisionTab')
 local visualDiagnosticsTab=require('envTraffic/ui/visualDiagnosticsTab')
 local ambientTrafficTab=require('envTraffic/ui/ambientTrafficTab')
@@ -56,9 +55,9 @@ end
 local storage=require('envTraffic/config/storage')
 local controlsLayoutPath='/settings/envtraffic/envtraffic_controls_layout.json'
 local controlsLayoutLoaded=false
-local controlsLayout={traffic=true,collision=false,presentation=false,debug=false,triangles=false,
+local controlsLayout={traffic=true,presentation=false,
   lights=false,trafficMetrics=false,
-  manual=false,carInfo=false,closures=false,audio=false,gt4=false,dffDummies=false,handlingFlags=false}
+  manual=false,carInfo=false,closures=false,audio=false,gt4=false,handlingFlags=false}
 -- These use the same independent [ + ] / [ - ] section model as the Vehicle List.
 local helicopterLayout={catalog=true,searchlight=true,policeGun=false,authority=true,rotorWash=true,flight=false,telemetry=false,tailFailure=false,rotorCollision=false}
 local distanceLayout={} -- category names populated from the audited range list
@@ -67,11 +66,7 @@ local distanceLayout={} -- category names populated from the audited range list
 -- the text search, not by another category's expanded state.
 local controlsSections={
   {'traffic','Traffic Operations','Spawning, population and fleet status'},
-  {'collision','JBeam Collision & Physics','Directional COL and Atlas box stretching'},
   {'presentation','Presentation & Rendering','Raw physics presentation A/B tests'},
-  {'debug','Traffic Debug & Diagnostics','Collision probes and contact statistics'},
-  {'dffDummies','DFF Dummy Markers & Names','Independent dummy marker overlay'},
-  {'triangles','Live JBeam Triangle Debug','Deformed surface geometry versus Atlas rigid proxy'},
   {'lights','Projected Lighting','Traffic and manual spotlight settings'},
   {'trafficMetrics','Traffic Runtime Metrics','Final pose smoothing and fleet status'},
   {'manual','Manual Test Vehicle','Spawn, control and capture a test car'},
@@ -183,9 +178,9 @@ M.renderDffDummyDebug=collisionTab.renderDffDummyDebug
 
 local scopes={
   presentation={presentationAB=true}, fleet={saFleet=true}, manual={saBrick=true},
-  audio={nativeAudio=true,ambientAudio=true}, collision={saFleet=true,presentationAB=true,nativePlayerCollision=true},
-  collisionDebug={saFleet=true,saBrick=true,worldCapture=true,triangleDebug=true,nativePlayerCollision=true,presentationAB=true},
-  triangles={triangleDebug=true,nativePlayerCollision=true}, terrain={terrain=true,saBrick=true},
+  audio={nativeAudio=true,ambientAudio=true}, collision={presentationAB=true,triangleDebug=true,nativePlayerCollision=true},
+  collisionDebug={saFleet=true,triangleDebug=true,nativePlayerCollision=true},
+  collisionCapture={worldCapture=true}, terrain={terrain=true,saBrick=true},
   helicopter={saHeli=true,geLuaVehicles=true}, plane={saPlane=true,geLuaVehicles=true},
   hover={saHover=true,geLuaVehicles=true}, boat={saBoat=true,geLuaVehicles=true},
   ambient={saFleet=true,ambientAudio=true,profiler=true},
@@ -212,7 +207,10 @@ end
 local function clearSnapshots()
   for scope in pairs(snapshots) do snapshots[scope]=nil end
 end
-function M.onPreRender() vehicleGrabber.drawDepthMarkers() end
+function M.onPreRender()
+  vehicleGrabber.drawDepthMarkers()
+  vehicleGrabber.drawRigidSurfaces(grabRegistry,grabFleet,grabFragments)
+end
 function M.onUpdate(dtReal)
   local isolating=envTraffic.pmCollision.active
   vehicleSelector.render(isolating)
@@ -278,24 +276,7 @@ function M.onUpdate(dtReal)
 
 
       if im.BeginTabItem("Collision") then
-        loadControlsLayout()
-        if controlsHeader('collision','JBeam Collision & Physics','Directional COL and Atlas box stretching') then
-          s,tf=snapshotForUI(scopes.collision)
-          collisionTab.renderJBeamCollision(tf)
-        end
-        require("envTraffic/ui/bodySlidingTab").render(im,envTraffic)
-        aircraftStructuresTab.render()
-        if controlsHeader('debug','Traffic Debug & Diagnostics','Collision probes and world forensics') then
-          s,tf,b=snapshotForUI(scopes.collisionDebug)
-          collisionTab.renderTrafficDebug(tf,s.worldCapture,b,s.triangleDebug)
-        end
-        if controlsHeader('dffDummies','DFF Dummy Markers & Names','Independent dummy marker overlay') then
-          collisionTab.renderDffDummyDebug()
-        end
-        if controlsHeader('triangles','Live JBeam Triangle Debug','Deformed surfaces versus Atlas rigid boxes') then
-          s=snapshotForUI(scopes.triangles)
-          collisionTab.renderTriangleDebug(s.triangleDebug,s.nativePlayerCollision.workers)
-        end
+        collisionTab.render(snapshotForUI,scopes)
         im.EndTabItem()
       end
 

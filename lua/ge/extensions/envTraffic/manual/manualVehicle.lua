@@ -197,7 +197,7 @@ end
 local ground=manualCarGround.new(onManualWheelGroundTrace,onManualBodyGroundTrace)
 local lastError = nil
 
--- Ellexium is the only camera mode. The procedural car is its target.
+-- SAndreas Orbit is the only camera mode. The procedural car is its target.
 local camera=carCamera.new()
 
 local inputs = {
@@ -436,6 +436,7 @@ end
 
 local function clearVisualObjects(preserveDetached)
   damageClosures.clearVisual(activeModel,activeDae,preserveDetached)
+  visualBuilder.clear()
   if manualHybridCar then hybridNative.release(manualHybridCar) end
   upgradeVisuals:clear()
   wheelUpgrades:clear()
@@ -607,7 +608,7 @@ function M.spawn(placement,base)
   if not waterOk then log('W',TAG,'Water particles: '..tostring(waterError)) end
   local attached,cameraError=true,nil
   if instanceId==0 then attached,cameraError=M.setCameraEnabled(true) end
-  if not attached then log("W",TAG,"Ellexium attach failed: "..tostring(cameraError)) end
+  if not attached then log("W",TAG,"SAndreas Orbit attach failed: "..tostring(cameraError)) end
   log("I",TAG,"spawned manual "..activeModel.." ("..tostring(chosenVehiclePath or "default").."), DAE="..tostring(activeDae)..", renderer="..tostring(presentation.visualMode)
     .." objects="..tostring(#scene.objects))
   return true
@@ -660,6 +661,8 @@ function M.getManagedMotion()
   local v=state.moveSpeed
   return state.pos,state.forward,v.x*50,v.y*50,v.z*50
 end
+function M.editorChassis() return visual,activeVisualOffset end
+function M.editorTeleport(target) return M.teleport(target) end
 function M.getResetPose()
   return geluaPose.capture(state)
 end
@@ -843,6 +846,7 @@ end
 
 function M.setMissionDormant(value)
   if value then
+    presentation.wheelBlurVisible=false
     M.releaseControls()
     M.onPlayerVehicleSwitched(true)
     customSfx.stopSiren(instanceId)
@@ -926,7 +930,11 @@ function M.setHybridRearTravelTest(left,right)
   if math.abs(left)>0.5 or math.abs(right)>0.5 then
     return false,'rear visual travel is limited to +/- 0.5 m'
   end
-  manualHybridCar._rearAxleTravelTest=(left==0 and right==0) and nil or {left=left,right=right}
+  if left==0 and right==0 then
+    manualHybridCar._rearAxleTravelTest=nil
+  else
+    manualHybridCar._rearAxleTravelTest={left=left,right=right}
+  end
   return true
 end
 
@@ -1250,7 +1258,13 @@ function M.getDestructionVfxTarget()
 end
 function M.getCollisionBridgeState()
   if not enabled or not state or not activeVehicle then return nil end
-  return collisionBridge.packet(state,presentation.renderPose,activeVehicle,ground.contacts,totalTicks,poseDebugActive)
+  local packet=collisionBridge.packet(state,presentation.renderPose,activeVehicle,ground.contacts,totalTicks,poseDebugActive)
+  if not activeVehicle.tankRoadwheels then
+    packet.atlasComponentOwner,packet.atlasComponentOffset=damageClosures.getGrabFragmentOwner()
+  else
+    packet.atlasComponentOwner,packet.atlasComponentOffset=nil,nil
+  end
+  return packet
 end
 
 function M.applyTrafficCollisionResponse(generation,serial,dvx,dvy,dvz,dtx,dty,dtz,dpx,dpy,dpz,dyaw,impacts)
@@ -1356,7 +1370,11 @@ function M.setRawPhysicsPresentation(enabled)
 end
 function M.isRawPhysicsPresentation() return rawPhysicsPresentation end
 
-function M.onPreRender(dtReal,dtSim,showFleetCollision,showPoseComparison,showDummies)
+function M.eachSpinBlurWheel(actorId,emit)
+  if enabled then presentation.eachSpinBlurWheel(actorId,emit) end
+end
+
+function M.onPreRender(dtReal,dtSim,showFleetCollision,showPoseComparison,showDummies,actorFrozen)
   if lighting.emergencyEnabled and (M.disabled or (state and state.waterDisabled)) then
     M.setEmergencyLights(false)
   end
@@ -1366,6 +1384,8 @@ function M.onPreRender(dtReal,dtSim,showFleetCollision,showPoseComparison,showDu
   upgradeVisuals:updateLights(manualHybridCar,lighting.headlights and not M.disabled and
     not (state and state.waterDisabled))
   presentation.preRenderStart(visual,manualHybridCar)
+  -- Global pause retains the last physics wheel rate; only actor-local freezes suppress it.
+  presentation.wheelBlurFrozen=actorFrozen
 
   if state then
     local pose=presentation.buildRenderPose(state,accumulator,rawPhysicsPresentation,presentation.renderScratch)
@@ -1808,8 +1828,8 @@ function M.getSnapshot()
     cameraEnabled=camera.enabled,
     cameraMode=camera.mode,
     cameraExternalModeName=camera.externalModeName,
-    cameraExternalTargetActive=camera.enabled and camera.mode=="ellexium",
-    cameraEllexiumSupport=carCamera.hasEllexiumSupport(),
+    cameraExternalTargetActive=camera.enabled and camera.mode=="envTrafficOrbit",
+    cameraOrbitSupport=carCamera.hasOrbitSupport(),
     cameraError=camera.error,
     lastError=lastError,
     vehicleModel=activeVehicle and activeModel or chosenVehicleModel or 'none' ,

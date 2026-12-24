@@ -322,6 +322,17 @@ local function hullGroundSurface(i,wx,wy,wz,radius)
   return wx,wy,h,nx,ny,nz
 end
 
+-- The shared automobile spring solver needs stronger support for wheeled helicopters.
+-- Convert from the original handling each time so live edits never compound the boost.
+local function convertGroundHandling(base)
+  local handling=core.convertHandlingToGameUnits(base)
+  if supportMode=='wheels' then
+    handling.suspensionForce=handling.suspensionForce*2
+    handling.suspensionDamping=handling.suspensionDamping*2
+  end
+  return handling
+end
+
 local function pull()
   if not proxy or not flight then return end
   local s=flight
@@ -330,7 +341,7 @@ local function pull()
   -- A live base-handling-line edit must also reach the landing springs.
   -- Ground handling uses the standard car parser and unit conversion.
   if s.baseHandling~=body.lastBaseHandling then
-    proxy.handling=core.convertHandlingToGameUnits(s.baseHandling)
+    proxy.handling=convertGroundHandling(s.baseHandling)
     proxy._envHandlingId=tostring(s.baseHandling.name):lower()
     body.lastBaseHandling=s.baseHandling
   end
@@ -579,7 +590,7 @@ local function skidContacts()
 end
 local function skidFlightWantsTakeoff()
   if not flight then return true end
-  local lift=flight.debug and flight.debug.lift or 0
+  local lift=flight.liftAcceleration
   local input=flight.inputs or {}
   return lift>=SKID_WAKE_LIFT or (input.collectiveUp or 0)>.05
     or abs(input.pitch or 0)>.12 or abs(input.roll or 0)>.12
@@ -972,7 +983,7 @@ function M.configure(asset,low,high,s,rotorSpec)
   for i,sp in ipairs(shape.spheres) do activeRockstarShape.spheres[i]=sp;activeRockstarShape.groundSphereIndices[i]=i end
   for i,face in ipairs(shape.faces) do activeRockstarShape.faces[i]=face end
   local base=assert(s.baseHandling,'GTA base handling required for ground physics')
-  local converted=core.convertHandlingToGameUnits(base)
+  local converted=convertGroundHandling(base)
   local def={collision=shape,rotorSpec=rotorSpec,dummies=asset.descriptor and asset.descriptor.dummies,wheels=landingWheels,halfWidth=max(.1,(high[1]-low[1])*.5),
     frontExtent=max(.1,-low[2]),rearExtent=max(.1,high[2]),
     halfHeight=max(.1,abs(low[3]),abs(high[3]))}

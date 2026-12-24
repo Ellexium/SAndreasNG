@@ -35,6 +35,20 @@ function M.validate(raw)
     if row[4]<=0.01 or row[4]>12 then return nil end
     pairSpheres[i]={row[1],row[2],row[3],row[4]}
   end
+  local atlasSpheres,atlasRadius
+  if raw.atlasSpheres then
+    local rows=raw.atlasSpheres
+    if type(rows)~='table' or #rows==0 or #rows>512 then return nil end
+    atlasSpheres,atlasRadius={},0
+    for i=1,#rows do
+      local row=rows[i]
+      if type(row)~='table' or #row~=4 then return nil end
+      for k=1,4 do if not finite(row[k]) then return nil end end
+      if row[4]<=0.01 or row[4]>12 then return nil end
+      atlasSpheres[i]={row[1],row[2],row[3],row[4]}
+      atlasRadius=max(atlasRadius,sqrt(row[1]^2+row[2]^2+row[3]^2)+row[4])
+    end
+  end
   local faces={}
   for i=1,#raw.faces do
     local row=raw.faces[i]
@@ -51,7 +65,8 @@ function M.validate(raw)
     faces[i]={row[1],row[2],row[3],row[4],row[5],row[6],row[7],row[8],row[9],radius}
   end
   return {spheres=spheres,faces=faces,pairSpheres=pairSpheres,
-    worldSpheres={},worldFaces={},sphereOwners=raw.sphereOwners,faceOwners=raw.faceOwners,rotorSpec=raw.rotorSpec}
+    worldSpheres={},worldFaces={},sphereOwners=raw.sphereOwners,faceOwners=raw.faceOwners,rotorSpec=raw.rotorSpec,
+    atlasSpheres=atlasSpheres,atlasRadius=atlasRadius,atlasBaseRadius=atlasRadius}
 end
 
 -- Called ONCE per active car per pair-solver tick, never once per candidate pair.
@@ -575,8 +590,8 @@ function M.projectAtlasLateralNormal(nx,ny,nz,gx,gy,gz)
 end
 
 
--- COL spheres vs Atlas's JBeam-derived oriented boxes. This is deliberately
--- asymmetric: A is a traffic vehicle (COL), B is the native player's Atlas
+-- SA collision spheres vs Atlas's JBeam-derived oriented boxes. This is deliberately
+-- asymmetric: A is an SA rigid body, B is the native player's Atlas
 -- compound. Normals point from traffic to player. Results use the existing
 -- four-contact storage and carry Atlas box index in slot 10.
 local function segmentBoxGradient(lx,ly,lz,ex,ey,ez,hx,hy,hz,t)
@@ -586,12 +601,12 @@ local function segmentBoxGradient(lx,ly,lz,ex,ey,ez,hx,hy,hz,t)
     (z-max(-hz,min(hz,z)))*ez
 end
 
--- SA authored COL spheres become velocity-swept capsules ONLY in JBeam
+-- SA contact spheres become velocity-swept capsules ONLY in JBeam
 -- collision queries. The GTA physical transform and terrain/traffic contacts
 -- retain their original sphere/triangle geometry. This is an exact closest
 -- segment-to-OBB distance (monotone derivative root), not endpoint sampling.
-function M.atlasBoxContacts(a,player,out,sweepX,sweepY,sweepZ,squish)
-  local balls=a.worldSpheres
+function M.atlasBoxContacts(a,player,out,sweepX,sweepY,sweepZ,squish,balls)
+  balls=balls or a.worldSpheres
   local boxes=player.worldBoxes
   local dx,dy,dz=player.originX-a.originX,player.originY-a.originY,player.originZ-a.originZ
   local dl=sqrt(dx*dx+dy*dy+dz*dz)
@@ -635,7 +650,7 @@ function M.atlasBoxContacts(a,player,out,sweepX,sweepY,sweepZ,squish)
         end
         end
       end
-      if t>=0 then
+      if t>=0 and (sweep or (abs(lx)<b.hx+s[4] and abs(ly)<b.hy+s[4] and abs(lz)<b.hz+s[4])) then
       local sx,sy,sz=lx+ex*t,ly+ey*t,lz+ez*t
       local qx=max(-b.hx,min(b.hx,sx))
       local qy=max(-b.hy,min(b.hy,sy))
@@ -836,8 +851,90 @@ end
 
 -- The worker's translated worldBoxes are the contact authority. No
 -- inverse-offset probe or cooldown masks intersections with the green boxes.
-function M.atlasRigidContacts(shape,atlas,out,sweepX,sweepY,sweepZ,squish)
-  return M.atlasBoxContacts(shape,atlas.shape,out,sweepX,sweepY,sweepZ,squish)
+function M.clearAtlasComponents(shape)
+  if not shape then return end
+  shape.atlasParts=nil
+  shape.atlasRadius=shape.atlasBaseRadius
+end
+function M.setAtlasComponents(shape,packet)
+  if not shape or not shape.atlasSpheres or not packet then return end
+  local geometry,frames=packet[1],packet[2]
+  local parts=shape.atlasParts
+  if geometry then
+    parts={}
+    for i,variants in ipairs(geometry) do
+      parts[i]={variants=variants,localSpheres={},count=0,radius=0}
+    end
+    shape.atlasParts=parts
+  end
+  if not parts then return end
+  for _,row in ipairs(frames) do
+    local part=parts[row[1]]
+    local variant=row[2]
+    if variant==0 then
+      part.count,part.radius=0,0
+    else
+      local src,dst=part.variants[variant],part.localSpheres
+      local extent=0
+      for i,sp in ipairs(src) do
+        local x,y,z=sp[1],sp[2],sp[3]
+        local a=row[3]+row[6]*x+row[9]*y+row[12]*z
+        local b=row[4]+row[7]*x+row[10]*y+row[13]*z
+        local c=row[5]+row[8]*x+row[11]*y+row[14]*z
+        local radius=sp[4]*row[15]
+        local w=dst[i]
+        if not w then w={};dst[i]=w end
+        w[1],w[2],w[3],w[4]=a,b,c,radius
+        extent=max(extent,sqrt(a*a+b*b+c*c)+radius)
+      end
+      part.count,part.radius=#src,extent
+    end
+  end
+  local radius=shape.atlasBaseRadius
+  for _,part in ipairs(parts) do radius=max(radius,part.radius) end
+  shape.atlasRadius=radius
+end
+function M.atlasSurfaceWorld(shape,pose)
+  local src=shape.atlasSpheres
+  if not src then return shape.worldSpheres end
+  local dst=shape.atlasWorldSpheres
+  if not dst then dst={};shape.atlasWorldSpheres=dst end
+  local p,r,f,u=pose.pos,pose.right,pose.forward,pose.up
+  for i=1,#src do
+    local s=src[i];local w=dst[i]
+    if not w then w={0,0,0,s[4]};dst[i]=w end
+    local x,y,z=s[1],s[2],s[3]
+    w[1]=p.x+r.x*x+f.x*y+u.x*z
+    w[2]=p.y+r.y*x+f.y*y+u.y*z
+    w[3]=p.z+r.z*x+f.z*y+u.z*z
+  end
+  -- Current suspension/support poses are already transformed by M.transform.
+  local n,base=#src,#shape.spheres
+  local parts=shape.atlasParts
+  if parts then
+    local storage=shape.atlasComponentWorld
+    if not storage then storage={};shape.atlasComponentWorld=storage end
+    local k=0
+    for _,part in ipairs(parts) do
+      for i=1,part.count do
+        local s=part.localSpheres[i]
+        k=k+1;n=n+1
+        local w=storage[k]
+        if not w then w={};storage[k]=w end
+        local x,y,z=s[1],s[2],s[3]
+        w[1]=p.x+r.x*x+f.x*y+u.x*z
+        w[2]=p.y+r.y*x+f.y*y+u.y*z
+        w[3]=p.z+r.z*x+f.z*y+u.z*z
+        w[4]=s[4];dst[n]=w
+      end
+    end
+  end
+  for i=1,#shape.pairSpheres do dst[n+i]=shape.worldSpheres[base+i] end
+  for i=#dst,n+#shape.pairSpheres+1,-1 do dst[i]=nil end
+  return dst
+end
+function M.atlasRigidContacts(shape,atlas,out,sweepX,sweepY,sweepZ,squish,pose)
+  return M.atlasBoxContacts(shape,atlas.shape,out,sweepX,sweepY,sweepZ,squish,pose and M.atlasSurfaceWorld(shape,pose))
 end
 -- V317: reuse the existing robust primitive helpers for experimental live triangles.
 M.closestTri=closestTri

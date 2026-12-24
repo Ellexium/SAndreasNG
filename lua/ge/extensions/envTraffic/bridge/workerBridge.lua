@@ -139,7 +139,9 @@ function M.getAtlasCollisionStatus() return atlasCollisionStatus end
 local MANUAL_POSE_PERIOD=1/30
 local ATLAS_VISUAL_PERIOD=1/30
 local ATLAS_VISUAL_RANGE2=32*32
-local atlasVisualAlignmentEnabled=true
+local atlasVisualAlignmentEnabled=false
+M.atlasDetailedSurfaceEnabled=true
+M.atlasComponentSurfacesEnabled=false
 local atlasSaSweepEnabled=true
 local atlasSaSweepScale=1
 local atlasSaSweepCurve=0
@@ -610,8 +612,15 @@ local function encodeCollision(car,revision,entityId)
   local pairRows=pairSupportRows(def)
   local expr='{spheres='..encodeItems(source.spheres)..',faces='..encodeItems(source.faces)
     ..',pairSpheres='..encodeItems(pairRows)
+  local e=entityId and require('envTraffic/manual/geLuaRegistry').get(entityId)
+  -- The same immutable chassis samples used by Ctrl-grab, sent at admission only.
+  -- Registered fragments and aircraft are not road chassis.
+  if def.hybrid and not def.tankRoadwheels and ((e and e.kind=='car') or (not entityId and car.assets and car.assets.compiled)) then
+    local compiled=car.assets and car.assets.compiled or require('envTraffic/presentation/compiledPM').load(def.hybrid)
+    local samples=require('envTraffic/physics/fragmentSphereSamples').chassis(compiled,def.originDrop)
+    if #samples>0 then expr=expr..',atlasSpheres='..encodeItems(samples) end
+  end
   if entityId then
-    local e=require('envTraffic/manual/geLuaRegistry').get(entityId)
     if e and (e.kind=='plane' or e.kind=='helicopter') then
       local spheres,faces=require('envTraffic/diagnostics/aircraftComponents').collisionOwners(e.instance,source)
       expr=expr..',sphereOwners={'..table.concat(spheres,',')..'},faceOwners={'..table.concat(faces,',')..'}'
@@ -763,6 +772,7 @@ local function configureWorker(w)
     queueNativeCommand(veh,carrierCommand('c.setTrafficHandlingTuning('..handlingTuning.workerLiteral()..')'))
     queueNativeCommand(veh,carrierCommand('c.setTrafficBodySlidingTuning('..require('envTraffic/physics/bodySlidingSettings').workerLiteral()..')'))
     queueNativeCommand(veh,pairPredictionCommand())
+    queueNativeCommand(veh,carrierCommand("c.setAtlasDetailedSurfaceEnabled("..tostring(M.atlasDetailedSurfaceEnabled)..")"))
     queueNativeCommand(veh,carrierCommand("c.clearTrafficJobs()"))
     queueNativeCommand(veh,carrierCommand(string.format('c.setManualCollisionCapture(%d,%d)',
       manualCaptureEnabled and 1 or 0,manualCaptureSession)))
@@ -775,6 +785,8 @@ local function configureWorker(w)
       job._lastGroundSendAt=nil
       job._externalNeighborsEmpty=nil
       job._lightGroundRow=nil
+      job._atlasComponentCache=nil
+      job._atlasComponentEpoch=nil
       local car = job.car
       if car and car.state then
         local s = car.state
@@ -1107,7 +1119,7 @@ function M.setGrabTargets(car,epoch,points,strength)
     else
       row=string.format('%d,%.7g,%.7g,%.7g,%d',index,x,y,z,g.nativeReaction==false and 4 or 0)
     end
-    if g.part and not g.articulatedForce then
+    if index<-1000 and not g.articulatedForce then
       local sp=g.sphere
       row=row..string.format(',%.7g,%.7g,%.7g',fnum(sp[1]),fnum(sp[2]),fnum(sp[3]))
     end
@@ -1690,6 +1702,22 @@ function M.setAtlasVisualAlignmentEnabled(value)
   return atlasVisualAlignmentEnabled
 end
 function M.isAtlasVisualAlignmentEnabled() return atlasVisualAlignmentEnabled end
+function M.setAtlasDetailedSurfaceEnabled(value)
+  if value==M.atlasDetailedSurfaceEnabled then return value end
+  M.atlasDetailedSurfaceEnabled=value
+  local cmd=carrierCommand('c.setAtlasDetailedSurfaceEnabled('..tostring(value)..')')
+  for _,w in ipairs(workers) do
+    local veh=w.configured and objectById(w.carrierId)
+    if veh then queueNativeCommand(veh,cmd) end
+  end
+  return value
+end
+
+function M.setAtlasComponentSurfacesEnabled(value)
+  M.atlasComponentSurfacesEnabled=value==true
+  for _,w in ipairs(workers) do w.nextAtlasVisualAt=0 end
+  return M.atlasComponentSurfacesEnabled
+end
 
 -- Atlas-only near-player presentation samples. Physics jobs keep their own
 -- COL geometry unchanged for terrain and traffic-to-traffic.
@@ -1698,12 +1726,16 @@ local function sendAtlasVisualAlignment(w,players)
   local veh=objectById(w.carrierId)
   if not veh then return end
   local rows={}
-  if atlasVisualAlignmentEnabled then
-    for _,job in ipairs(w.jobs) do
-      local car=job.car
-      local pose=car and car.renderPose
-      local physical=car and car.state
-      if pose and physical and not car.paused and not car.dormant and not car._offscreenFrozen then
+  local enabled=M.atlasComponentSurfacesEnabled and M.atlasDetailedSurfaceEnabled
+  local publish=enabled or w.atlasComponentPublished
+  local atlasComponents=publish and require("envTraffic/bridge/atlasComponentPacket")
+  local components,commits
+  if publish then components,commits={},{} end
+  for _,job in ipairs(w.jobs) do
+    local car=job.car
+    if car and car.state then
+      local pose,physical=car.renderPose,car.state
+      if atlasVisualAlignmentEnabled and pose and not car.paused and not car.dormant and not car._offscreenFrozen then
         local x,y,z=physical.pos.x,physical.pos.y,physical.pos.z
         local near=false
         for _,player in ipairs(players) do
@@ -1717,7 +1749,28 @@ local function sendAtlasVisualAlignment(w,players)
             fmt(f.x),fmt(f.y),fmt(f.z),fmt(u.x),fmt(u.y),fmt(u.z))
         end
       end
+      if publish then
+        local control=car._ambientImpactControl
+        local epoch=car._populationEpoch or 0
+        local previous=job._atlasComponentEpoch==epoch and job._atlasComponentCache or nil
+        local owner=enabled and control and control.fragmentOwner and not car.vehicleDef.tankRoadwheels and control.fragmentOwner or nil
+        if owner or previous then
+          local packet,next=atlasComponents.encode(owner,car.bodyVisualZOffset or 0,previous)
+          if packet~='false' then
+            components[#components+1]='{'..car.id..','..epoch..','..packet..'}'
+            commits[#commits+1]={job,next,epoch}
+          end
+        end
+      end
     end
+  end
+  if publish then
+    for i,component in ipairs(components) do
+      queueNativeCommand(veh,carrierCommand('c.setAtlasComponentBatch({'..component..'})'))
+      local row=commits[i]
+      row[1]._atlasComponentCache,row[1]._atlasComponentEpoch=row[2],row[3]
+    end
+    w.atlasComponentPublished=enabled
   end
   queueNativeCommand(veh,carrierCommand('c.setAtlasVisualAlignmentBatch('..(atlasVisualAlignmentEnabled and 'true' or 'false')..',{'..table.concat(rows,',')..'},'..(atlasSaSweepEnabled and 'true' or 'false')..','..fmt(atlasSaSweepMs)..','..fmt(atlasSaSweepScale)..','..fmt(atlasSaSweepCurve)..','..fmt(atlasSaSweepSquish)..')'))
   w.nextAtlasVisualAt=lifecycleClock+ATLAS_VISUAL_PERIOD
@@ -1763,6 +1816,7 @@ local function sendManualCollision(w,veh,manual,entityId)
       manual.projectile or 0))
     if not pcall(queueNativeCommand,veh,cmd) then return end
     cache.generation=gen
+    cache.atlasComponents=nil;cache.nextComponentCheck=nil
     cache.collisionRevision=revision
     cache.next=0
     cache.sleeping=nil;cache.fragmentSleepPose=nil
@@ -1781,6 +1835,7 @@ local function sendManualCollision(w,veh,manual,entityId)
     local cmd=carrierCommand('c.setManualCollisionGeometryId('..entityId..','..geometry..')')
     if not pcall(queueNativeCommand,veh,cmd) then return end
     cache.collisionRevision=revision
+    cache.atlasComponents=nil;cache.nextComponentCheck=nil
     cache.next=0;cache.fragmentSleepPose=nil
   end
   if manual.dormant then
@@ -1793,7 +1848,13 @@ local function sendManualCollision(w,veh,manual,entityId)
   end
   if cache.dormant then cache.next=0 end
   local sleeping=manual.sleeping==true
-  if lifecycleClock < (cache.next or 0) and sleeping==cache.sleeping then return end
+  local componentPacket,nextComponents='false',cache.atlasComponents
+  local componentOwner=M.atlasComponentSurfacesEnabled and M.atlasDetailedSurfaceEnabled and manual.atlasComponentOwner or nil
+  if (componentOwner or cache.atlasComponents) and lifecycleClock>=(cache.nextComponentCheck or 0) then
+    componentPacket,nextComponents=require("envTraffic/bridge/atlasComponentPacket").encode(componentOwner,manual.atlasComponentOffset,cache.atlasComponents)
+    cache.nextComponentCheck=lifecycleClock+MANUAL_POSE_PERIOD
+  end
+  if componentPacket=='false' and lifecycleClock < (cache.next or 0) and sleeping==cache.sleeping then return end
   local fragmentSleep=manual.fragment and sleeping or false
   local cmd
   if fragmentSleep and cache.fragmentSleepPose then
@@ -1827,13 +1888,14 @@ local function sendManualCollision(w,veh,manual,entityId)
     rotorExpr=string.format('{%.7g,%.7g,%.7g,%.7g}',
       manual.rotorRPM,manual.rotorAngle,cfg.heliRotorTipGrid,cfg.heliRotorTipCubeSize)
   end
-  cmd=cmd:sub(1,-2)..','..manualPairPoseExpr(manual)..','..rotorExpr..','..(fragmentSleep and 'true' or 'false')..')'
+  cmd=cmd:sub(1,-2)..','..manualPairPoseExpr(manual)..','..rotorExpr..','..componentPacket..','..(fragmentSleep and 'true' or 'false')..')'
   end
   local commands,caches=w._manualPoseCommands,w._manualPoseCaches
   local n=#commands+1
   commands[n],caches[n]=cmd,cache
   cache.pendingSleeping=sleeping
   cache.pendingFragmentSleep=fragmentSleep
+  cache.pendingAtlasComponents=nextComponents
 end
 
 local function flushManualPoses(w,veh)
@@ -1849,6 +1911,7 @@ local function flushManualPoses(w,veh)
         cache.dormant=false
         cache.sleeping=cache.pendingSleeping
         cache.fragmentSleepPose=cache.pendingFragmentSleep
+        cache.atlasComponents=cache.pendingAtlasComponents
         cache.next=lifecycleClock+(cache.sleeping and .12 or MANUAL_POSE_PERIOD)
       end
       commands[i],caches[i]=nil,nil
@@ -1873,8 +1936,11 @@ local function sendAtlasCollisionOne(w,player)
         fmt(b[1]),fmt(b[2]),fmt(b[3]),fmt(b[4]),fmt(b[5]),fmt(b[6]))
     end
     queueNativeCommand(veh,carrierCommand(string.format('c.setAtlasCollisionBody(%d,%d,{%s},%s,%s,%s,%s,%s)',
-      player.id,gen,table.concat(parts,','),fmt(player.mass),fmt(player.turnMassFactor or 3),
+      player.id,gen,table.concat(parts,','),fmt(player.mass),fmt(player.turnMassFactor or 12),
       fmt(player.propSpeed or 0),fmt(player.propUpSpeed or 0),fmt(player.propRestitution or 0))))
+    local p=player.pushConfig
+    queueNativeCommand(veh,carrierCommand(string.format('c.setAtlasContactResponse(%d,%d,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g)',
+      player.id,gen,p.stiffness,p.damping,p.budget,p.depenShare,p.depenGain,p.depenSlop,p.depenMax,player.actualMass,p.supportScale,p.angularScale,p.heavyAssist,p.impactScale)))
     entry.generation=gen;entry.next=0;entry.triangleGeneration=nil;entry.triangleActive=nil
   end
   if lifecycleClock<(entry.next or 0) then return end

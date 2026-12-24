@@ -5,6 +5,7 @@ local core=require('envTraffic/physics/geRuntime')
 local spring=require('envTraffic/physics/vehicleGrabSpring')(core)
 local V=core.V
 local nativeLink=require('envTraffic/bridge/nativeNodeLink')
+local rigidParts=require('envTraffic/physics/generalFragmentManager')
 local lod=require('envTraffic/presentation/lod')
 local grab,captured,native,hooks
 local groups={}
@@ -14,6 +15,8 @@ local pairsBySource={}
 local mountLoads={}
 local mountResistance=10
 local xray=false
+local surfaceDebug=false
+local surfaceCounts={chassis=0,attached=0,detached=0}
 local depthMarkers,depthMarkerCount={},0
 local depthLines,depthLineCount={},0
 local markerScopes,lineScopes={},{}
@@ -292,6 +295,10 @@ function M.current()
         if g.part then
           if offset==nil then local _;_,offset=fragmentOwner(group.entity,group.fleet,group.fragment) end
           if not g.partManager.attachedGrabPoint(g.part,g.partIndex,pose,offset,g.sphere) then removePoint(g) end
+        elseif i<-1000 then
+          local partOwner=fragmentOwner(group.entity,group.fleet,group.fragment)
+          local surface=partOwner and rigidParts.getChassisSurface(partOwner)
+          if not surface or surface[-i-1000]~=g.supportIdentity then removePoint(g) end
         elseif i<0 then g.supportSeen=false;hasSupports=true
         elseif shape.spheres[i]~=g.sphere then
           -- Aircraft COL masks compact the original array in place.
@@ -320,7 +327,7 @@ function M.current()
         eachSupport(group.entity,group.fleet,group.fragment,pose,refreshSupport)
         supportGroup=nil
         for i,g in pairs(group.points) do
-          if i<0 and not g.part and not g.supportSeen then removePoint(g) end
+          if i<0 and i>=-1000 and not g.part and not g.supportSeen then removePoint(g) end
         end
       end
     end
@@ -620,7 +627,9 @@ local function scan(registry,fleet,fragments,view,origin,dir,draw)
     if alignment<=MIN_ALIGNMENT then return end
     local x,y=projectXYZ(view,wx,wy,wz)
     if not x or x<view.left or x>view.rightEdge or y<view.top or y>view.bottom then return end
-    local mx,my,mz=markerXYZ(view,wx,wy,wz,radius)
+    -- A chassis mesh sample is already on the visible surface, unlike a COL centre.
+    local markerRadius=i<-1000 and not record and math.min(radius,BASE_RADIUS) or radius
+    local mx,my,mz=markerXYZ(view,wx,wy,wz,markerRadius)
     if draw then
       local scale=math.max(.3,(alignment-.99)*100)
       depthMarkerXYZ(mx,my,mz,BASE_RADIUS*scale,scale,scope)
@@ -633,7 +642,7 @@ local function scan(registry,fleet,fragments,view,origin,dir,draw)
       best.mx,best.my,best.mz=mx,my,mz
       best.fleet,best.fragment,best.supportIdentity,best.metric=owner,fragment,identity,metric
       best.part,best.partIndex,best.partActivation=record,partIndex,record and record.body.activationSerial
-      best.partManager,best.visualRadius=record and fragments,radius
+      best.partManager,best.visualRadius=record and fragments,markerRadius
       best.pose,best.sx,best.sy,best.sz=record and pose,sx,sy,sz
       bestMetric=metric
     end
@@ -663,7 +672,10 @@ local function scan(registry,fleet,fragments,view,origin,dir,draw)
     if needSq>0 then poseStretch=stretchSq(pose.right,pose.forward,pose.up) end
     eachSupport(e,owner,fragment,pose,support)
     local partOwner,offset=fragmentOwner(e,owner,fragment)
-    if partOwner then fragments.eachAttachedGrab(partOwner,pose,offset,acceptPart,attached) end
+    if partOwner then
+      fragments.eachAttachedGrab(partOwner,pose,offset,acceptPart,attached)
+      if fragments.eachChassisGrab(partOwner,support) then return end
+    end
     if needSq>0 and boundRadiusSq(shape)*poseStretch<needSq then return end
     for i,sp in ipairs(shape.spheres) do
       if not points or not points[i] then
@@ -776,6 +788,7 @@ function M.install(extension)
   native.fixCurrentNode=h.fixWrapper
 end
 function M.uninstall()
+  surfaceDebug=false
   M.cancel()
   if not hooks then return end
   -- Restore only our own wrappers; do not overwrite another extension's changes.
@@ -804,7 +817,8 @@ local function drawLabel(view,mx,my,g,px,py,pz,slot,candidate)
     local dx,dy,dz=g.target.x-px,g.target.y-py,g.target.z-pz
     text=text..string.format(' | %.2f m',math.sqrt(dx*dx+dy*dy+dz*dz))
   end
-  if g.part then text=text..' | Part: '..(g.part.grabPlan and g.part.grabPlan.name or g.part.kind or 'gear') end
+  if g.part then text=text..' | Part: '..(g.part.grabPlan and g.part.grabPlan.name or g.part.kind or 'gear')
+  elseif g.index<-1000 then text=text..' | Chassis surface' end
   if g.nativeLink then text=text..string.format(' | Native #%d | Hold: %d%%',g.nativeLink.node,math.floor((g.strength==0 and 0 or g.nativeLink.compliance)*100+.5))
   elseif g.pair then text=text..' | EnvTraffic link'
   elseif candidate then
@@ -821,6 +835,49 @@ local function drawLabel(view,mx,my,g,px,py,pz,slot,candidate)
     +im.WindowFlags_NoFocusOnAppearing+im.WindowFlags_NoBringToFrontOnFocus
   if im.Begin('##EnvTrafficGrabForce'..slot,nil,flags) then im.TextUnformatted(text) end
   im.End()
+end
+function M.surfaceDebug(value)
+  if value~=nil then surfaceDebug=value end
+  return surfaceDebug,surfaceCounts
+end
+function M.drawRigidSurfaces(registry,fleet,fragments)
+  if not surfaceDebug then return end
+  local camera=core_camera.getPosition()
+  local counts=surfaceCounts
+  counts.chassis,counts.attached,counts.detached=0,0,0
+  if not camera then return end
+  local chassisColor=ColorF(.15,.65,1,.38)
+  local attachedColor=ColorF(.2,1,.55,.38)
+  local detachedColor=ColorF(1,.55,.15,.38)
+  local function drawCar(entity,pose,shape,owner)
+    local partOwner,offset=fragmentOwner(entity,owner,nil)
+    if not partOwner or not fragments.getChassisSurface(partOwner) then return end
+    fragments.eachChassisGrab(partOwner,function(_,_,x,y,z,radius)
+      local wx,wy,wz=worldPoint(pose,x,y,z)
+      debugDrawer:drawSphere(vec3(wx,wy,wz),radius,chassisColor)
+      counts.chassis=counts.chassis+1
+    end)
+    fragments.eachAtlasComponentSphere(partOwner,pose,offset,function(x,y,z,radius)
+      debugDrawer:drawSphere(vec3(x,y,z),radius,attachedColor)
+      counts.attached=counts.attached+1
+    end)
+  end
+  registry.each(function(entity)
+    if entity.kind=='car' then
+      local pose,shape=entity.instance.getDestructionVfxTarget()
+      if pose and not lod.isFar(pose.pos,camera,VLUA_RADIUS_SQ) then drawCar(entity,pose,shape) end
+    end
+  end)
+  fleet.eachGrabVehicle(drawCar,camera,VLUA_RADIUS_SQ)
+  fragments.eachGrabBody(function(body,pose,shape)
+    if body.record and body.record.context.car and not lod.isFar(pose.pos,camera,VLUA_RADIUS_SQ) then
+      for _,sp in ipairs(shape.spheres) do
+        local x,y,z=worldPoint(pose,sp[1],sp[2],sp[3])
+        debugDrawer:drawSphere(vec3(x,y,z),sp[4],detachedColor)
+        counts.detached=counts.detached+1
+      end
+    end
+  end,camera,VLUA_RADIUS_SQ)
 end
 function M.update(registry,fleet,dt,fragments)
   clearDepthQueues()

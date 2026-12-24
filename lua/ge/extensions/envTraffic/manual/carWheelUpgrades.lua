@@ -4,6 +4,7 @@ local inventory=require('envTraffic/catalog/upgrades')
 local catalog=require('envTraffic/catalog/catalog')
 local daeVisual=require('envTraffic/presentation/daeVisual')
 local materials=require('envTraffic/presentation/materials')
+local wheelOpening=require('envTraffic/manual/wheelOpening')
 local M={}
 
 local function expanded(base,reference)
@@ -162,7 +163,7 @@ function M.new(instanceId,scene,presentation,plate)
       if obj then
         assert(slot.radius>0.01 and slot.width>0.005,'Invalid stock wheel size for '..slot.label)
         slots[#slots+1]={id=slot.id,label=slot.label,side=slot.side,
-          offset=slot.offset,radius=slot.radius,width=slot.width,
+          offset=slot.offset,radius=slot.radius,width=slot.width,openingRadius=slot.openingRadius,
           original=assert(scene.meshGeometry(obj),'Missing original wheel PM geometry')}
       end
     end
@@ -190,6 +191,7 @@ function M.new(instanceId,scene,presentation,plate)
       defs=materialDefs(asset)
     end
     local size=bounds(src)
+    local openingRatio=wheelOpening.radius(src,size,size.radius,-1)/size.radius
     local required,aliases={},{}
     for _,section in ipairs(src) do
       local name=section.material
@@ -208,7 +210,7 @@ function M.new(instanceId,scene,presentation,plate)
       for name in pairs(required) do
         local def=defs[name]
         local dest=name..'_wh_'..tostring(instanceId)..'_'..serial
-        if not materials.register(dest,plate.override(def),owned,nil,paintColors,paintFinish,true,nil,true) then
+        if not materials.register(dest,plate.override(def),owned,nil,paintColors,paintFinish,true,nil,true,nil,false) then
           error('Unable to register wheel material '..dest)
         end
         names[name]=dest
@@ -224,7 +226,8 @@ function M.new(instanceId,scene,presentation,plate)
       end
       error(reason)
     end
-    cached={geometry=src,bounds=size,owned=owned,names=names,paint=paint,plateMaterials=plateMaterials}
+    cached={geometry=src,bounds=size,owned=owned,names=names,paint=paint,plateMaterials=plateMaterials,
+      openingRatio=openingRatio}
     loaded[key]=cached
     return cached
   end
@@ -248,15 +251,18 @@ function M.new(instanceId,scene,presentation,plate)
     if name and not option then return false,'Unknown wheel selection '..tostring(name) end
     local obj=presentation.wheelVisuals[id]
     if not obj then return false,'Wheel PM is unavailable' end
+    local opening=slot.openingRadius
     local ok,reason=pcall(function()
       local mesh=slot.original
       if option then
         local source=load(option)
         mesh=geometryFor(source,slot)
+        opening=source.openingRatio*slot.radius
       end
       scene.updateMesh(obj,mesh)
     end)
     if not ok then releaseUnused(name);return false,tostring(reason) end
+    presentation.wheelSlots[id].openingRadius=opening
     local previous=installed[id]
     installed[id]=name
     releaseUnused(previous)

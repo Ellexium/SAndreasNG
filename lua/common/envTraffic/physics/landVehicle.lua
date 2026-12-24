@@ -2689,26 +2689,13 @@ function M.estimateStraightLinePerformance(source)
   end
   local dt=1/M.constants.GTA_REFERENCE_FPS
   local gtaDt=M.constants.GTA_TIME_STEP
-  local t,x,v=0,0,0
-  local t60,t100,t8
-  for i=1,120*M.constants.GTA_REFERENCE_FPS do
+  return require('envTraffic/physics/straightLineBenchmark').run(h.name,dt,function(step,x)
     M.updateControls(state,1,0,0,false,gtaDt)
     M.applyAirResistance(state,gtaDt)
     M.applyTiresAndDrivetrain(state,contacts,gtaDt)
-    local nextV=state.moveSpeed.y*50
-    local nextX=x+nextV*dt
-    if nextV~=nextV or abs(nextV)==math.huge then return nil,'Nonfinite simulated speed' end
-    if not t60 and nextV>=26.8224 then t60=t+dt*(26.8224-v)/(nextV-v) end
-    if not t100 and nextV>=100/3.6 then t100=t+dt*(100/3.6-v)/(nextV-v) end
-    if not t8 and nextX>=201.168 then t8=t+dt*(201.168-x)/(nextX-x) end
-    if nextX>=402.336 then
-      local f=(402.336-x)/(nextX-x)
-      return {handling=h.name,time_1_4=t+dt*f,time_60=t60,time_100=t100,
-        time_1_8=t8,velAt_1_4=v+(nextV-v)*f,steps=i}
-    end
-    t,x,v=t+dt,nextX,nextV
-  end
-  return nil,'Quarter mile not reached within 120 simulated seconds'
+    local speed=state.moveSpeed.y*50
+    return x+speed*step,speed
+  end)
 end
 end
 return M

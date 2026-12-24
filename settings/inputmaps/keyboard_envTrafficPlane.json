@@ -33,6 +33,14 @@
     {
       "action": "envTraffic_saPlaneRollRight",
       "control": "right"
+    },
+    {
+      "action": "envTraffic_saPlaneVectorForward",
+      "control": "t"
+    },
+    {
+      "action": "envTraffic_saPlaneVectorVertical",
+      "control": "y"
     }
   ]
 }

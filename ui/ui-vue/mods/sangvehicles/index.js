@@ -4,6 +4,7 @@ const buttons = [
   {id: 'sangvehicles-manage', label: 'Vehicles', icon: 'car', componentName: '/ui/ui-vue/mods/sangvehicles/SANGVehicles.vue'},
   {id: 'sangCarConfig', label: 'Vehicle Config', icon: 'carTop', componentName: '/ui/ui-vue/mods/sangcarconfig/SANGCarConfig.vue'},
   {id: 'sandreasng.settings', label: 'Traffic and Pursuit', icon: 'carTop', componentName: '/ui/ui-vue/mods/sandreasng/SAndreasNGSettings.vue'},
+  {id: 'sandreasng.cameraSettings', label: 'Camera Settings', icon: 'carTop', componentName: '/ui/ui-vue/mods/sandreasng/OrbitSettings.vue'},
 ]
 let loaded = false, shown = null, queue = Promise.resolve(), eventRevision = 0
 const api = lua.extensions.ui_pause_actions

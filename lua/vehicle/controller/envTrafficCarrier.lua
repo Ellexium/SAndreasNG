@@ -10,6 +10,7 @@ M.defaultOrder = 900
 local physics = require("controller/envTrafficCarrier/physics/vehiclePhysics")
 local colPhysics = require("controller/envTrafficCarrier/physics/rockstarCOL")
 local contactCore=require("envTraffic/physics/contactCore")
+M._nativePush=require("envTraffic/physics/nativePushResponse")
 M._narrowRoadPass=require("envTraffic/ai/narrowRoadPass")
 local interactionEvents=require('controller/envTrafficCarrier/physics/interactionEvents')
 M._buoyancyCore=require("envTraffic/physics/waterBuoyancyCore")
@@ -774,7 +775,7 @@ local function setTrafficCollisionJob(id,data)
 end
 
 do
--- Positive index: COL; negative: wheel; below -1000000: attached part.
+-- Positive: COL; -1..-1000: wheel; below -1000: explicit local anchor (chassis or attached part).
 -- Snapshot widths (before non-articulated part coordinates): anchor 5,
 -- native 8, shared 11, articulated 18, native-only 5.
 local grabWidths={[0]=5,8,11,18,5}
@@ -807,7 +808,7 @@ function M.setTrafficGrabSnapshot(id,epoch,strength,data,power,traction)
     local index,mode=data[at],data[at+4]
     local width=grabWidths[mode]
     if not width then return false end
-    if index < -1000000 then
+    if index < -1000 then
       if mode~=3 then width=width+3 end
     elseif mode==3 then return false
     elseif index<0 then
@@ -833,8 +834,8 @@ function M.setTrafficGrabSnapshot(id,epoch,strength,data,power,traction)
     if not g then g={sphere=index<0 and {} or shape.spheres[index],target=V.new(data[at+1],data[at+2],data[at+3])}
     else g.target.x,g.target.y,g.target.z=data[at+1],data[at+2],data[at+3] end
     g.strength=strength
-    g.part=index < -1000000
-    if g.part then
+    g.localAnchor=index < -1000
+    if g.localAnchor then
       local p=mode==3 and at+11 or at+width
       g.sphere[1],g.sphere[2],g.sphere[3]=data[p],data[p+1],data[p+2]
       if mode~=3 then width=width+3 end
@@ -1049,6 +1050,7 @@ local function setTrafficPopulationEpochJob(jobId,epoch)
   job._sleepPoseAt=nil
   job.grabConstraint=nil
   job.populationEpoch=math.max(0,math.floor(tonumber(epoch) or 0))
+  colPhysics.clearAtlasComponents(job.car.collision)
   interactionEvents.reset(job)
   job._waterSurfaces=nil;job._waterReceivedAt=nil
   job.groundEvidenceSerial=0;job.worldEvidenceSerial=0
@@ -1093,6 +1095,7 @@ local function repositionTrafficJob(jobId,epoch,rawPath,px,py,pz,fx,fy,fz,cruise
   job.manualEnabled=false;job.car._junctionManual=false;job.car._narrowManualPath=nil;job.manualControls={drive=0,brake=0,steer=0,handbrake=false}
   job.grabConstraint=nil
   job.paused=false;job.manualDisabled=#path==0;job.waterDisabled=false;job.disabled=job.manualDisabled;job.car.disabled=job.disabled;job.populationEpoch=epoch
+  colPhysics.clearAtlasComponents(job.car.collision)
   -- TEMP until native player-to-traffic collision ownership is wired:
   -- suppress ambient righting on the worker without changing GE _playerInteracted,
   -- which additionally gates population/recycling and must stay independent.
@@ -1655,7 +1658,7 @@ local function trafficTick(profileSample,stepDt)
 
   if job and job.grabConstraint then
     for index,g in pairs(job.grabConstraint.points) do
-      if index<0 and not g.part then
+      if index<0 and not g.localAnchor then
         local i=-index
         local c=contacts and contacts[i]
         local sp=g.sphere
@@ -1910,7 +1913,7 @@ function M._setRegisteredCollisionGeometry(geometry)
 end
 local function setManualCollisionPose(gen,seq,
   px,py,pz,rx,ry,rz,fx,fy,fz,ux,uy,uz,mvx,mvy,mvz,tvx,tvy,tvz,wheels,
-  gx,gy,gz,nx,ny,nz, vpx,vpy,vpz,vrx,vry,vrz,vfx,vfy,vfz,vux,vuy,vuz,pairPose,rotorPose,fragmentSleeping)
+  gx,gy,gz,nx,ny,nz, vpx,vpy,vpz,vrx,vry,vrz,vfx,vfy,vfz,vux,vuy,vuz,pairPose,rotorPose,componentPacket,fragmentSleeping)
   local m=manualCollision
   if not m or m.gen~=gen or seq<=m.serial then return false end
   m.serial=seq
@@ -1936,6 +1939,7 @@ local function setManualCollisionPose(gen,seq,
   -- original COL spheres and static/ground-contact geometry never change.
   local car=m.car
   colPhysics.setRotorPose(car.collision,rotorPose)
+  colPhysics.setAtlasComponents(car.collision,componentPacket)
   car.collisionRadius=car.bodyCollisionRadius
   if rotorPose then
     local rotor=car.collision.rotorSpec
@@ -2110,6 +2114,7 @@ local function beginAtlasContact(s,c,leadX,leadY,leadZ,trafficId,isSpeculative)
   -- V310: unsolved traffic point velocity in SI units for the fresher
   -- native/GE separating-contact check. Populated before worker impulse.
   row[25],row[26],row[27]=0,0,0
+  row[28],row[29],row[30],row[31],row[32],row[33],row[34],row[35]=0,0,0,0,0,0,0,0
   s._atlasContactRow=row
 end
 local function setAtlasCollisionBody(id,gen,raw,mass,turnMassFactor,propSpeed,propUpSpeed,propRestitution)
@@ -2128,7 +2133,7 @@ local function setAtlasCollisionBody(id,gen,raw,mass,turnMassFactor,propSpeed,pr
   end
   local prop=propSpeed and propSpeed>0
   mass=prop and math.max(1,mass) or math.max(100,math.min(20000,tonumber(mass) or 1500))
-  turnMassFactor=prop and turnMassFactor or math.max(0.5,math.min(12,tonumber(turnMassFactor) or 3))
+  turnMassFactor=prop and turnMassFactor or math.max(0.5,math.min(12,tonumber(turnMassFactor) or 12))
   local s={pos=V.new(),right=V.new(1,0,0),forward=V.new(0,1,0),up=V.new(0,0,1),
     moveSpeed=V.new(),turnSpeed=V.new(),centreOfMass=V.new(),
     mass=mass,turnMass=mass*turnMassFactor,elasticity=prop and propRestitution or 0.1,_atlasReply=atlasReply}
@@ -2159,6 +2164,11 @@ local function setAtlasCollisionBody(id,gen,raw,mass,turnMassFactor,propSpeed,pr
   atlasCollision=m
   for k in pairs(atlasReply) do atlasReply[k]=nil end
   return true
+end
+function M.setAtlasContactResponse(id,gen,stiffness,damping,budget,depenShare,depenGain,depenSlop,depenMax,actualMass,supportScale,angularScale,heavyAssist,impactScale)
+  local m=atlasCollisions[id]
+  if not m or m.gen~=gen then return end
+  m.pushConfig={stiffness=stiffness,damping=damping,budget=budget,depenShare=depenShare,depenGain=depenGain,depenSlop=depenSlop,depenMax=depenMax,actualMass=actualMass,supportScale=supportScale,angularScale=angularScale,heavyAssist=heavyAssist,impactScale=impactScale}
 end
 local function setAtlasCollisionPose(id,gen,seq,
   px,py,pz,rx,ry,rz,fx,fy,fz,ux,uy,uz,vx,vy,vz,tx,ty,tz,leadX,leadY,leadZ,ghostMode,ghostMargin,ghostHeightChange,ghostVerticalOffset,ghostGrowthScale,ghostStretchCurve)
@@ -2295,8 +2305,7 @@ local function solveChassisContact(sa,sb,nx,ny,nz,depth,cx,cy,cz,contactCount,tr
   local oldAX,oldAY,oldAZ
   if atlasRow then
     oldAX,oldAY,oldAZ=av.x,av.y,av.z
-    -- Traffic's *pre-impact* velocity at the actual contact point is the
-    -- source of directional carry. Decompose perpendicular to the normal.
+    -- Preserve the pre-impact tangential velocity in the recorder packet.
     local txv=av.x+at.y*raZ-at.z*raY
     local tyv=av.y+at.z*raX-at.x*raZ
     local tzv=av.z+at.x*raY-at.y*raX
@@ -2330,6 +2339,17 @@ local function solveChassisContact(sa,sb,nx,ny,nz,depth,cx,cy,cz,contactCount,tr
       atlasRow[25],atlasRow[26],atlasRow[27]=1e8,1e8,1e8
     end
   end
+  if atlasRow then
+    atlasRow[28],atlasRow[29],atlasRow[30],atlasRow[31]=4,rbX,rbY,rbZ
+  end
+  local proxyNormalMass,heavyBlend=normalMass,0
+  if atlasRow then
+    local config=atlasCollision.pushConfig
+    imB=1/config.actualMass
+    itB=imB*(sb.mass/sb.turnMass)*config.angularScale
+    normalMass=imA+imB+(axc*axc+ayc*ayc+azc*azc)*itA+(bxc*bxc+byc*byc+bzc*bzc)*itB
+    heavyBlend=M._nativePush.heavyBlend(config,sa.mass,config.actualMass)
+  end
   local j=0
   local jtRecorded=0
   if trafficProfilerEnabled and vn<0 then
@@ -2339,20 +2359,37 @@ local function solveChassisContact(sa,sb,nx,ny,nz,depth,cx,cy,cz,contactCount,tr
   end
   if vn< -0.0002 and normalMass>1e-9 then
     local e=predictiveContact and 0 or (sb.propLimit and sb.elasticity or (sa.elasticity+sb.elasticity)*0.5)
-    j=-(1+(sb.propLimit and e or max(0,min(e,CONTACT_RESTITUTION))))*vn/normalMass
+    e=sb.propLimit and e or max(0,min(e,CONTACT_RESTITUTION))
+    if atlasRow then
+      j=M._nativePush.calibratedImpact(atlasCollision.pushConfig,proxyNormalMass,normalMass,-vn,e,contactCount,heavyBlend)
+    else
+      j=-(1+e)*vn/normalMass
+    end
     if sb._atlasReply and sb._atlasPredictiveContact then
-      -- Speculative pair budget, not per-slice: maximum 3000 N*s across
-      -- the entire four-point manifold, irrespective of current native tune.
-      j=min(j,60/max(1,contactCount))
+      -- Bounded manifold budget; only combined heavy-target assistance changes it.
+      local pairScale=atlasRow and M._nativePush.heavyPairScale(atlasCollision.pushConfig,sa.mass,atlasCollision.pushConfig.actualMass) or 1
+      j=min(j,60*(1+heavyBlend)*pairScale/max(1,contactCount))
     end
     if sb.propLimit then
       local dv=j*imB*50
       j=j*sb.propLimit(bv.x*50,bv.y*50,bv.z*50,nx*dv,ny*dv,nz*dv,sb.propSpeed,sb.propUpSpeed)
     end
     contactCore.applyImpulse(sa,-j*nx,-j*ny,-j*nz,raX,raY,raZ)
-    contactCore.applyImpulse(sb,j*nx,j*ny,j*nz,rbX,rbY,rbZ)
+    contactCore.applyImpulse(sb,j*nx,j*ny,j*nz,rbX,rbY,rbZ,imB,itB)
     collisionCounters.impulses=collisionCounters.impulses+1
     if trafficProfilerEnabled then profileStats.chImpulses=profileStats.chImpulses+1 end
+  end
+  -- Capture physical impact energy before residual support/friction. Use true
+  -- native mass, not the tunable movement mass. Presentation-only predictions
+  -- are not deformation events; a real swept TOI is eligible.
+  if atlasRow and j>0 and not sb._atlasPredictiveContact then
+    local actual=atlasCollision.pushConfig.actualMass
+    local inverse=imA+1/actual+(axc*axc+ayc*ayc+azc*azc)*itA
+      +(bxc*bxc+byc*byc+bzc*bzc)*sb.mass/(actual*sb.turnMass)
+    local speed=max(0,-vn*50)
+    if speed<300 and inverse>1e-9 then
+      atlasRow[34],atlasRow[35]=speed,.5*speed*speed/inverse
+    end
   end
   local gunContact=(manualCollision and manualCollision.projectile==2 and
     (sa==manualCollision.state or sb==manualCollision.state)) or
@@ -2455,10 +2492,26 @@ local function solveChassisContact(sa,sb,nx,ny,nz,depth,cx,cy,cz,contactCount,tr
     end
   end
   local slideSupport=j
+  -- Add only missing normal compression after calibrated impact transfer.
+  -- Speculative depth is not overlap.
+  if atlasRow and not sb._atlasPredictiveContact and not sb._atlasSwept and depth>0 then
+    local config=atlasCollision.pushConfig
+    local extra=M._nativePush.residual(config,depth,vn*50,normalMass,STEP,contactCount,sa.mass,config.actualMass,j,heavyBlend)
+    if sb.propLimit and extra>0 then
+      local dv=extra*imB*50
+      extra=extra*sb.propLimit(bv.x*50,bv.y*50,bv.z*50,nx*dv,ny*dv,nz*dv,sb.propSpeed,sb.propUpSpeed)
+    end
+    if extra>0 then
+      contactCore.applyImpulse(sa,-extra*nx,-extra*ny,-extra*nz,raX,raY,raZ)
+      contactCore.applyImpulse(sb,extra*nx,extra*ny,extra*nz,rbX,rbY,rbZ,imB,itB)
+      atlasRow[33]=extra*50
+      slideSupport=slideSupport+extra
+    end
+  end
   if atlasRow and not sb.propLimit and not sb._atlasPredictiveContact then
     local vehicleKey=atlasCollision and atlasCollision.id or 0
     local history=sa._atlasSlideSupports
-    local now=lifetime or 0 -- also safe in isolated legacy solver fixtures
+    local now=lifetime
     if j>0 then
       if not history then history={};sa._atlasSlideSupports=history end
       history[vehicleKey]={j=min(j,80),untilT=now+0.12}
@@ -2494,7 +2547,7 @@ local function solveChassisContact(sa,sb,nx,ny,nz,depth,cx,cy,cz,contactCount,tr
         jtRecorded=jt
         if trafficProfilerEnabled and jt>0 then profileStats.chFriction=profileStats.chFriction+1 end
         contactCore.applyImpulse(sa,jt*tx,jt*ty,jt*tz,raX,raY,raZ)
-        contactCore.applyImpulse(sb,-jt*tx,-jt*ty,-jt*tz,rbX,rbY,rbZ)
+        contactCore.applyImpulse(sb,-jt*tx,-jt*ty,-jt*tz,rbX,rbY,rbZ,imB,itB)
         if atlasRow then
           -- Friction already entered the total native impulse. Export ONLY
           -- its vector split, not another force to add in the worker.
@@ -2521,7 +2574,8 @@ local function solveChassisContact(sa,sb,nx,ny,nz,depth,cx,cy,cz,contactCount,tr
   if measured then profileStats.chImpulse=profileStats.chImpulse+(profileNow()-measured) end
   measured=chassisSample and profileNow() or nil
   -- Split positional recovery (not velocity): no overlap watchdog forces.
-  local correction=min(CONTACT_MAX_SHIFT,max(0,depth-CONTACT_SLOP)*CONTACT_CORRECTION)/contactCount
+  local splitRecovery=atlasRow and not sb._atlasPredictiveContact and not sb._atlasSwept
+  local correction=min(CONTACT_MAX_SHIFT,max(0,depth-(splitRecovery and atlasCollision.pushConfig.depenSlop or CONTACT_SLOP))*CONTACT_CORRECTION)/contactCount
   local den=imA+imB
   local depenYawA,depenYawB=0,0
   if correction>0 and den>1e-9 then
@@ -2532,13 +2586,18 @@ local function solveChassisContact(sa,sb,nx,ny,nz,depth,cx,cy,cz,contactCount,tr
     end
     local shA=sb._atlasReply and correction or correction*imA/den
     local shB=sb._atlasReply and 0 or correction*imB/den
+    local saCorrection=correction
+    if splitRecovery then
+      saCorrection,atlasRow[32]=M._nativePush.depenetration(atlasCollision.pushConfig,correction,vn*50,contactCount,depth)
+      shA=saCorrection
+    end
     -- Only native JBeam/Atlas pairs use mass/inertia-weighted yaw recovery.
     -- The shared worker physics module rotates the pose around COM and
     -- returns the linear share of the penetration separation.
-    if sb._atlasReply and not sb.propLimit then
+    if sb._atlasReply and not sb.propLimit and saCorrection>0 then
       local serial=atlasCollision and atlasCollision.serial or 0
       local gen=atlasCollision and atlasCollision.gen or 0
-      shA,depenYawA=physics.resolveAtlasOverlapYaw(sa,nz,azc,imA,itA,correction,serial,gen)
+      shA,depenYawA=physics.resolveAtlasOverlapYaw(sa,nz,azc,imA,itA,saCorrection,serial,gen)
     end
     sa.pos.x=sa.pos.x-nx*shA;sa.pos.y=sa.pos.y-ny*shA;sa.pos.z=sa.pos.z-nz*shA
     sb.pos.x=sb.pos.x+nx*shB;sb.pos.y=sb.pos.y+ny*shB;sb.pos.z=sb.pos.z+nz*shB
@@ -2822,25 +2881,34 @@ local function reportManualTrafficContacts()
 end
 
 M.liveTriangleStats={surfaceTests=0,surfaceHits=0,boxFallbacks=0}
+M.atlasDetailedSurfaceEnabled=true
+function M.setAtlasDetailedSurfaceEnabled(value) M.atlasDetailedSurfaceEnabled=value end
 -- Enabled rigid extension selects the actual directionally stretched boxes.
 -- Live deforming triangles remain independently selectable with stretch OFF.
-function M.atlasExperimentalNarrow(shape,traffic,m,out,sweepX,sweepY,sweepZ,squish)
+function M.atlasExperimentalNarrow(shape,pose,m,out,sweepX,sweepY,sweepZ,squish)
   if not m.ghostMode and M.liveTriangleCollision.ready(m,m.serial) then
     local n=M.liveTriangleCollision.contacts(shape,m,out,colPhysics)
     M.liveTriangleStats.surfaceTests=M.liveTriangleStats.surfaceTests+1
     if n>0 then M.liveTriangleStats.surfaceHits=M.liveTriangleStats.surfaceHits+1 end
     return n,false,false,true
   end
-  local n=colPhysics.atlasRigidContacts(shape,m,out,sweepX,sweepY,sweepZ,squish)
+  local n=colPhysics.atlasRigidContacts(shape,m,out,sweepX,sweepY,sweepZ,squish,M.atlasDetailedSurfaceEnabled and pose or nil)
   M.liveTriangleStats.boxFallbacks=M.liveTriangleStats.boxFallbacks+1
   return n,false,false,false
 end
-local atlasVisualAlignmentEnabled=true
+local atlasVisualAlignmentEnabled=false
 M.atlasSaSweepEnabled=true
 M.atlasSaSweepSeconds=0.033
 M.atlasSaSweepScale=1
 M.atlasSaSweepCurve=0
 M.atlasSaSweepSquish=0
+function M.setAtlasComponentBatch(rows)
+  for i=1,#rows do
+    local row=rows[i]
+    local job=trafficJobById[row[1]]
+    if job and job.populationEpoch==row[2] then colPhysics.setAtlasComponents(job.car.collision,row[3]) end
+  end
+end
 function M.setAtlasVisualAlignmentBatch(enabled,rows,sweepEnabled,sweepMs,sweepScale,sweepCurve,sweepSquish)
   atlasVisualAlignmentEnabled=enabled==true
   M.atlasSaSweepEnabled=sweepEnabled==true
@@ -2880,13 +2948,28 @@ function M.atlasSaSweepReach(s,native)
   return math.sqrt(x*x+y*y+z*z)*envelope.saSweepFactor(x,y,z,
     M.atlasSaSweepSeconds,M.atlasSaSweepScale,M.atlasSaSweepCurve)
 end
+M._pushActualManifold={}
 function M.atlasPresentationNarrow(shape,traffic,atlas,out,now)
   local speed,native=traffic.state.moveSpeed,atlas.state.moveSpeed
   local vx,vy,vz=speed.x-native.x,speed.y-native.y,speed.z-native.z
   local sweep=M.atlasSaSweepEnabled and envelope.saSweepFactor(vx,vy,vz,
     M.atlasSaSweepSeconds,M.atlasSaSweepScale,M.atlasSaSweepCurve) or 0
   local sweepX,sweepY,sweepZ=vx*sweep,vy*sweep,vz*sweep
-  local n,predicted,probeOnly,triangular=M.atlasExperimentalNarrow(shape,traffic,atlas,out,sweepX,sweepY,sweepZ,M.atlasSaSweepSquish)
+  local n,predicted,probeOnly,triangular=M.atlasExperimentalNarrow(shape,traffic.state,atlas,out,sweepX,sweepY,sweepZ,M.atlasSaSweepSquish)
+  if n>0 and not triangular then
+    local needsActual=false
+    for i=1,n do
+      if out[i][11] and out[i][11]>0 then needsActual=true;break end
+    end
+    if needsActual then
+      local actual=M._pushActualManifold
+      local count=M.atlasExperimentalNarrow(shape,traffic.state,atlas,actual,0,0,0,0)
+      if count>0 then
+        for i=1,count do out[i],actual[i]=actual[i],out[i] end
+        n=count
+      end
+    end
+  end
   local atlasShifted=not triangular and atlas.ghostMode and atlas.leadDistance>0.0001
   if n>0 or not atlasVisualAlignmentEnabled then return n,predicted,probeOnly,triangular,false,atlasShifted end
   local pose=traffic._atlasVisualPose or traffic.visualPose
@@ -2898,7 +2981,7 @@ function M.atlasPresentationNarrow(shape,traffic,atlas,out,now)
     if dot>0.99999 then return n,predicted,probeOnly,triangular,false,predicted end
   end
   colPhysics.transform(shape,pose)
-  local pn,atlasPredicted,pProbe,pTri=M.atlasExperimentalNarrow(shape,traffic,atlas,out,sweepX,sweepY,sweepZ,M.atlasSaSweepSquish)
+  local pn,atlasPredicted,pProbe,pTri=M.atlasExperimentalNarrow(shape,pose,atlas,out,sweepX,sweepY,sweepZ,M.atlasSaSweepSquish)
   colPhysics.transform(shape,physical)
   return pn,pn>0,pProbe,pTri,pn>0,not pTri and atlasShifted
 end
@@ -2923,11 +3006,37 @@ function M.atlasSetTrafficLever(s,pose,c,atlas)
   st._atlasTrafficContactZ=c[7]-realZ
 end
 
--- Native-player interaction uses the same contact impulse implementation as
--- COL traffic pairs. Only the traffic pose can be corrected. The returned
--- impulses are routed to Atlas patches, never applied as teleportation.
--- Each GELua body, including the auxiliary manual car, runs this same
--- native Atlas narrowphase. Replies accumulate in the active body slot.
+-- Shared native manifold handoff for ambient and every registered/manual body.
+-- Body type affects geometry and source-side events, never actuator selection.
+function M._solveAtlasManifold(m,body,n,predicted,triangular,presentationHit,atlasShifted,ambient)
+  local a,s=body.state,m.state
+  local id=ambient and body.car.id or (body.entityId or body.id)
+  for k=1,n do
+    local c=atlasBoxManifold[k]
+    if c[10] then
+      local offsetX,offsetY,offsetZ=0,0,0
+      if atlasShifted then offsetX,offsetY,offsetZ=M.atlasNativeContactOffset(m,c) end
+      beginAtlasContact(s,c,offsetX,offsetY,offsetZ,id,predicted)
+      s._atlasSwept=not triangular and c[11] and c[11]>0
+      if presentationHit then M.atlasSetTrafficLever(a,ambient and body._atlasVisualPose or body.visualPose,c,m)
+      elseif c[11] and c[11]>0 then M.atlasSetTrafficLever(a,a,c,m) end
+      s._atlasContactShiftX=atlasShifted and offsetX
+      s._atlasContactShiftY=atlasShifted and offsetY
+      s._atlasContactShiftZ=atlasShifted and offsetZ
+      s._atlasPredictiveContact=predicted
+      if ambient then
+        solveChassisContact(a,s,c[1],c[2],c[3],predicted and 0 or c[4],c[5],c[6],c[7],n,nil,nil,nil,body,nil,true,false,body)
+      else
+        solveChassisContact(a,s,c[1],c[2],c[3],predicted and 0 or c[4],c[5],c[6],c[7],n,m.id,2,nil,nil,nil,nil,nil,nil,nil,nil,c)
+      end
+      s._atlasContactRow=nil
+      s._atlasPredictiveContact=nil;s._atlasSwept=nil
+      a._atlasTrafficContactX=nil;a._atlasTrafficContactY=nil;a._atlasTrafficContactZ=nil
+      s._atlasContactShiftX=nil;s._atlasContactShiftY=nil;s._atlasContactShiftZ=nil
+    end
+  end
+end
+
 function M._resolveSingleAtlasManualContacts(m,s)
   -- Each GELua mirror uses the identical Atlas contact solver and reply slot.
   -- Slot ownership is switched by _withAuxManualSlot for the second body.
@@ -2937,7 +3046,7 @@ function M._resolveSingleAtlasManualContacts(m,s)
     local sm=manual.state
     local ps=sm.pos
     local visual=manual.visualPose
-    local radius=manual.car.collisionRadius+m.radius+m.leadDistance+M.atlasSaSweepReach(sm,m)+
+    local radius=max(manual.car.collisionRadius,M.atlasDetailedSurfaceEnabled and manual.car.collision.atlasRadius or 0)+m.radius+m.leadDistance+M.atlasSaSweepReach(sm,m)+
       (m.liveTriangles and m.liveTriangles.extraRadius or 0)
     if (math.abs(ps.x-s.pos.x)<=radius and math.abs(ps.y-s.pos.y)<=radius and math.abs(ps.z-s.pos.z)<=radius)
         or (atlasVisualAlignmentEnabled and visual and
@@ -2971,7 +3080,7 @@ function M._resolveSingleAtlasManualContacts(m,s)
       end
       -- The active manual slot owns this contact and its GELua reply.
       if M.depthTrace.activeFor(m.id) then
-        M.depthTrace.sample(m,manual,n,predicted,atlasBoxManifold,colPhysics,probeOnly)
+        M.depthTrace.sample(m,manual,n,predicted,atlasBoxManifold,colPhysics,probeOnly,M.atlasDetailedSurfaceEnabled)
       end
       if n>0 and not probeOnly then
         atlasManualHits=atlasManualHits+1
@@ -2982,27 +3091,7 @@ function M._resolveSingleAtlasManualContacts(m,s)
         collisionCounters.tested=collisionCounters.tested+1
         collisionCounters.contacts=collisionCounters.contacts+1
         local oldReplies=atlasReplyCount
-        for k=1,n do
-          local c=atlasBoxManifold[k]
-          local box=c[10]
-          if box then
-            local offsetX,offsetY,offsetZ=0,0,0
-            if atlasShifted then offsetX,offsetY,offsetZ=M.atlasNativeContactOffset(m,c) end
-            beginAtlasContact(s,c,offsetX,offsetY,offsetZ,0,predicted)
-            if presentationHit then M.atlasSetTrafficLever(sm,visual,c,m)
-            elseif c[11] and c[11]>0 then M.atlasSetTrafficLever(sm,sm,c,m) end
-            s._atlasContactShiftX=atlasShifted and offsetX
-            s._atlasContactShiftY=atlasShifted and offsetY
-            s._atlasContactShiftZ=atlasShifted and offsetZ
-            s._atlasPredictiveContact=predicted
-            solveChassisContact(sm,s,c[1],c[2],c[3],predicted and 0 or c[4],
-              c[5],c[6],c[7],n,m.id,2,nil,nil,nil,nil,nil,nil,nil,nil,c)
-            s._atlasContactRow=nil
-            s._atlasPredictiveContact=nil
-            sm._atlasTrafficContactX=nil;sm._atlasTrafficContactY=nil;sm._atlasTrafficContactZ=nil
-            s._atlasContactShiftX=nil;s._atlasContactShiftY=nil;s._atlasContactShiftZ=nil
-          end
-        end
+        M._solveAtlasManifold(m,manual,n,predicted,triangular,presentationHit,atlasShifted,false)
         if predicted then
           for k=oldReplies+1,atlasReplyCount do
             local r=atlasReply[k]
@@ -3025,7 +3114,7 @@ end
 
 local function resolveSingleAtlasTrafficContacts()
   local m=atlasCollision
-  if not m or m.serial<=m.solved or lifetime-m.stamp>0.18 or
+  if not m or not m.pushConfig or m.serial<=m.solved or lifetime-m.stamp>0.18 or
      trafficSimulationSpeed~=1 then return end
   m.solved=m.serial
   local s=m.state
@@ -3038,7 +3127,7 @@ local function resolveSingleAtlasTrafficContacts()
       local p=j.state.pos
       local visual=j._atlasVisualPose
       local visualFresh=atlasVisualAlignmentEnabled and visual and lifetime-(j._atlasVisualAt or -1e9)<=0.16
-      local rad=j.car.collisionRadius+m.radius+m.leadDistance+M.atlasSaSweepReach(j.state,m)+
+      local rad=max(j.car.collisionRadius,M.atlasDetailedSurfaceEnabled and shape.atlasRadius or 0)+m.radius+m.leadDistance+M.atlasSaSweepReach(j.state,m)+
         (m.liveTriangles and m.liveTriangles.extraRadius or 0)
       if (math.abs(p.x-s.pos.x)<=rad and math.abs(p.y-s.pos.y)<=rad and math.abs(p.z-s.pos.z)<=rad)
           or (visualFresh and math.abs(visual.pos.x-s.pos.x)<=rad and
@@ -3076,7 +3165,7 @@ local function resolveSingleAtlasTrafficContacts()
         -- Sample final solver manifold and the independent real Atlas body
         -- BEFORE any response/depenetration edits either body state.
         if M.depthTrace.activeFor(m.id) then
-          M.depthTrace.sample(m,j,n,predicted,atlasBoxManifold,colPhysics,probeOnly)
+          M.depthTrace.sample(m,j,n,predicted,atlasBoxManifold,colPhysics,probeOnly,M.atlasDetailedSurfaceEnabled)
         end
         if n>0 and not probeOnly then
           atlasHits=atlasHits+1
@@ -3086,28 +3175,7 @@ local function resolveSingleAtlasTrafficContacts()
           j._idleHold=0
           j._collisionContactUntil=lifetime+2
           local oldReplies=atlasReplyCount
-          for k=1,n do
-            local c=atlasBoxManifold[k]
-            local nx,ny,nz=c[1],c[2],c[3]
-            local box=c[10]
-            if box then
-              local offsetX,offsetY,offsetZ=0,0,0
-              if atlasShifted then offsetX,offsetY,offsetZ=M.atlasNativeContactOffset(m,c) end
-              beginAtlasContact(s,c,offsetX,offsetY,offsetZ,j.car.id,predicted)
-              if presentationHit then M.atlasSetTrafficLever(j.state,visual,c,m)
-              elseif c[11] and c[11]>0 then M.atlasSetTrafficLever(j.state,j.state,c,m) end
-              s._atlasContactShiftX=atlasShifted and offsetX
-              s._atlasContactShiftY=atlasShifted and offsetY
-              s._atlasContactShiftZ=atlasShifted and offsetZ
-              s._atlasPredictiveContact=predicted
-              solveChassisContact(j.state,s,nx,ny,nz,predicted and 0 or c[4],
-                c[5],c[6],c[7],n,nil,nil,nil,j,nil,true,false,j)
-              s._atlasContactRow=nil
-              s._atlasPredictiveContact=nil
-              j.state._atlasTrafficContactX=nil;j.state._atlasTrafficContactY=nil;j.state._atlasTrafficContactZ=nil
-              s._atlasContactShiftX=nil;s._atlasContactShiftY=nil;s._atlasContactShiftZ=nil
-            end
-          end
+          M._solveAtlasManifold(m,j,n,predicted,triangular,presentationHit,atlasShifted,true)
           if predicted then
             for k=oldReplies+1,atlasReplyCount do
               local r=atlasReply[k]
@@ -3130,21 +3198,24 @@ local function resolveSingleAtlasTrafficContacts()
   end
   if obj and obj.queueGameEngineLua then
     local encoded={}
+    local activePush=false
     for i=1,atlasReplyCount do
       local a=atlasReply[i]
-      if a[2]~=0 or a[3]~=0 or a[4]~=0 then
+      if a[2]~=0 or a[3]~=0 or a[4]~=0 or a[32]>0 then
+        if a[32]>0 or a[33]>0 then activePush=true end
         encoded[#encoded+1]=string.format(
-          '{%d,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%d,%d,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g}',
+          '{%d,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%d,%d,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%d,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g}',
           a[1],a[2],a[3],a[4],a[5],a[6],a[7],a[8],a[9],a[10],a[11],a[12],
           a[13],a[14],a[15],a[16],a[17],a[18],a[19] or 0,a[20] or 0,a[21] or 0,
-          a[22] or a[5],a[23] or a[6],a[24] or a[7],a[25] or 0,a[26] or 0,a[27] or 0)
+          a[22] or a[5],a[23] or a[6],a[24] or a[7],a[25] or 0,a[26] or 0,a[27] or 0,a[28],a[29],a[30],a[31],a[32],a[33],a[34],a[35])
       end
     end
-    if #encoded>0 then
+    if #encoded>0 or m.pushActive then
       obj:queueGameEngineLua(string.format(
         'if envTraffic and envTraffic._vluaAtlasPlayerImpulse then envTraffic._vluaAtlasPlayerImpulse(%d,%d,%d,%d,{%s}) end',
         vehicleId,m.id,m.gen,m.serial,table.concat(encoded,',')))
     end
+    m.pushActive=activePush
   end
   -- The batch represents ONE native-player/traffic narrowphase tick, even
   -- when zero active overlaps remain.
@@ -3869,7 +3940,7 @@ local function init(jbeamData)
   interactionEvents.clear()
   manualTraceEnabled=false;manualTraceSession=0;manualTraceRows={};manualTraceDrops=0
   clearAtlasCollisionBody()
-  atlasVisualAlignmentEnabled=true
+  atlasVisualAlignmentEnabled=false
   if stallWatch then stallWatch.reset();stallWatch=nil end
   for i=#collisionOrder,1,-1 do collisionOrder[i]=nil end
   collisionCounters.tested=0;collisionCounters.contacts=0;collisionCounters.impulses=0

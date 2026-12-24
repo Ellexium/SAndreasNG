@@ -1,16 +1,13 @@
--- Atlas V039C rigid compound builder.
--- Converts the undeformed non-wheel JBeam body surface into a small compound
--- of rigid boxes and precomputes BeamNG node patches used only as actuators.
+-- Builds rigid proxy boxes from the undeformed JBeam body.
 
 local M = {}
 local math3d = require("atlasShared/math3d")
+local structuralProtection=require("atlasShared/structuralProtection")
 
 local MIN_HALF_EXTENT = 0.035
 local BOX_OVERLAP = 0.055
 local LOWER_UPPER_OVERLAP = 0.075
 local PROXY_PAD = 0.035
-local MAX_PATCH_NODES = 12
-local MIN_PATCH_NODES = 4
 local MAX_SLICES = 6
 local MIN_SLICES = 5
 local TARGET_SLICE_LENGTH = 0.72
@@ -19,20 +16,18 @@ local clamp=math3d.clamp
 local quatRotate=math3d.quatRotate
 local quatInvRotate=math3d.quatInvRotate
 local component=math3d.component
-local setComponents=math3d.setComponents
 
 local function resolveNodeCid(vdata,id)
   if id==nil then return nil end
   if type(id)=="table" then return id.cid end
-  local node=vdata.nodes and vdata.nodes[id]
+  local node=vdata.nodes[id]
   if node then return node.cid end
   return tonumber(id)
 end
 
 local function numberFrom(v,a,b)
-  if not v then return nil end
   local n=v[a]
-  if n==nil and b then n=v[b] end
+  if n==nil then n=v[b] end
   return tonumber(n)
 end
 
@@ -79,25 +74,6 @@ local function bodyTopology(vehicleId)
   for cid in pairs(nodeSet) do ids[#ids+1]=cid end
   table.sort(ids)
   return {nodeIds=ids,nodeRecordByCid=nodeRecordByCid,vdata=vdata}
-end
-
-local function fallbackVehicleQuat(vehicle)
-  local ok,q=pcall(function() return vehicle:getRotation() end)
-  if not ok or not q then return {x=0,y=0,z=0,w=1} end
-  return math3d.normalizeQuat(math3d.copyQuat(q))
-end
-
-local function directionVehicleQuat(vehicle,forwardSign)
-  local ok,dir,up=pcall(function()
-    return vehicle:getDirectionVector(),vehicle:getDirectionVectorUp()
-  end)
-  if ok and dir and up then
-    local q=math3d.quatFromForwardUp(
-      dir.x or 0,dir.y or 0,dir.z or 0,
-      up.x or 0,up.y or 0,up.z or 0,forwardSign)
-    if q then return q end
-  end
-  return nil
 end
 
 local function median(values)
@@ -177,8 +153,8 @@ end
 
 local function chooseRotationCalibration(vehicle,points)
   local candidates={}
-  local neg=directionVehicleQuat(vehicle,-1)
-  local pos=directionVehicleQuat(vehicle,1)
+  local neg=math3d.vehicleDirectionQuat(vehicle,-1)
+  local pos=math3d.vehicleDirectionQuat(vehicle,1)
   if neg then
     candidates[#candidates+1]={mode="dirNegY",q=neg}
     candidates[#candidates+1]={mode="dirNegYConjugate",q=math3d.conjugateQuat(neg)}
@@ -190,7 +166,7 @@ local function chooseRotationCalibration(vehicle,points)
 
   -- Last-resort compatibility candidates for unusual BeamNG builds/objects that
   -- do not expose live direction vectors. They are deliberately not preferred.
-  local fq=fallbackVehicleQuat(vehicle)
+  local fq=math3d.vehicleRotation(vehicle)
   candidates[#candidates+1]={mode="fallbackRotation",q=fq}
   candidates[#candidates+1]={mode="fallbackRotationConjugate",q=math3d.conjugateQuat(fq)}
 
@@ -225,7 +201,7 @@ local function chooseRotationCalibration(vehicle,points)
     localOffset=best.cal.localOffset,
     worldOffset=best.cal.worldOffset,
     rms=best.cal.rms,
-    samples=best.cal.samples or 0,
+    samples=best.cal.samples,
     rmsByMode=rmsByMode,
     conventionGuardM=CONJUGATE_RMS_PENALTY,
     directionNegYRms=rmsByMode.dirNegY or -1,
@@ -238,8 +214,7 @@ local function chooseRotationCalibration(vehicle,points)
 end
 
 local function applyLocalOffset(points,offset)
-  if not offset then return end
-  local ox,oy,oz=offset.x or 0,offset.y or 0,offset.z or 0
+  local ox,oy,oz=offset.x,offset.y,offset.z
   for i=1,#points do
     local p=points[i]
     p.x=p.x+ox; p.y=p.y+oy; p.z=p.z+oz
@@ -256,7 +231,7 @@ local function collectInitialPoints(vehicle,topology)
       local node=topology.nodeRecordByCid[cid]
       -- Original JBeam mass, when available in GE-side vehicle data. Never
       -- infer load-bearing capability from a part or node name.
-      p.mass=tonumber(node and (node.nodeWeight or node.nodeMass or node.mass or node.weight))
+      p.mass=tonumber(node.nodeWeight or node.nodeMass or node.mass or node.weight)
       points[#points+1]=p
     end
   end
@@ -265,7 +240,7 @@ local function collectInitialPoints(vehicle,topology)
   -- positions. It is intentionally a build-time-only live-node read.
   if #points<8 then
     points={}
-    local rawQ=directionVehicleQuat(vehicle,-1) or fallbackVehicleQuat(vehicle)
+    local rawQ=math3d.vehicleDirectionQuat(vehicle,-1) or math3d.vehicleRotation(vehicle)
     for i=1,#topology.nodeIds do
       local cid=topology.nodeIds[i]
       local ok,live=pcall(function() return vehicle:getNodePosition(cid) end)
@@ -294,7 +269,7 @@ local function quantileSorted(v,q)
   local n=#v
   if n==0 then return nil end
   if n==1 then return v[1] end
-  local f=clamp(q,0,1)*(n-1)+1
+  local f=q*(n-1)+1
   local i=math.floor(f)
   local frac=f-i
   if i>=n then return v[n] end
@@ -317,7 +292,8 @@ local function addBox(boxes,longAxis,widthAxis,l0,l1,w0,w1,z0,z1,tier,sliceIndex
   local lc=(l0+l1)*0.5
   local wc=(w0+w1)*0.5
   local zc=(z0+z1)*0.5
-  local cx,cy,cz=setComponents(longAxis,widthAxis,lc,wc,zc)
+  local cx,cy=wc,lc
+  if longAxis=="x" then cx,cy=lc,wc end
   local hx,hy,hz
   if longAxis=="x" then
     hx=(l1-l0)*0.5; hy=(w1-w0)*0.5; hz=(z1-z0)*0.5
@@ -328,11 +304,8 @@ local function addBox(boxes,longAxis,widthAxis,l0,l1,w0,w1,z0,z1,tier,sliceIndex
     id=#boxes+1,
     slice=sliceIndex,
     tier=tier,
-    cx=cx,cy=cy,cz=cz,
-    hx=math.max(hx,MIN_HALF_EXTENT),
-    hy=math.max(hy,MIN_HALF_EXTENT),
-    hz=math.max(hz,MIN_HALF_EXTENT),
-    patches={},
+    cx=cx,cy=cy,cz=zc,
+    hx=hx,hy=hy,hz=hz,
   }
 end
 
@@ -408,95 +381,20 @@ local function buildBoxes(points)
   }
 end
 
-local FACE_INFO={
-  xp={axis="x",sign=1},xn={axis="x",sign=-1},
-  yp={axis="y",sign=1},yn={axis="y",sign=-1},
-  zp={axis="z",sign=1},zn={axis="z",sign=-1},
-}
-
-local function faceCenter(box,face)
-  local f=FACE_INFO[face]
-  local x,y,z=box.cx,box.cy,box.cz
-  if f.axis=="x" then x=x+f.sign*box.hx
-  elseif f.axis=="y" then y=y+f.sign*box.hy
-  else z=z+f.sign*box.hz end
-  return x,y,z
-end
-
-local function pointInsideExpandedBox(p,b,pad)
-  pad=pad or 0.35
-  return math.abs(p.x-b.cx)<=b.hx+pad and
-         math.abs(p.y-b.cy)<=b.hy+pad and
-         math.abs(p.z-b.cz)<=b.hz+pad
-end
-
-local function buildPatch(points,box,face)
-  local fx,fy,fz=faceCenter(box,face)
-  local f=FACE_INFO[face]
-  local ranked={}
-  local localCount=0
-  for i=1,#points do
-    local p=points[i]
-    if pointInsideExpandedBox(p,box,0.38) then
-      local dx,dy,dz=p.x-fx,p.y-fy,p.z-fz
-      local plane
-      if f.axis=="x" then plane=math.abs(dx)
-      elseif f.axis=="y" then plane=math.abs(dy)
-      else plane=math.abs(dz) end
-      local score=dx*dx+dy*dy+dz*dz+plane*plane*2.4
-      ranked[#ranked+1]={cid=p.cid,score=score}
-      localCount=localCount+1
-    end
-  end
-  if localCount<MIN_PATCH_NODES then
-    ranked={}
-    for i=1,#points do
-      local p=points[i]
-      local dx,dy,dz=p.x-fx,p.y-fy,p.z-fz
-      local plane
-      if f.axis=="x" then plane=math.abs(dx)
-      elseif f.axis=="y" then plane=math.abs(dy)
-      else plane=math.abs(dz) end
-      ranked[#ranked+1]={cid=p.cid,score=dx*dx+dy*dy+dz*dz+plane*plane*2.4}
-    end
-  end
-  table.sort(ranked,function(a,b) return a.score<b.score end)
-  local n=math.min(MAX_PATCH_NODES,#ranked)
-  local patch={}
-  local sum=0
-  for i=1,n do
-    local w=1.0/(0.025+ranked[i].score)
-    patch[i]={cid=ranked[i].cid,baseWeight=w}
-    sum=sum+w
-  end
-  if sum<=0 then return patch end
-  for i=1,#patch do patch[i].baseWeight=patch[i].baseWeight/sum end
-  return patch
-end
-
-local function buildPatches(points,boxes)
-  for i=1,#boxes do
-    local b=boxes[i]
-    for face in pairs(FACE_INFO) do b.patches[face]=buildPatch(points,b,face) end
-  end
-end
-
 function M.build(vehicle,vehicleId)
   local topology,terr=bodyTopology(vehicleId)
   if not topology then return nil,terr end
   local points=collectInitialPoints(vehicle,topology)
+  local protected=structuralProtection.classify(topology.nodeRecordByCid,topology.vdata.beams or {})
+  for _,p in ipairs(points) do p.auxiliary=protected[p.cid] end
   if #points<8 then return nil,"fewer than 8 body nodes available" end
 
-  -- Calibrate the static JBeam reference frame to the actual BeamNG vehicle
-  -- pose once, while live nodes are still available. After this build step the
-  -- collision path remains rigid-box-only. This fixes both the reference-origin
-  -- offset and the quaternion-convention ambiguity seen in V039A.
+  -- Calibrate authored reference coordinates to the native live pose once.
   local calibration=chooseRotationCalibration(vehicle,points)
   applyLocalOffset(points,calibration.localOffset)
 
   local shape,serr=buildBoxes(points)
-  if not shape or not shape.boxes or #shape.boxes==0 then return nil,serr or "box build failed" end
-  buildPatches(points,shape.boxes)
+  if not shape or #shape.boxes==0 then return nil,serr or "box build failed" end
 
   return {
     points=points,
@@ -508,10 +406,6 @@ function M.build(vehicle,vehicleId)
     rotationMode=calibration.mode,
     calibration=calibration,
   }
-end
-
-function M.faceInfo()
-  return FACE_INFO
 end
 
 return M

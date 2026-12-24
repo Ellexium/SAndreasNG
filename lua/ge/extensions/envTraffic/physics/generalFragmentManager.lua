@@ -765,7 +765,9 @@ end
 function M.prepareCar(instance,car,renderer,sensors,withOverlays,swing,releaseGrab,tearGrab,vluaGrabScope)
   local ctx=activate(instance)
   ctx.vluaGrabScope=vluaGrabScope
+  if ctx.car~=car then ctx.chassisSurface=nil end
   ctx.car=car
+  ctx.carRenderer=renderer
   ctx.grabSwing,ctx.releaseGrab,ctx.tearGrab=swing,releaseGrab,tearGrab
   local hybrid=car.vehicleDef.hybrid
   local defs=closureDefinitions[hybrid]
@@ -798,6 +800,8 @@ function M.prepareCar(instance,car,renderer,sensors,withOverlays,swing,releaseGr
         def.definition=root.body.definition
         local plan={root=root,center=def.center,pivot=part.pivot,part=part,children={},x=v(),y=v(),z=v(),name=name}
         root.grabPlan=plan;root.grabRoot=root;root.grabFailure=name
+        plan.atlasDefinition=def
+        plan.atlasIntactState=entry.states.ok
         plan.hinge=swing and swing.prepared[name]
         local prefix="closure_"..closureType(name).."_"
         root.grabEnabledKey=prefix.."enabled"
@@ -818,6 +822,7 @@ function M.prepareCar(instance,car,renderer,sensors,withOverlays,swing,releaseGr
       end
     end
   end
+  ctx.atlasPlans,ctx.atlasGeometry,ctx.atlasFrames=nil,nil,nil
   local ok,why=pcall(require('envTraffic/physics/explosionBody').prepareDestruction)
   if not ok then log('W','EnvTrafficCarFragments',tostring(why)) end
   return true
@@ -959,7 +964,7 @@ local function attachedFrame(record,pose,offset)
   local ctx=record.context
   if ctx.car then
     local plan=record.grabPlan
-    if not plan then return end -- lamp bodies share their panel's prepared centre
+    if not plan or ctx.detached[plan.name] then return end -- lamp bodies share their panel's prepared centre
     return require('envTraffic/presentation/closureProcedural').grabFrame(plan.part,ctx.car,plan.name,pose,offset)
   end
   if record.rotorKind then return heliPhysics.rotorFrame(pose,record.pivot,record.rotorKind) end
@@ -986,6 +991,107 @@ local function localGrabPoint(record,index,pose,p,x,y,z,out)
   out[1],out[2],out[3]=dx*r.x+dy*r.y+dz*r.z,dx*f.x+dy*f.y+dz*f.z,dx*u.x+dy*u.y+dz*u.z
   return out
 end
+-- Shared model spheres in solver-local coordinates, with the origin drop baked in.
+function M.getChassisSurface(instance)
+  local ctx=contexts[instance]
+  if not ctx or not ctx.car then return end
+  if not ctx.chassisSurface then
+    local car=ctx.car
+    ctx.chassisSurface=fragmentSphereSamples.chassis(car._compiledPM or car.assets.compiled,car.vehicleDef.originDrop)
+  end
+  return ctx.chassisSurface
+end
+-- Component-local geometry is immutable. Only a changed hinge, variant, visibility
+-- or cosmetic transform replaces a frame row; workers publish those revisions.
+local atlasLocalPose={pos=v(),right=v(1,0,0),forward=v(0,1,0),up=v(0,0,1)}
+function M.getAtlasComponentSurface(instance,offset)
+  local ctx=contexts[instance]
+  if not ctx or not ctx.car then return end
+  if not ctx.atlasPlans then
+    local plans,geometry={},{}
+    for _,plan in pairs(ctx.plans) do
+      if plan.atlasDefinition then plans[#plans+1]=plan end
+    end
+    table.sort(plans,function(a,b) return a.name<b.name end)
+    for i,plan in ipairs(plans) do
+      local def,part=plan.atlasDefinition,plan.part
+      if not def.atlasGeometry then
+        local intact,damaged={},{}
+        local samples=fragmentSphereSamples.fromHullState(plan.atlasIntactState)
+        -- Sensor data is external; an unavailable intact hull must not abort preparation.
+        for j,sp in ipairs(samples or empty) do
+          intact[j]={sp.x-part.pivot.x,sp.y-part.pivot.y,sp.z-part.pivot.z,sp.radius}
+        end
+        for j,sp in ipairs(plan.root.body.shape.spheres) do
+          damaged[j]={sp[1]+def.center.x,sp[2]+def.center.y,sp[3]+def.center.z,sp[4]}
+        end
+        def.atlasGeometry={intact,damaged}
+      end
+      geometry[i]=def.atlasGeometry
+    end
+    ctx.atlasPlans,ctx.atlasGeometry,ctx.atlasFrames=plans,geometry,{}
+  end
+  local car=ctx.car
+  local frames=ctx.atlasFrames
+  local angles=car._hybridClosureAngles or empty
+  local continuous=car._hybridContinuousClosureAngles or empty
+  local damage=car._hybridDamage or empty
+  local replacements=car._hybridUpgradeReplacements or empty
+  local swings=ctx.grabSwing.parts
+  local bouncing=ctx.carRenderer.bouncing or empty
+  local procedural=require('envTraffic/presentation/closureProcedural')
+  for i,plan in ipairs(ctx.atlasPlans) do
+    local name,part=plan.name,plan.part
+    local adj=part.adjustment
+    local frame=frames[i]
+    if ctx.detached[name] or adj.hidden or replacements[name] then
+      if not frame or frame[2]~=0 then frames[i]={i,0} end
+    else
+      local moving=swings[name] or bouncing[name]
+      local angle=moving and moving.angle*180/math.pi or continuous[name] or angles[name] or 0
+      local tilt=moving and moving.bounceAxis==0 and moving.tilt or 0
+      local variant=damage[name] and 2 or 1
+      local pos,rot,scale=adj.position,adj.rotation,adj.scale
+      local k=plan.atlasTransformKey
+      if not frame or frame[2]~=variant or not k or k[1]~=angle or k[2]~=tilt or k[3]~=offset or
+          k[4]~=pos[1] or k[5]~=pos[2] or k[6]~=pos[3] or k[7]~=rot[1] or k[8]~=rot[2] or k[9]~=rot[3] or
+          k[10]~=scale[1] or k[11]~=scale[2] or k[12]~=scale[3] then
+        local p,x,y,z=procedural.grabFrame(part,car,name,atlasLocalPose,offset,angle,tilt)
+        local sx,sy,sz=scale[1],scale[2],scale[3]
+        frames[i]={i,variant,p.x,p.y,p.z,x.x*sx,x.y*sx,x.z*sx,y.x*sy,y.y*sy,y.z*sy,
+          z.x*sz,z.y*sz,z.z*sz,math.max(math.abs(sx),math.abs(sy),math.abs(sz))}
+        if not k then k={};plan.atlasTransformKey=k end
+        k[1],k[2],k[3],k[4],k[5],k[6]=angle,tilt,offset,pos[1],pos[2],pos[3]
+        k[7],k[8],k[9],k[10],k[11],k[12]=rot[1],rot[2],rot[3],sx,sy,sz
+      end
+    end
+  end
+  return ctx.atlasGeometry,frames
+end
+function M.eachAtlasComponentSphere(instance,pose,offset,visit)
+  local geometry,frames=M.getAtlasComponentSurface(instance,offset)
+  if not geometry then return end
+  local p,r,f,u=pose.pos,pose.right,pose.forward,pose.up
+  for i,row in ipairs(frames) do
+    if row[2]~=0 then
+      for _,sp in ipairs(geometry[i][row[2]]) do
+        local x,y,z=sp[1],sp[2],sp[3]
+        local a=row[3]+row[6]*x+row[9]*y+row[12]*z
+        local b=row[4]+row[7]*x+row[10]*y+row[13]*z
+        local c=row[5]+row[8]*x+row[11]*y+row[14]*z
+        visit(p.x+r.x*a+f.x*b+u.x*c,p.y+r.y*a+f.y*b+u.y*c,p.z+r.z*a+f.z*b+u.z*c,sp[4]*row[15])
+      end
+    end
+  end
+end
+function M.eachChassisGrab(instance,visit)
+  local samples=M.getChassisSurface(instance)
+  if not samples or #samples==0 then return false end
+  for i,sp in ipairs(samples) do
+    visit(-1000-i,sp,sp[1],sp[2],sp[3],sp[4])
+  end
+  return true
+end
 function M.eachAttachedGrab(instance,pose,offset,accept,visit)
   local ctx=contexts[instance]
   if not ctx then return end
@@ -1007,7 +1113,7 @@ function M.resolveGrabPart(record,activation)
   if contexts[ctx.owner]~=ctx then return end
   local body=record.body
   if liveById[body.id]==body and body.activationSerial~=activation then return body end
-  if body.activationSerial==activation and not liveById[body.id] then return false end
+  if body.activationSerial==activation and not liveById[body.id] and not (record.grabPlan and ctx.detached[record.grabPlan.name]) then return false end
 end
 function M.attachedGrabPoint(record,index,pose,offset,out)
   local p,x,y,z=attachedFrame(record,pose,offset)

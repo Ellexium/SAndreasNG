@@ -22,7 +22,7 @@ function M.set(value)
   load()
   if n==degrees then return true end
   local ok,err=storage.writeSetting(FILE,{version=1,marginDegrees=n})
-  saveError=ok and nil or err
+  if ok then saveError=nil else saveError=err end
   if not ok then return false,err end
   degrees=n
   return true

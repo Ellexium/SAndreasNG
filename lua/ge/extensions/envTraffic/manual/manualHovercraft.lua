@@ -15,9 +15,11 @@ local source2DFX=require('envTraffic/presentation/source2DFXLights')
   local collision=instanceId>0 and collisionFactory.new(instanceId) or collisionFactory
   local visuals=require('envTraffic/presentation/aircraftVisual')
   local terra=require('envTraffic/bridge/terraEnvironment')
-  local stableRest=require('envTraffic/physics/stableRest')
-  local DT=1/30
-  local MAX_STEPS=5
+  local wash=require('envTraffic/presentation/heliRotorWash')
+  local trailKey='hovercraft_'..instanceId
+  local waterSfx=require('envTraffic/audio/customVehicleSfx')
+  local DT=1/50
+  local MAX_STEPS=8
   local state,rendered,geometry,renderPose=nil,nil,nil,nil
   local asset,fan=nil,nil
   local chosenModel=nil
@@ -46,7 +48,7 @@ end
     if not enabled then restoreCamera();camera.error=nil;return true end
     if camera.enabled then return true end
     if not state then camera.error='Spawn an airplane before attaching';return false,camera.error end
-  local ok,err=cameraAttachment.attach(camera,'Ellexium Orbit camera support is unavailable','BeamNG camera API is unavailable')
+  local ok,err=cameraAttachment.attach(camera,'SAndreas Orbit camera support is unavailable','BeamNG camera API is unavailable')
   if not ok then return false,err end
 
     return true
@@ -55,15 +57,19 @@ end
   if value then
     M.releaseControls()
     M.onPlayerVehicleSwitched(true)
-    source2DFX.hide("hovercraft_"..tostring(instanceId))
+    source2DFX.hide(trailKey)
     collision.suspendForMission()
+    wash.suspendTrail(trailKey)
+    waterSfx.releaseWaterMotion(trailKey)
   end
   require('envTraffic/presentation/sceneFolders').setMissionDormant(rendered.owner,value)
 end
 
 function M.destroy()
     restoreCamera()
-    source2DFX.release("hovercraft_"..tostring(instanceId))
+    source2DFX.release(trailKey)
+    wash.releaseTrail(trailKey)
+    waterSfx.releaseWaterMotion(trailKey)
     if rendered then visuals.destroy(rendered) end
     rendered=nil;state=nil;geometry=nil;renderPose=nil;asset=nil;fan=nil
     collision.reset()
@@ -175,6 +181,7 @@ end
       local obj,visualError=visuals.create(a)
       if not obj then error('Catalog aircraft visual: '..tostring(visualError)) end
       rendered=obj
+      visuals.configureSkirt(rendered,g)
       for _,part in ipairs(obj.attachments) do
         if part.role=='propeller' then fan=part;break end
       end
@@ -190,7 +197,7 @@ end
         M.originalPaintColors={}
         for i,c in pairs(obj.paintColors or {}) do M.originalPaintColors[i]={c[1],c[2],c[3]} end
       end
-      source2DFX.prepare("hovercraft_"..tostring(instanceId),a.descriptor,obj.owner);asset=a;geometry=g
+      source2DFX.prepare(trailKey,a.descriptor,obj.owner);asset=a;geometry=g
       local pos,forward=spawnBasis(placement)
       state=P.newState(pos,forward,b,h)
         local contactOK,contactWhy=collision.configure(geometry,state)
@@ -207,6 +214,8 @@ end
         state.prevPos.z=pose.pos.z
       end
       visuals.update(rendered,state)
+      local trailOK,trailWhy=wash.prepareTrail(trailKey,rendered)
+      if not trailOK then log('W','EnvTrafficHovercraft','Surface trail: '..tostring(trailWhy)) end
     end)
     if not ok then
       errorText=tostring(err)
@@ -221,8 +230,8 @@ end
   -- Reinitialize collision history so previous-world pose cannot sweep between
   -- the original and teleported positions and inject a spurious impulse.
   function M.wakePhysics()
-  if state then stableRest.wake(state) end
-end
+    renderPose=nil
+  end
 function M.dropAtCamera(position,forward)
     if not state or not geometry then return false,'Spawn the aircraft first' end
     local p,f,why=require('envTraffic/manual/carCamera').getPlacement(state.forward,position,forward)
@@ -240,8 +249,10 @@ function M.dropAtCamera(position,forward)
     state.filtered={pitch=0,roll=0,yaw=0}
     local ok,err=collision.configure(geometry,state)
     if not ok then return false,err end
+    wash.suspendTrail(trailKey)
+    waterSfx.releaseWaterMotion(trailKey)
     accumulator=0;renderPose=nil
-    if rendered then visuals.update(rendered,state) end
+    if rendered then visuals.resetHovercraftMotion(rendered);visuals.update(rendered,state) end
     return true
   end
   function M.resolveReplacementPose(targetPose)
@@ -252,6 +263,20 @@ function M.dropAtCamera(position,forward)
     if not state then return nil end
     local v=state.vel
     return state.pos,state.forward,v.x,v.y,v.z
+  end
+  function M.editorChassis() return require('envTraffic/presentation/editorPrimaryMesh').primary(rendered) end
+  function M.editorTeleport(target)
+    geluaPose.apply(P,state,target)
+    state.vel=P.v(0,0,0);state.angVel=P.v(0,0,0)
+    state.grounded=false
+    local ok,why=collision.configure(geometry,state)
+    if not ok then return false,why end
+    wash.suspendTrail(trailKey)
+    waterSfx.releaseWaterMotion(trailKey)
+    accumulator=0;renderPose=nil
+    visuals.resetHovercraftMotion(rendered)
+    visuals.update(rendered,state)
+    return true
   end
   function M.getResetPose()
     return geluaPose.capture(state)
@@ -268,7 +293,10 @@ function M.dropAtCamera(position,forward)
       state=old
       return false,why
     end
+    wash.suspendTrail(trailKey)
+    waterSfx.releaseWaterMotion(trailKey)
     accumulator=0;renderPose=nil
+    visuals.resetHovercraftMotion(rendered)
     visuals.update(rendered,state)
     errorText=nil
     return true
@@ -281,6 +309,9 @@ function M.dropAtCamera(position,forward)
     if not keys.set(held,name,amount) then return false end
     return keys.apply(held,state,'plane')
   end
+  function M.estimateStraightLinePerformance()
+    return require('envTraffic/physics/dragPerformance').estimate(P,state,'hovercraft')
+  end
   function M.setInput(name,value) return P.setInput(state,name,value) end
   function M.setDisabled(value)
     if state then
@@ -289,7 +320,6 @@ function M.dropAtCamera(position,forward)
         state.disabled=disabled
         state.powerRampElapsed=0
         state.powerFactor=0
-        stableRest.wake(state)
         renderPose=nil
       end
     end
@@ -315,24 +345,17 @@ function M.dropAtCamera(position,forward)
         state.waterDisabled=false
       end
     end
-    local inp=state.inputs
-    local commanded=not (state.disabled or state.waterDisabled) and
-      ((inp.throttleUp or 0)>.04 or (inp.throttleDown or 0)>.04 or
-       math.abs(inp.pitch or 0)>.08 or math.abs(inp.roll or 0)>.08 or math.abs(inp.yaw or 0)>.08)
-    if stableRest.keep(state,grab or commanded or state.waterDisabled,terra.waterSurfaceAt,dt) then
-      accumulator=0
-      return
-    end
     accumulator=accumulator+dt;renderPose=nil
     local count=0
     while accumulator>=DT and count<MAX_STEPS do
+      P.beginStep(state,DT)
       collision.preStep(DT)
-      local preFlightVel={state.vel.x,state.vel.y,state.vel.z}
-      local preFlightAngular={state.angVel.x,state.angVel.y,state.angVel.z}
-      local preFlightPos={state.pos.x,state.pos.y,state.pos.z}
+      local probe=collision.forensics()
+      local preFlightVel=probe and {state.vel.x,state.vel.y,state.vel.z}
+      local preFlightAngular=probe and {state.angVel.x,state.angVel.y,state.angVel.z}
+      local preFlightPos=probe and {state.pos.x,state.pos.y,state.pos.z}
       if grab then grab.apply(state,grab,DT) end
       P.step(state,DT)
-      local probe=collision.status().fullForensics
       if probe then
         probe.flightStep={dt=DT,
           deltaVelocityMps={state.vel.x-preFlightVel[1],state.vel.y-preFlightVel[2],state.vel.z-preFlightVel[3]},
@@ -345,14 +368,13 @@ function M.dropAtCamera(position,forward)
           flightDebug={lift=state.debug and state.debug.lift,
             thrust=state.debug and state.debug.thrust,
             drag=state.debug and state.debug.drag,
-            angleOfAttack=state.debug and state.debug.angleOfAttack,
-            stallFactor=state.debug and state.debug.stallFactor}}
+            angleOfAttack=state.debug and state.debug.angleOfAttack}}
       end
       collision.postStep(DT)
-      local contact=collision.status()
-      stableRest.step(state,DT,
-        contact.groundSupports>0 or contact.landingWheelContacts>0,1,
-        grab or state.waterDisabled or commanded)
+      local v=state.vel
+      waterSfx.waterMotionTick(trailKey,state,math.sqrt(v.x*v.x+v.y*v.y),
+        state.waterDisabled and 0 or collision.waterWetFraction(),DT,.25)
+      visuals.stepHovercraftMotion(rendered,state,collision.skirtSupports(),DT)
       ticks=ticks+1;count=count+1;accumulator=accumulator-DT
     end
     if accumulator>=DT then
@@ -364,7 +386,10 @@ function M.dropAtCamera(position,forward)
     if not state or not rendered then return end
     renderPose=P.predict(state,accumulator)
     visuals.update(rendered,renderPose,collision.visualWheelState(),simDt)
-    source2DFX.update("hovercraft_"..tostring(instanceId),renderPose,0,simDt,not (state.disabled or state.waterDisabled),nil)
+    collision.presentScrape(renderPose)
+    waterSfx.waterMotionPresentation(trailKey,renderPose)
+    wash.presentTrail(trailKey,renderPose,simDt,collision.trailSources())
+    source2DFX.update(trailKey,renderPose,0,simDt,not (state.disabled or state.waterDisabled),nil)
     if debug and debugDrawer then
       local p=state.pos
       debugDrawer:drawLine(vec3(p.x,p.y,p.z),
@@ -422,7 +447,7 @@ function M.getCollisionBridgeState()
   end
   function M.applyTrafficCollisionResponse(...)
     local ok=collision.applyResponse(...)
-    if ok then stableRest.wake(state);renderPose=nil end
+    if ok then renderPose=nil end
     return ok
   end
   function M.isWaterDisabled() return state and state.waterDisabled==true end
@@ -448,7 +473,7 @@ function M.getCollisionBridgeState()
     s.source=asset and asset.base
     s.wheelCount=geometry and geometry.wheelCount or 0
     s.sourceWheelCount=geometry and geometry.sourceWheelCount or 0
-    s.provisional=true
+    s.provisional=true -- native ordinary-path integration candidate
     return s
   end
   return M

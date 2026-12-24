@@ -146,7 +146,7 @@ local function construct()
     mat:setField('mapTo',0,name)
     mat:setField('version',0,'1.5')
     for _,field in ipairs(profile.fields) do mat:setField(field[1],0,field[2]) end
-    if profile.subsurface then tagMotionBlur(mat) end
+    if profile.subsurface then tagMotionBlur(mat,3) end
     mat:registerObject(name)
     assert(scenetree.findObject(name),'Atlas material registration failed: '..name)
     mat:flush()

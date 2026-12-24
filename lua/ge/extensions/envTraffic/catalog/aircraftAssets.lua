@@ -153,6 +153,14 @@ function M.geometry(asset)
   local measured=(meta.sourceWheelRenderMesh or {}).radiusBeamUnits
   if not finite(measured) or measured<=.025 or measured>=2.5 then measured=nil end
   for _,entry in ipairs(unique) do
+    local nozzle=false
+    if asset.kind=="plane" and asset.model:lower()=="hydra" then
+      for _,dummy in ipairs(entry.sourceDummies or {}) do
+        local part=wheelPartName(dummy)
+        if part=="wheel_lm" or part=="wheel_rm" then nozzle=true;break end
+      end
+    end
+    if not nozzle then
     local x,y,z=triplet(entry.position)
     local gx,gy,gz=triplet(entry.sourcePositionGta)
     if not x or not gx or abs(x+gx*scale)>.015 or abs(y+gy*scale)>.015
@@ -173,6 +181,7 @@ function M.geometry(asset)
       if slots[label] and not wheels[slots[label]] then slot=slots[label];break end
     end
     if slot then wheels[slot]=wheel else extras[#extras+1]=wheel end
+    end
   end
   local count=0
   for i=1,4 do if wheels[i] then count=count+1 end end

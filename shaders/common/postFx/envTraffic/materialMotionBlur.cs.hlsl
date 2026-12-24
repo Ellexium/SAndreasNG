@@ -47,7 +47,8 @@ int2 pixelAt(float2 uv, ViewportPixels viewport)
 
 bool protectedSurface(float2 uv, ViewportPixels viewport)
 {
-    return abs(surface[pixelAt(uv, viewport)].a - 3.0 / 255.0) < 0.002;
+    float a = surface[pixelAt(uv, viewport)].a;
+    return abs(a - 3.0 / 255.0) < 0.002 || abs(a - 7.0 / 255.0) < 0.002;
 }
 
 float signedDepthAt(float2 bufferUV, ViewportPixels viewport)

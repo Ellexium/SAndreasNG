@@ -7,6 +7,7 @@ local startup_loadJsonMaterialsFile=loadJsonMaterialsFile
 local palette=require('envTraffic/catalog/nativePaintPalette')
 local plates=require('envTraffic/presentation/carLicensePlates')
 local glass=require('envTraffic/presentation/glassTint')
+local identity=require('envTraffic/presentation/materialIdentity')
 local skins={}
 local retired={}
 local protectedTemplates={}
@@ -87,11 +88,11 @@ function M.hasPlate(hybrid)
   hasPlates[path]=found
   return found
 end
-local function tagDefinition(def)
+local function tagDefinition(def,sentinel)
   local translucent=def.translucent
   if translucent~=true and translucent~=1 and translucent~='1' and translucent~='true' then
     def.subSurface=true
-    def.subSurfaceIntensity=3/255
+    def.subSurfaceIntensity=sentinel/255
   end
 end
 -- Non-paint native targets are shared by GELua skins of the same model.
@@ -101,6 +102,7 @@ local function protectedTemplate(model,hybrid)
   local defs=startup_jsonReadFile(hybrid.nativeMaterials)
   if type(defs)~='table' then return nil,'Cannot load native material template for '..model end
   local fixed,base,names={},{},{}
+  local evidence=identity.forModel(hybrid,nil,defs)
   for name,def in pairs(defs) do
     if name:sub(1,5)=='base_' then
       base[name:sub(6)]=def
@@ -108,7 +110,7 @@ local function protectedTemplate(model,hybrid)
       local clone=deepcopy(def)
       local dest='gelua_'..name
       clone.name,clone.mapTo=dest,dest
-      tagDefinition(clone)
+      tagDefinition(clone,identity.motionBlurSentinel(def,hybrid.nativePaintTargets and hybrid.nativePaintTargets[name]~=nil or nil,evidence))
       fixed[dest]=clone
       names[#names+1]=dest
     end
@@ -120,7 +122,7 @@ local function protectedTemplate(model,hybrid)
     startup_loadJsonMaterialsFile(path)
     FS:removeFile(path)
   end
-  entry={base=base,names=names}
+  entry={base=base,names=names,evidence=evidence}
   protectedTemplates[model]=entry
   return entry
 end
@@ -159,7 +161,7 @@ local function buildSkinDefinitions(original,originalKey,skinKey,hybrid,colors,f
         clone,matched=plates.override(clone,plate)
         if matched then plateCount=plateCount+1 end
       end
-      if protected then tagDefinition(clone) end
+      if protected then tagDefinition(clone,identity.motionBlurSentinel(def,target and true or nil,protected.evidence)) end
       out[newName]=clone
       names[#names+1]=clone.name or newName
       renamed=renamed+1
@@ -172,7 +174,7 @@ local function buildSkinDefinitions(original,originalKey,skinKey,hybrid,colors,f
         local clone=deepcopy(def)
         clone.name,clone.mapTo=newName,newName
         if plate then clone=plates.override(clone,plate) end
-        tagDefinition(clone)
+        tagDefinition(clone,identity.motionBlurSentinel(def,hybrid.nativePaintTargets and hybrid.nativePaintTargets[baseName]~=nil or nil,protected.evidence))
         out[newName]=clone
         names[#names+1]=newName
         renamed=renamed+1

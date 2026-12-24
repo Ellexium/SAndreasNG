@@ -3,9 +3,9 @@
 local M={}
 local abs,sqrt,min,max=math.abs,math.sqrt,math.min,math.max
 local envelope=require("envTraffic/physics/predictiveEnvelope")
-function M.applyImpulse(s,jx,jy,jz,rx,ry,rz)
-  local im=1/max(1,s.mass)
-  local it=1/max(1,s.turnMass)
+function M.applyImpulse(s,jx,jy,jz,rx,ry,rz,im,it)
+  im=im or 1/max(1,s.mass)
+  it=it or 1/max(1,s.turnMass)
   local v,t=s.moveSpeed,s.turnSpeed
   v.x=v.x+jx*im;v.y=v.y+jy*im;v.z=v.z+jz*im
   local ax,ay,az=(ry*jz-rz*jy)*it,(rz*jx-rx*jz)*it,(rx*jy-ry*jx)*it

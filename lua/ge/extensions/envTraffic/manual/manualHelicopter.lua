@@ -54,6 +54,7 @@ local driverFocusBody={id='player',isPlayerProxy=true,category='manualHelicopter
   halfWidth=collisionShell.halfWidth,frontExtent=collisionShell.frontExtent,
   rearExtent=collisionShell.rearExtent,state=driverFocusState}
 local renderPose=nil
+local predictionPose,predictionScratch
 local ai=pilot.new()
 local heldKeys=keyboard.new('heli')
 local function clamp(x,a,b) return math.max(a,math.min(b,x)) end
@@ -73,7 +74,7 @@ function M.setCameraEnabled(value)
   if not value then restoreCamera();camera.error=nil;return true end
   if camera.enabled then return true end
   if not state then camera.error='Spawn a helicopter before attaching its camera';return false,camera.error end
-  local ok,err=cameraAttachment.attach(camera,'Ellexium Orbit camera support not installed','BeamNG camera API unavailable')
+  local ok,err=cameraAttachment.attach(camera,'SAndreas Orbit camera support not installed','BeamNG camera API unavailable')
   if not ok then return false,err end
 
   return true
@@ -101,7 +102,7 @@ function M.destroy()
   rendered=nil;state=nil;asset=nil;searchlightSlot=nil;policeGunSlot=nil
   collision.reset()
   accumulator=0;ticks=0;dropped=0;contacts={}
-  renderPose=nil;ai=pilot.new();heldKeys=keyboard.new('heli');resolvedFlightLine=nil
+  renderPose=nil;predictionPose=nil;predictionScratch=nil;ai=pilot.new();heldKeys=keyboard.new('heli');resolvedFlightLine=nil
   return true
 end
 -- GTA IDE maps a visual model ID to its handling.dat ID. They need not match.
@@ -227,6 +228,13 @@ function M.spawn(placement)
     if not h then error(herr) end
     local expected=expectedHandlingId(desc)
     if h.name~=expected then error('Flight handling ID '..h.name..' does not match IDE handling ID '..expected..' for '..chosenModel) end
+    -- Validate the selected model's own line first, then apply the deployment-only donor.
+    if placement and placement.pursuitFlyingHandling then
+      line=placement.pursuitFlyingHandling
+      h,herr=P.parse(line)
+      if not h then error(herr) end
+      if h.name~='HUNTER' then error('Invalid pursuit flying handling donor: '..h.name) end
+    end
     resolvedFlightLine=line
     a.instanceId=instanceId
     a.customColors=selectedPaintColors
@@ -267,6 +275,7 @@ function M.spawn(placement)
       error('Missing/invalid GTA base handling for '..chosenModel..': '..tostring(baseErr or 'vehicle.json handling.rawLine absent'))
     end
     state=P.newState(p,f,h,base)
+    predictionPose,predictionScratch=P.newPrediction()
     state.mainRotorCollision=obj.mainRotorCollision
     -- Converter bounds are the only source of aircraft collision dimensions.
     local geometry=desc.geometry or {}
@@ -377,7 +386,22 @@ function M.getManagedMotion()
   local v=state.vel
   return state.pos,state.forward,v.x,v.y,v.z
 end
-function M.getResetPose()
+function M.editorChassis() return require('envTraffic/presentation/editorPrimaryMesh').primary(rendered) end
+  function M.editorTeleport(target)
+    geluaPose.apply(P,state,target)
+    stableRest.wake(state)
+    state.vel=P.v(0,0,0);state.angVel=P.v(0,0,0)
+    state.grounded=false
+    local dims=(asset.descriptor.geometry or {})
+    dims=dims.chassisBounds or dims.bounds
+    local ok,why=collision.configure(asset,dims.minimum,dims.maximum,state,rendered.mainRotorCollision)
+    if not ok then return false,why end
+    require('envTraffic/diagnostics/aircraftComponents').reapplyDebrisCollision(M)
+    accumulator=0;renderPose=nil
+    visuals.update(rendered,state)
+    return true
+  end
+  function M.getResetPose()
   return geluaPose.capture(state)
 end
 function M.resetPhysics(home)
@@ -430,7 +454,10 @@ function M.repair()
   errorText=nil
   return true
 end
-function M.setInput(name,value)
+function M.estimateStraightLinePerformance()
+    return require('envTraffic/physics/dragPerformance').estimate(P,state,'heli')
+  end
+  function M.setInput(name,value)
   if M.managedControl then return true end
   if ai.active and tonumber(value) and math.abs(tonumber(value))>0.01 then pilot.cancel(ai,state) end
   return P.setInput(state,name,value)
@@ -626,11 +653,7 @@ function M.onUpdate(dt,secondaryCrash,secondaryReady,grab)
             throttleDown=state.inputs and state.inputs.throttleDown,
             yaw=state.inputs and state.inputs.yaw,
             pitch=state.inputs and state.inputs.pitch,roll=state.inputs and state.inputs.roll},
-          flightDebug={lift=state.debug and state.debug.lift,
-            thrust=state.debug and state.debug.thrust,
-            drag=state.debug and state.debug.drag,
-            angleOfAttack=state.debug and state.debug.angleOfAttack,
-            stallFactor=state.debug and state.debug.stallFactor}}
+          flightDebug={lift=state.liftAcceleration}}
         end
       end
       collision.postStep(DT)
@@ -669,7 +692,7 @@ function M.onPreRender(realDt,simDt)
   -- Keep presenting the GELua chassis; detached meshes are skipped individually.
   if not state then return end
   -- Predict only the fractional physics tick; avoid 30Hz transform snapping.
-  renderPose=P.predict(state,accumulator)
+  renderPose=P.predict(state,accumulator,predictionPose,predictionScratch)
   visuals.update(rendered,renderPose,math.min(tonumber(simDt) or 0,0.2),collision.visualWheels())
   -- hidden state is applied only when toggled
     source2DFX.update("heli_"..tostring(instanceId),renderPose,0,simDt,not (state.disabled or state.waterDisabled),nil)
@@ -682,7 +705,7 @@ function M.onPreRender(realDt,simDt)
   end
   waterEffects.present('heli',instanceId,renderPose,simDt)
   if state.rcAgility==0 then
-    rotorWash.present(instanceId,renderPose,simDt,state.rotorRPM or (state.debug and state.debug.rotorRPM) or state.collective)
+    rotorWash.present(instanceId,renderPose,simDt,state.rotorRPM)
   end
   if debug and debugDrawer then
     local pos=state.pos
@@ -695,11 +718,12 @@ function M.getPauseHighlightGeometry()
 end
 function M.getCameraTarget(viewOnly)
   if not state or (not viewOnly and not camera.enabled) then return nil end
-  local s=renderPose or P.predict(state,accumulator)
+  local s=renderPose or P.predict(state,accumulator,predictionPose,predictionScratch)
+  -- Camera targets may outlive the presentation frame; retain independent axes.
   return {active=true,instanceId=instanceId,kind='envTrafficProceduralHelicopter',
-    pos=s.pos,
+    pos=P.v(s.pos.x,s.pos.y,s.pos.z),
     vel=s.vel,speed=P.length(s.vel),
-    right=s.right,forward=s.forward,up=s.up,
+    right=P.v(s.right.x,s.right.y,s.right.z),forward=P.v(s.forward.x,s.forward.y,s.forward.z),up=P.v(s.up.x,s.up.y,s.up.z),
     width=collisionShell.halfWidth*2,
     length=collisionShell.frontExtent+collisionShell.rearExtent,
     height=shellHeight,centerHeight=shellCenterHeight,jbeam='envTrafficProceduralHelicopter'}

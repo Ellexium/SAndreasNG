@@ -127,8 +127,16 @@ local function eachMixSample(mix,fn)
     end
   end
 end
+M.legacyMaverickAudio={
+  engineMain="/art/sounds/envtraffic/helicopters/maverick/maverick_engine_b079_s002.wav",
+  engineLayer="/art/sounds/envtraffic/helicopters/maverick/maverick_engine_more_treble_b079_s001.wav",
+  rearRotor="/art/sounds/envtraffic/helicopters/maverick/maverick_rear_rotor.wav"
+}
+function M.usesLegacyMaverick(desc)
+  return desc.saEngineProfile==maverick
+end
 function M.eachHeliSample(fn)
-  for _,mix in ipairs({apache,maverick,r22,rc}) do eachMixSample(mix,fn) end
+  for _,mix in ipairs({apache,r22,rc}) do eachMixSample(mix,fn) end
 end
 function M.eachPlaneSample(fn)
   for _,profile in ipairs({single,fast,twin,smallJet,rcPlane}) do

@@ -130,7 +130,10 @@ function M.cyclePresence(player,id)
     local driver=gameplay_seatOccupants.getDriverPlayer(id)
     if driver==nil or driver==player then
       local seated=gameplay_seatOccupants.requestEnterBestSeat(id,player)
-      if seated~=nil then return seated,seated and nil or 'Native seat entry rejected' end
+      if seated~=nil then
+        if seated then return seated end
+        return seated,'Native seat entry rejected'
+      end
       return M.enterPresence(player,v,'unrestricted')
     end
   end

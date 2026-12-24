@@ -20,7 +20,7 @@ function M.begin(id)
   if not M.activeFor(id) then return end
   for i=1,#depthTraceRows do depthTraceRows[i]=nil end
 end
-function M.sample(m,j,solverCount,predicted,atlasBoxManifold,colPhysics,probeOnly)
+function M.sample(m,j,solverCount,predicted,atlasBoxManifold,colPhysics,probeOnly,detailedSurface)
   if not M.activeFor(m.id) then return end
   local shape=j.car.collision
   if not shape or not m.shape then return end
@@ -28,7 +28,7 @@ function M.sample(m,j,solverCount,predicted,atlasBoxManifold,colPhysics,probeOnl
   -- Do not change atlasBoxManifold or the solver response, and do not pretend
   -- this sphere-vs-box surrogate is native node/triangle mesh penetration.
   local realCount=colPhysics.atlasBoxContacts(shape,m.shape,depthTraceScratch,
-    -(m.leadX or 0),-(m.leadY or 0),-(m.leadZ or 0))
+    -(m.leadX or 0),-(m.leadY or 0),-(m.leadZ or 0),nil,detailedSurface and colPhysics.atlasSurfaceWorld(shape,j.state) or nil)
   local maxReal,sumReal=0,0
   local realRows={}
   for k=1,realCount do

@@ -3,6 +3,7 @@
 local M={}
 local catalog=require('envTraffic/catalog/catalog')
 local glass=require('envTraffic/presentation/glassTint')
+local identity=require('envTraffic/presentation/materialIdentity')
 local cache=setmetatable({},{__mode="v"})
 local root='/EnvTraffic_Vehicles/'
 local top={'dynamicCubemap','doubleSided','translucent','translucentBlendOp','translucentRecvShadows','castShadows','activeLayers','alphaRef','alphaTest'}
@@ -39,16 +40,7 @@ function M.load(model)
   cache[model]=value
   return value
 end
-function M.paintSlot(material)
-  if type(material)~='table' then return nil end
-  if material._envtPaintSlot then return material._envtPaintSlot end
-  for _,stage in ipairs(material.Stages or {}) do
-    local path=tostring(stage.colorPaletteMap or '')
-    local slot=path:match('gta_paint_slot([1-4])_p%.color%.png')
-    if slot then return tonumber(slot) end
-  end
-  return nil
-end
+M.paintSlot=identity.paintSlot
 local function str(value)
   if type(value)=='boolean' then return value and '1' or '0' end
   if type(value)=='number' or type(value)=='string' then return tostring(value) end
@@ -63,10 +55,6 @@ end
 -- Other exported textures/PBR authoring remain authoritative.
 local legacyBodyPaint={metallic=0.72,roughness=0.24,clearCoat=1.0,clearCoatRoughness=0.04}
 local legacyPaintColor={0.12,0.34,0.72}
-local function grungePaint(def)
-  local source=tostring(def.name or def.mapTo or ''):lower()
-  return source:find('vehiclegrunge256',1,true)~=nil
-end
 local function carColor(rgb)
   if type(rgb)~='table' then return nil end
   local result={}
@@ -77,12 +65,11 @@ local function carColor(rgb)
   end
   return result
 end
--- Shared opaque G-buffer sentinel, compatible with HOTW's material-aware blur.
-function M.tagMotionBlur(mat)
+function M.tagMotionBlur(mat,sentinel)
   mat:setField('subSurface',0,'1')
-  mat:setField('subSurfaceIntensity',0,'0.011764705882352941')
+  mat:setField('subSurfaceIntensity',0,tostring(sentinel/255))
 end
-function M.register(name,def,owned,runtime,paintRGB,nativePaintFinish,forceDoubleSided,matteRotor,protectMotionBlur,paintOriginals)
+function M.register(name,def,owned,runtime,paintRGB,nativePaintFinish,forceDoubleSided,matteRotor,protectMotionBlur,paintOriginals,bodyPaint)
   if type(def)~='table' then return nil end
   if scenetree.findObject(name) then return name end
   local mat=createObject(def.class or 'Material')
@@ -98,7 +85,7 @@ function M.register(name,def,owned,runtime,paintRGB,nativePaintFinish,forceDoubl
     set('doubleSided',0,1)
   end
   if matteRotor then set('dynamicCubemap',0,false) end
-  local isGrunge=grungePaint(def)
+  local isGrunge=identity.isFixedPaint(def)
   local paintSlot=M.paintSlot(def)
   -- Helicopters supply one RGB triplet per authored GTA paint slot.
   -- Cars continue supplying a single RGB triplet for their material instance.
@@ -184,7 +171,7 @@ function M.register(name,def,owned,runtime,paintRGB,nativePaintFinish,forceDoubl
   end
   if protectMotionBlur then
     local translucent=str(def.translucent)
-    if translucent~='1' and translucent~='true' then M.tagMotionBlur(mat) end
+    if translucent~='1' and translucent~='true' then M.tagMotionBlur(mat,(matteRotor and 7 or identity.motionBlurSentinel(def,bodyPaint))) end
   end
   mat.canSave=false
   mat:registerObject(name)

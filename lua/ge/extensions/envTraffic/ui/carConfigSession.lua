@@ -69,7 +69,7 @@ local function restoreCamera(r)
   if not r or (r.touched and not r.solo) or be:getPlayerVehicleID(r.player)~=r.host then return end
   local ctx=core_camera.getContextIdForPlayer(r.player)
   local cameras=core_camera.getCameraDataById(r.host,ctx)
-  local cam=cameras and cameras.ellexiumOrbit
+  local cam=cameras and cameras.envTrafficOrbit
   if not cam or not cam.setRotation then return end
   cam:setRotation(r.rotation)
   -- Preserve the rendered pose so the orbit camera's own smoothing does the return.
@@ -78,7 +78,7 @@ local function restoreCamera(r)
   if r.solo and r.visibleDistance~=nil then cam.camLastDist=r.visibleDistance end
   if r.distance~=nil then cam.camDist=r.distance end
 end
--- Convert the desired vehicle-relative orbit into EllexiumOrbit's current
+-- Convert the desired vehicle-relative orbit into EnvTrafficOrbit's current
 -- chase basis. Its orbit angles are not absolute vehicle-relative angles.
 -- The existing motion-frame context exposes the very same basis used by the
 -- camera solver, including reverse/heading lag and pitch.
@@ -110,10 +110,10 @@ end
 local function frameCamera(e,player,host)
   local ctx=core_camera.getContextIdForPlayer(player)
   local cameras=core_camera.getCameraDataById(host,ctx)
-  local cam=cameras and cameras.ellexiumOrbit
+  local cam=cameras and cameras.envTrafficOrbit
   if not cam then return end
-  core_camera.setContextCamera(ctx,'ellexiumOrbit',false)
-  if core_camera.getActiveCamName(player)~='ellexiumOrbit' then return end
+  core_camera.setContextCamera(ctx,'envTrafficOrbit',false)
+  if core_camera.getActiveCamName(player)~='envTrafficOrbit' then return end
   framed=true
   if type(cam.setRotation)=='function' then
     if cam.camRot then
@@ -143,7 +143,7 @@ local function frameCamera(e,player,host)
       log('W','EnvTraffic.CarConfig','FRAME_FAILED '..tostring(why))
     end
   else
-    log('W','EnvTraffic.CarConfig','FRAME_UNAVAILABLE ellexiumOrbit has no setRotation')
+    log('W','EnvTraffic.CarConfig','FRAME_UNAVAILABLE envTrafficOrbit has no setRotation')
   end
 end
 -- A target change is the only reason to restore/reframe an existing session.

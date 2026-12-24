@@ -717,14 +717,38 @@ local RC_GAIN=10^(-.3)
 local function stopHeli(k)
   for i=1,#k.ids do loopStop(k.ids[i]) end
 end
+-- Diagnostic F: V1281 mixer and original default gains for the Maverick family.
+-- Descriptor paths are resolved by the existing mounted audio pack.
+local function legacyMaverickTick(k,state,cfg,dt,x,y,z)
+  if state.disabled or state.waterDisabled or state.rotorObstructed or state.tailBoomGroundShutdown then
+    shutdownVoices(k,k.ids,dt,2.3900001,2.4000001,.5)
+    k.startup=0
+    return
+  end
+  k.shutdown=nil
+  k.startup=k.startup+max(0,min(dt,.2))
+  local startGain=min(1,k.startup/2.69000006)
+  local startPitch=.65+.35*startGain
+  local rpm=clamp(state.rotorRPM,0,1)
+  local collective=clamp(state.collective,0,1)
+  local amp=clamp((rpm-.025)/.26,0,1)
+  local pitch=clamp((.85+(1.15-.85)*rpm)*startPitch,.35,2)
+  local p,a=state.pos,k.audio
+  loopSet(k.front,a.engineMain,p.x,p.y,p.z,.310000002*amp*startGain,pitch,true)
+  loopSet(k.rear,a.engineLayer,p.x,p.y,p.z,.75*(.65+.35*collective)*amp*startGain,pitch,true)
+  loopSet(k.distant,a.extraLayer,p.x,p.y,p.z,.25*amp*startGain,pitch,true)
+  if k.tail and not state.damageTailRotorLost then
+    loopSet(k.tail,k.tailPath,x,y,z,.0599999987*amp*startGain,pitch,true)
+  end
+end
 function M.helitick(state,descriptor,entityId,dt,health,tailX,tailY,tailZ)
   local k=heliKeys[entityId]
   local cfg=settings.getAudio()
   if not state or state.mainRotorDetached or not cfg.enabled or not cfg.heliEnabled then
-    if k then stopHeli(k);k.shutdown=nil;k.pitch=nil;k.elapsed=0 end
+    if k then stopHeli(k);k.shutdown=nil;k.pitch=nil;k.elapsed=0;k.startup=0 end
     return
   end
-  if state.disabled or state.waterDisabled or state.tailBoomGroundShutdown then
+  if not (k and k.legacy) and not engineProfiles.usesLegacyMaverick(descriptor) and (state.disabled or state.waterDisabled or state.tailBoomGroundShutdown) then
     if k then
       shutdownVoices(k,k.ids,dt,cfg.heliStopFadeSeconds,cfg.heliStopPitchSeconds,cfg.heliStopPitchRatio)
       k.pitch=nil;k.elapsed=0
@@ -736,8 +760,12 @@ function M.helitick(state,descriptor,entityId,dt,health,tailX,tailY,tailZ)
     local profile=descriptor.saEngineProfile
     k={profile=profile,front=prefix..'front',rear=prefix..'rear',distant=prefix..'distant',elapsed=0}
     k.ids={k.front,k.rear,k.distant}
+    if engineProfiles.usesLegacyMaverick(descriptor) then
+      k.legacy=true;k.startup=0;k.audio=engineProfiles.legacyMaverickAudio
+      log('I','EnvTrafficHeliAudioG','Legacy Maverick audio: '..entityId..' main='..tostring(k.audio.engineMain)..' layer='..tostring(k.audio.engineLayer)..' extra='..tostring(k.audio.extraLayer)..' tail='..tostring(k.audio.rearRotor))
+    end
     if profile and not profile.rc then
-      local audio=source(descriptor).helicopter or EMPTY
+      local audio=k.legacy and k.audio or source(descriptor).helicopter or EMPTY
       if audio.rotorConfiguration~='tandem_main' and audio.rearRotor then
         k.tail=prefix..'tail'
         k.tailPath=audio.rearRotor
@@ -746,6 +774,7 @@ function M.helitick(state,descriptor,entityId,dt,health,tailX,tailY,tailZ)
     end
     heliKeys[entityId]=k
   end
+  if k.legacy then legacyMaverickTick(k,state,cfg,dt,tailX,tailY,tailZ);return end
   if not k.profile then return end
   k.shutdown=nil
   k.elapsed=k.elapsed+dt
@@ -847,7 +876,7 @@ end
 -- Water loops keep their acquired emitter until the release envelope finishes.
 -- The voice target may reach zero when a vehicle slows, dries or turns off
 -- its water-SFX option; none of these transitions immediately stops playback.
-function M.waterMotionTick(id,state,speed,wetFraction,dt)
+function M.waterMotionTick(id,state,speed,wetFraction,dt,gainScale)
   local cfg=settings.getAudio()
   local k=waterMotionKeys[id]
   if not state or not state.pos or not cfg.enabled then
@@ -879,7 +908,7 @@ function M.waterMotionTick(id,state,speed,wetFraction,dt)
   end
   local pos=state.pos
   if target>.002 then k.pitch=clamp(.83+speed*.013,.83,1.32) end
-  loopSet(k.key,BOAT.skim,pos.x,pos.y,pos.z,k.gain,k.pitch,true)
+  loopSet(k.key,BOAT.skim,pos.x,pos.y,pos.z,k.gain*(gainScale or 1),k.pitch,true)
 end
 function M.waterMotionPresentation(id,pose)
   local k=waterMotionKeys[id]

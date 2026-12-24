@@ -67,16 +67,17 @@ function M.apply(mgr,instance,logging)
           if not effective then
             requested=dial
             if requested==nil then
+              if not instance.estimateStraightLinePerformance then return end
               local estimate,reason=instance.estimateStraightLinePerformance()
               if not estimate then
                 log('W','EnvTraffic.DragDial','Performance estimate failed: '..reason..'; native selection unchanged')
                 return
               end
               requested=estimate.time_1_4
-              if logging then log('I','EnvTraffic.DragDial',string.format('estimate handling=%s quarter=%.6f eighth=%.6f trapKmh=%.3f steps=%d 0-60mph=%s 0-100kmh=%s',
+              log('I','EnvTraffic.DragDial',string.format('estimate handling=%s quarter=%.6f eighth=%.6f trapKmh=%.3f steps=%d 0-60mph=%s 0-100kmh=%s',
                 estimate.handling,requested,estimate.time_1_8,estimate.velAt_1_4*3.6,estimate.steps,
                 estimate.time_60 and string.format('%.3f',estimate.time_60) or 'unreached',
-                estimate.time_100 and string.format('%.3f',estimate.time_100) or 'unreached')) end
+                estimate.time_100 and string.format('%.3f',estimate.time_100) or 'unreached'))
             end
             effective=matchingDial(requested)
             if not effective then
@@ -93,7 +94,7 @@ function M.apply(mgr,instance,logging)
   end
   if count>0 then
     owner=mgr
-    if logging then log('I','EnvTraffic.DragDial',string.format('dial=%.6f requested=%.6f adjusted=%s source=%s nodes=%d mission=%s',effective,requested,tostring(effective~=requested),dial==nil and 'estimate' or 'manual',count,mgr.activity.id)) end
+    log('I','EnvTraffic.DragDial',string.format('dial=%.6f requested=%.6f adjusted=%s source=%s nodes=%d mission=%s',effective,requested,tostring(effective~=requested),dial==nil and 'estimate' or 'manual',count,mgr.activity.id))
   else
     log('W','EnvTraffic.DragDial','No unlinked opponent dial pins in '..mgr.activity.id)
   end

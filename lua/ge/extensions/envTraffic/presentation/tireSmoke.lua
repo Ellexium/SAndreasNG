@@ -425,7 +425,8 @@ function M.preview()
   end
   previewError=nil
   previewUntil=clock+1.3
-  return initialized,initialized and nil or 'Tire smoke was not prewarmed'
+  if initialized then return true end
+  return initialized,'Tire smoke was not prewarmed'
 end
 -- Scrape smoke has its own grey ParticleData and rates; tire tint cannot recolor it.
 -- Nodes remain owned by scrapeSfx; tireSmoke owns both sets of datablocks.

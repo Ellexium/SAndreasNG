@@ -69,7 +69,7 @@ local function copyInto(out,v)
 end
 function M.new(closureSwing,closureRenderer,closureHeld)
   local P={wheelVisuals={},wheelInnerParents={},tankWheelRenderScratch={},wheelRenderScratch={},wheelSpin={0,0,0,0},
-    closurePresentation={},renderPose=nil,visualRevealFrames=0,
+    closurePresentation={},renderPose=nil,visualRevealFrames=0,wheelAV={},
     manualDamageWarmupFrame=false,visualMode='none',upgradeBasis={},
     axleFlags=-1,frontAxleMode='upright',rearAxleMode='upright',
     frontAxleReverse=false,rearAxleReverse=false}
@@ -87,6 +87,8 @@ function M.new(closureSwing,closureRenderer,closureHeld)
     P.tankWheelRenderScratch={}
     P.wheelRenderScratch={}
     P.wheelVisualMounts=nil
+    P.wheelSlots=nil
+    P.wheelBlurVisible=false
     P.articulatedTurret=nil
     P.turretMeshes=nil
     P.steeringVisual=nil
@@ -108,6 +110,8 @@ function M.new(closureSwing,closureRenderer,closureHeld)
     P.steeringAxis=result.steeringAxis
     P.wheelVisualMounts=result.wheelVisualMounts
     P.wheelVisuals=result.wheelVisuals
+    P.wheelSlots=result.wheelSlots
+    P.wheelBlurVisible=false
     P.wheelInnerParents=result.wheelInnerParents or {}
     P.visualRevealFrames=2
     P.visualMode=result.visualMode
@@ -121,6 +125,7 @@ function M.new(closureSwing,closureRenderer,closureHeld)
   end
   function P.resetMotion()
     P.wheelSpin={0,0,0,0}
+    P.wheelAV={}
     P.renderPose=nil
   end
   function P.clearDescriptor()
@@ -144,11 +149,14 @@ function M.new(closureSwing,closureRenderer,closureHeld)
       local front=i==1 or i==3
       local steering=(front and frontSteering) or (not front and rearSteering)
       local contact=contacts and contacts[i]
+      local av=0
       if not (resting and noDrive and contact and contact.hit and not steering) then
         local radius=(wheelRadii and wheelRadii[i]) or activeVehicle.radius
         local speed=tread and tread[i] or 0
-        P.wheelSpin[i]=((P.wheelSpin[i] or 0)+(speed/math.max(radius,0.1))*dt)%TWO_PI
+        av=speed/math.max(radius,0.1)
+        P.wheelSpin[i]=((P.wheelSpin[i] or 0)+av*dt)%TWO_PI
       end
+      P.wheelAV[i]=av
     end
   end
   function P.preRenderStart(visual,manualHybridCar)
@@ -300,7 +308,7 @@ local function updateWheelVisual(wheelId,pose,state,contacts,manualHybridCar)
       other.x,other.y,other.z=other.x+u.x*shift,other.y+u.y*shift,other.z+u.z*shift
     end
     local pairLeft,pairRight=left and center or other,left and other or center
-    if not scratch.axle then scratch.axle={{},{},{},{}} end
+    if not scratch.axle then scratch.axle={scratch.x,scratch.y,scratch.z,{}} end
     local _,x,y,z=rearRigidAxle.basis(pairLeft,pairRight,f,r,spin,scratch.axle)
     if baseId>=5 then
       local offset=activeVehicle.hybrid.middleAxle.forwardOffsetMeters or 0
@@ -346,6 +354,7 @@ local function updateWheelVisual(wheelId,pose,state,contacts,manualHybridCar)
 end
 
 function P.updateVisual(state,visual,manualHybridCar,contacts,accumulator,rawPhysicsPresentation,pose)
+  P.wheelBlurVisible=false
   if not visual or not state then return end
   pose=pose or P.buildRenderPose(state,accumulator,rawPhysicsPresentation,P.renderScratch)
   P.renderPose=pose
@@ -388,6 +397,7 @@ function P.updateVisual(state,visual,manualHybridCar,contacts,accumulator,rawPhy
   -- Native actor becomes the only visible/transformed *stationary* body at >=50m.
   -- At closer range publish fresh detailed transforms before revealing PMs.
   if not shell then
+    P.wheelBlurVisible=P.visualRevealFrames<=0
     setObjectBasis(visual,bodyPos,xAxis,yAxis,pose.up)
     if P.steeringVisual then
       local pos,wx,wy,wz=steeringWheel.pose(bodyPos,xAxis,yAxis,pose.up,
@@ -427,6 +437,29 @@ function P.updateVisual(state,visual,manualHybridCar,contacts,accumulator,rawPhy
     for _,wheel in pairs(P.wheelVisuals) do if wheel then wheel:setHidden(hide) end end
   end
 end
+  -- Read the exact already-presented PM basis, including suspension, steering,
+  -- camber, stock/upgrade offsets and inner tire offsets. No engine queries.
+  -- Global pause leaves wheelAV intact; SpinBlur owns visual timing and its pause latch.
+  function P.eachSpinBlurWheel(actorId,emit)
+    if not P.wheelBlurVisible or not P.renderPose then return end
+    local tank=activeVehicle.tankRoadwheels
+    local scratchById=tank and P.tankWheelRenderScratch or P.wheelRenderScratch
+    local pose=P.renderPose
+    for id,slot in ipairs(P.wheelSlots) do
+      local scratch=scratchById[id]
+      if scratch and P.wheelVisuals[id] then
+        local base=slot.parent or id
+        local physical=tank and base or (base==5 and 2 or (base==6 and 4 or base))
+        local p,x,y,z,o=scratch.center,scratch.x,scratch.y,scratch.z,slot.offset
+        local cx=p.x+x.x*o.x+y.x*o.y+z.x*o.z
+        local cy=p.y+x.y*o.x+y.y*o.y+z.y*o.z
+        local cz=p.z+x.z*o.x+y.z*o.y+z.z*o.z
+        local sign=slot.side=='left' and 1 or -1
+        emit(actorId,slot,cx,cy,cz,x.x*sign,x.y*sign,x.z*sign,
+          (P.wheelBlurFrozen and 0 or (P.wheelAV[physical] or 0))*sign,pose)
+      end
+    end
+  end
   P.setObjectBasis=setObjectBasis
   return P
 end

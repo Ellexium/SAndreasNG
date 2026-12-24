@@ -2,19 +2,18 @@
 -- The caller continues to own vehicle-specific input maps and key release.
 local M={}
 
--- New Ellexium releases publish a namespaced capability. Older cameras still
--- advertise the original flag. Do not load a camera just to query availability.
-function M.hasEllexiumSupport()
-  local api=extensions and extensions.ellexiumOrbitCommands
+-- Query the current orbit capability without loading the camera.
+function M.hasOrbitSupport()
+  local api=extensions and extensions.isExtensionLoaded('envTrafficOrbitCommands') and extensions.envTrafficOrbitCommands
   if api and type(api.supportsEnvTraffic)=='function' then
     return api.supportsEnvTraffic()==true
   end
-  return _G.ellexiumOrbitEnvTrafficSupport==true
+  return false
 end
 
 function M.attach(camera,missingCameraMessage,missingApiMessage)
   local ok,err=pcall(function()
-    local loaded,ctor=pcall(require,'core/cameraModes/ellexiumOrbit')
+    local loaded,ctor=pcall(require,'core/cameraModes/envTrafficOrbit')
     if not loaded or type(ctor)~='function' then error(missingCameraMessage) end
     if not commands or not commands.setGameCamera or not core_camera or not core_camera.setByName then
       error(missingApiMessage)
@@ -22,7 +21,7 @@ function M.attach(camera,missingCameraMessage,missingApiMessage)
     camera.prevFree=commands.isFreeCamera and commands.isFreeCamera() or false
     camera.prevName=core_camera.getActiveCamName and core_camera.getActiveCamName() or nil
     commands.setGameCamera()
-    core_camera.setByName(0,'ellexiumOrbit',true)
+    core_camera.setByName(0,'envTrafficOrbit',true)
   end)
   if not ok then camera.error=tostring(err);return false,camera.error end
   camera.enabled=true;camera.error=nil

@@ -50,7 +50,7 @@ function M.render()
   }) do
     if im.Button((wheelMode==choice[1] and '[X] ' or '[ ] ')..choice[2]..'##wheelMode_'..choice[1]) then
       local ok,reason=envTraffic.setWheelSizingMode(choice[1])
-      handlingError=ok and nil or reason
+      if ok then handlingError=nil else handlingError=reason end
       if ok then wheelMode=choice[1] end
     end
     im.SameLine()
@@ -80,7 +80,7 @@ function M.render()
       im.TextUnformatted(current and 'Overrides exist for this handling ID.' or 'No override yet: effective values inherit global tuning.')
       if current and im.Button('Remove all overrides for this ID##handlingClearModel') then
         local ok,err=envTraffic.clearHandlingTuningModel(rawId)
-        handlingError=ok and nil or err
+        if ok then handlingError=nil else handlingError=err end
       end
     end
   end
@@ -120,7 +120,7 @@ function M.render()
             else
               ok=false;err='Please enter a valid GTA handling ID first'
             end
-            handlingError=ok and nil or err
+            if ok then handlingError=nil else handlingError=err end
           end
           if item.hint and im.IsItemHovered and im.IsItemHovered() and im.SetTooltip then
             im.SetTooltip(item.hint)
@@ -130,7 +130,7 @@ function M.render()
             if modelValue~=nil then
               if im.Button('Inherit##handlingInherit_'..item.id) then
                 local ok,err=envTraffic.clearHandlingTuningModel(rawId,item.id)
-                handlingError=ok and nil or err
+                if ok then handlingError=nil else handlingError=err end
               end
             else
               im.TextUnformatted('(global)')
@@ -190,7 +190,7 @@ function M.render()
   if handlingEditMode=='global' then
     if im.Button('Reset all global handling interpretation to V266.6 defaults') then
       local ok,err=envTraffic.resetHandlingTuningGlobal()
-      handlingError=ok and nil or err
+      if ok then handlingError=nil else handlingError=err end
     end
   end
   if handlingError then im.TextUnformatted('Handling save error: '..tostring(handlingError)) end

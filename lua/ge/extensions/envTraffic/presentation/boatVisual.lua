@@ -30,7 +30,7 @@ local function materialFallback(tag,color)
   m:setField('roughnessFactor',0,'0.35')
   m:setField('metallicFactor',0,'0.32')
   m:setField('doubleSided',0,'1')
-  materials.tagMotionBlur(m)
+  materials.tagMotionBlur(m,7)
   m.canSave=false;m:registerObject(name);m:flush();m:reload()
   return name
 end

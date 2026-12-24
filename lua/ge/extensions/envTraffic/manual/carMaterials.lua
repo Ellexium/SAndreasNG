@@ -1,6 +1,7 @@
 -- Per-GELua-car ProceduralMesh material ownership.
 -- Cache the converter definitions by model, but own all runtime materials by instance.
 local vehicleMaterials=require('envTraffic/presentation/materials')
+local identity=require('envTraffic/presentation/materialIdentity')
 local wheelGeometry=require('envTraffic/presentation/wheels')
 local glow=require('envTraffic/presentation/vehicleLighting')
 local glass=require('envTraffic/presentation/glassTint')
@@ -37,7 +38,7 @@ function M.new(instanceId,plate)
     mat:setField('roughnessFactor',0,'0.72')
     mat:setField('metallicFactor',0,'0.0')
     mat:setField('doubleSided',0,'1')
-    vehicleMaterials.tagMotionBlur(mat)
+    vehicleMaterials.tagMotionBlur(mat,7)
     mat.canSave=false
     mat:registerObject(fallbackName)
     owned[fallbackName]=true
@@ -60,7 +61,7 @@ function M.new(instanceId,plate)
     return nativeDefs
   end
 
-  local function resolveMaterial(name)
+  local function resolveMaterial(name,wheel,sentinelOverride)
     name=tostring(name or '')
     if name==wheelGeometry.TIRE or name==wheelGeometry.RIM then
       return wheelGeometry.ensureMaterial(name,
@@ -82,7 +83,20 @@ function M.new(instanceId,plate)
     local rgb=slot and paintColors and (paintColors[slot] or paintColors[1])
     local runtimeName='envTraffic_manual_'..model..'_'..name:gsub('[^%w_]','_')..suffix
     local finish=customFinish or (definition and definition.hybrid and definition.hybrid.nativePaintFinish)
-    local result=vehicleMaterials.register(runtimeName,plate.override(def),owned,runtime,rgb,finish,nil,nil,true) or ensureFallback()
+    local targets=definition.hybrid and definition.hybrid.nativePaintTargets
+    local target=targets and targets[name:match('^base_(.+)$') or name]
+    local bodyPaint=sentinelOverride
+    if wheel or bodyPaint==nil then
+      local evidence=identity.forModel(definition.hybrid,loadSource(),nativeDefs)
+      bodyPaint=target~=nil or identity.motionBlurSentinel(def,nil,evidence)==3
+    end
+    if wheel then
+      if bodyPaint then runtimeName=runtimeName..'_wheel' end
+      bodyPaint=false
+    elseif sentinelOverride~=nil then
+      runtimeName=runtimeName..(sentinelOverride and '_atlasTrim' or '_geometryGreen')
+    end
+    local result=vehicleMaterials.register(runtimeName,plate.override(def),owned,runtime,rgb,finish,nil,nil,true,nil,bodyPaint) or ensureFallback()
     if plate.isPlateMaterial(def) then plateBindings[result]=def end
     if slot then paintBindings[result]=def end
     if glass.hasGlass(def) then
@@ -110,7 +124,7 @@ function M.new(instanceId,plate)
     if not record then record={materials={},slots={},remaps={}};panelBindings[id]=record end
     return record
   end
-  local function panelMaterial(id,source)
+  local function panelMaterial(id,source,sentinelOverride)
     local originals=loadSource()
     local native=loadNative()
     local def=type(native)=='table' and native[source]
@@ -125,7 +139,7 @@ function M.new(instanceId,plate)
     local slot=target and target.slot or (authored and vehicleMaterials.paintSlot(authored))
     local remapIndex,remapPath=remapStage(def)
     if not remapIndex then remapIndex,remapPath=remapStage(authored) end
-    if not def or (not slot and not remapIndex) then return resolveMaterial(source) end
+    if not def or (not slot and not remapIndex) then return resolveMaterial(source,nil,sentinelOverride) end
     -- The native palette bakes the vehicle colour into its factors. Restore
     -- the GTA source's untinted factor only on the selected paint-bearing stage.
     if target or def~=authored then
@@ -151,12 +165,18 @@ function M.new(instanceId,plate)
       def=copy
     end
     local record=panelRecord(id)
-    if record.materials[source] then return record.materials[source].name end
-    local name='envTraffic_panel_'..model..'_'..id..'_'..source:gsub('[^%w_]','_')..suffix
+    local variant=sentinelOverride==nil and '' or (sentinelOverride and '_geometryRed' or '_geometryGreen')
+    local key=source..variant
+    if record.materials[key] then return record.materials[key].name end
+    local name='envTraffic_panel_'..model..'_'..id..'_'..source:gsub('[^%w_]','_')..suffix..variant
+    local bodyPaint=sentinelOverride
+    if bodyPaint==nil then
+      bodyPaint=identity.motionBlurSentinel(def,nil,identity.forModel(definition.hybrid,loadSource(),nativeDefs))==3
+    end
     local result=assert(vehicleMaterials.register(name,plate.override(def),owned,runtime,paintColors,
-      customFinish or (definition.hybrid and definition.hybrid.nativePaintFinish),nil,nil,true),
+      customFinish or (definition.hybrid and definition.hybrid.nativePaintFinish),nil,nil,true,nil,bodyPaint),
       'Cannot create GELua panel material '..name)
-    record.materials[source]={name=result,def=def}
+    record.materials[key]={name=result,def=def}
     if plate.isPlateMaterial(def) then plateBindings[result]=def end
     if glass.hasGlass(def) then
       glassBindings[result]=def
@@ -173,6 +193,17 @@ function M.new(instanceId,plate)
     end
     return result
   end
+  local function opaqueEligible(source,panelId)
+    local originals=loadSource()
+    local authored=originals and originals[source]
+    local native
+    if not authored or panelId then native=loadNative() end
+    local def=authored or (native and native[source])
+    if not def then return false end
+    local translucent=def.translucent
+    return translucent~=true and translucent~=1 and translucent~='1' and translucent~='true'
+  end
+
   local function glowEntry(source)
     local existing=glowEntries[source]
     if existing then return existing end
@@ -243,7 +274,7 @@ function M.new(instanceId,plate)
       end
     end
   end
-  function owner.panelMaterial(id,source) return panelMaterial(id,source) end
+  function owner.panelMaterial(id,source,sentinelOverride) return panelMaterial(id,source,sentinelOverride) end
   function owner.panelInfo(id)
     local r=panelBindings[id]
     local slots={}
@@ -271,7 +302,8 @@ function M.new(instanceId,plate)
       mat:flush();mat:reload()
     end
   end
-  function owner.resolve(name) return resolveMaterial(name) end
+  function owner.resolve(name,wheel,sentinelOverride) return resolveMaterial(name,wheel,sentinelOverride) end
+  owner.opaqueEligible=opaqueEligible
   function owner.glowEntry(name) return glowEntry(name) end
   function owner.glowCount() return glowCount end
   function owner.updateGlow(braking,reversing,headlights,left,right,foglights)

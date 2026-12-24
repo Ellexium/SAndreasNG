@@ -1,8 +1,8 @@
--- Ellexium Orbit camera ownership for one standalone GELua car.
+-- SAndreas Orbit camera ownership for one standalone GELua car.
 local M={}
-M.hasEllexiumSupport=require("envTraffic/manual/cameraAttachment").hasEllexiumSupport
+M.hasOrbitSupport=require("envTraffic/manual/cameraAttachment").hasOrbitSupport
 function M.new()
-  return {enabled=false,mode='ellexium',externalModeName='ellexiumOrbit',
+  return {enabled=false,mode='envTrafficOrbit',externalModeName='envTrafficOrbit',
     savedWasFree=nil,savedCamName=nil,error=nil}
 end
 local function remember(camera)
@@ -29,9 +29,9 @@ function M.setEnabled(camera,value,hasState)
     end
     remember(camera)
     local ok,err=pcall(function()
-      local ctor=require('core/cameraModes/ellexiumOrbit')
+      local ctor=require('core/cameraModes/envTrafficOrbit')
       if type(ctor)~='function' then
-        error('Ellexium Orbit camera extension must return its constructor')
+        error('SAndreas Orbit camera extension must return its constructor')
       end
       commands.setGameCamera()
       core_camera.setByName(0,camera.externalModeName,true)
@@ -51,7 +51,7 @@ function M.setEnabled(camera,value,hasState)
   return false
 end
 function M.onPlayerSwitched(camera)
-  if camera.enabled and camera.mode=='ellexium' then
+  if camera.enabled and camera.mode=='envTrafficOrbit' then
     camera.enabled=false
     camera.error=nil
     camera.savedWasFree=nil
@@ -61,7 +61,7 @@ function M.onPlayerSwitched(camera)
   return false
 end
 function M.target(camera,pose,chassis,instanceId,viewOnly)
-  if (not viewOnly and not camera.enabled) or camera.mode~='ellexium' or not pose then return nil end
+  if (not viewOnly and not camera.enabled) or camera.mode~='envTrafficOrbit' or not pose then return nil end
   local move=pose.moveSpeed
   local vx,vy,vz=move.x*50,move.y*50,move.z*50
   return {

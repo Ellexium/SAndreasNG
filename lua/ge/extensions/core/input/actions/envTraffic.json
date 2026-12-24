@@ -448,8 +448,9 @@
     "ctx": "tlua",
     "actionMap": "EnvTrafficPlaneController",
     "title": "Toggle Landing Gear (Plane)",
-    "desc": "Switch retractable landing gear to manual control and toggle its requested position.",
-    "onDown": "envTraffic.saPlaneToggleGear(PLAYER)"
+    "desc": "Toggle landing gear, or hold for horizontal VTOL vectoring on the Hydra.",
+    "onDown": "envTraffic.saPlaneGearOrVector(true,PLAYER)",
+    "onUp": "envTraffic.saPlaneGearOrVector(false,PLAYER)"
   },
   "envTraffic_configUndo": {
     "cat": "menuExtra",
@@ -468,5 +469,23 @@
     "onDown": "envTraffic.carConfigHistoryShortcut('redo')",
     "title": "SAndreasNG Configuration: Redo",
     "desc": "Redo customization while the SAndreasNG configuration page is open"
+  },
+  "envTraffic_saPlaneVectorForward": {
+    "cat": "vehicle_specific",
+    "order": 1720,
+    "ctx": "tlua",
+    "actionMap": "EnvTrafficPlane",
+    "title": "Vector Thrust Forward",
+    "desc": "Hold to incrementally change VTOL nozzle angle.",
+    "onChange": "envTraffic.saPlaneSetKey('vectorForward',VALUE,PLAYER)"
+  },
+  "envTraffic_saPlaneVectorVertical": {
+    "cat": "vehicle_specific",
+    "order": 1721,
+    "ctx": "tlua",
+    "actionMap": "EnvTrafficPlane",
+    "title": "Vector Thrust Down",
+    "desc": "Hold to incrementally change VTOL nozzle angle.",
+    "onChange": "envTraffic.saPlaneSetKey('vectorVertical',VALUE,PLAYER)"
   }
 }

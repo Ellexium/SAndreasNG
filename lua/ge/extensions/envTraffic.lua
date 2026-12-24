@@ -6,7 +6,7 @@
 local M = {}
 M.dependencies={"core_input_actionFilter"}
 local TAG = "EnvTraffic"
-M.hasEllexiumSupport=require("envTraffic/manual/cameraAttachment").hasEllexiumSupport
+M.hasOrbitSupport=require("envTraffic/manual/cameraAttachment").hasOrbitSupport
 
 local pmMaterialFirst=require("envTraffic/presentation/pmMaterialFirst")
 M.pmCollision=require("envTraffic/presentation/pmCollision")
@@ -15,6 +15,7 @@ M._pauseHighlight=require('envTraffic/ui/pauseVehicleHighlight')
 M._carConfigLauncher=require('envTraffic/ui/carConfigLauncher')
 M._carConfigSession=require('envTraffic/ui/carConfigSession')
 local saBrick = require("envTraffic/manual/manualVehicle")
+M.setGeometryExpansionAngle=require("envTraffic/manual/manualCarVisualBuilder").setGeometryExpansionAngle
 local manualCapture=require("envTraffic/diagnostics/manualCollisionCapture")
 local worldCapture=require("envTraffic/diagnostics/worldCollisionCapture")
 local carrierCapture=require('envTraffic/diagnostics/carrierCapture')
@@ -29,6 +30,16 @@ local geLua=require("envTraffic/manual/geLuaRegistry")
 local materialMotionBlur=require("envTraffic/presentation/materialMotionBlur")
 M.onMaterialMotionBlurAcquire=materialMotionBlur.onMaterialMotionBlurAcquire
 local controlCarrier=require('envTraffic/manual/controlCarrier')
+-- Optional GE-only pull interface. Actor IDs are local to this registry.
+function M.eachSpinBlurWheel(emit,playerOnly)
+  if not M._mapActive or M.pmCollision.active then return end
+  if playerOnly then
+    local e=controlCarrier.controlledEntry(geLua)
+    if e and e.kind=='car' then e.instance.eachSpinBlurWheel(e.id,emit) end
+  else
+    geLua.eachSpinBlurWheel(emit)
+  end
+end
 M._splitGround=require('envTraffic/manual/splitGroundControl')
 M._carrierCamera=require('envTraffic/manual/carrierCameraLifecycle')
 M._actionMasks=require('envTraffic/manual/playerActionMasks')
@@ -346,7 +357,7 @@ local function detachTrafficCamera(restore)
 end
 
 function M.getRemoteViewAnchor()
-  if remoteView and not commands.isFreeCamera() and core_camera.getActiveCamName()=='ellexiumOrbit' then
+  if remoteView and not commands.isFreeCamera() and core_camera.getActiveCamName()=='envTrafficOrbit' then
     return remoteView.kind,remoteView.id
   end
 end
@@ -486,12 +497,25 @@ function M.getWaterAt(x,y,z) return terraEnvironment.waterAt(x,y,z) end
 function M.getManualWaterProbe() return saBrick.getWaterProbe() end
 function M.reloadTerrainIndex() return terraEnvironment.reload('terrain') end
 
+M._worldEditor=require("envTraffic/presentation/worldEditor")
 function M.onEditorActivated()
   if not M._mapActive then return end
   terraEnvironment.reload('terrain')
   terraEnvironment.reload('water')
+  M._worldEditor.open(geLua,trafficWorkers,saFleet)
 end
-M.onEditorDeactivated=M.onEditorActivated
+function M.onEditorObjectSelectionTransformChanged()
+  M._worldEditor.restoreScales()
+end
+function M.onEditorInspectorFieldChanged(ids,fieldName)
+  if fieldName=="scale" then M._worldEditor.restoreScales(ids) end
+end
+function M.onEditorDeactivated()
+  M._worldEditor.close(true)
+  if not M._mapActive then return end
+  terraEnvironment.reload('terrain')
+  terraEnvironment.reload('water')
+end
 function M.setTerrainHoleExclusion(v) return terraEnvironment.setEnabled(v) end
 function M.getTerrainAt(x,y) return terraEnvironment.getTerrainAt(x,y) end
 -- UI-only: query Terra at existing wheel-ground positions, never perform
@@ -690,7 +714,7 @@ function M.getSnapshot(fields)
       or {active=false,headlightsOn=false,foglightsOn=false,indicator='off'}
   end
   return {
-    version="V1484",
+    version="V1572",
     trafficSimulationSpeed=trafficSimulationSpeed,
     nativePlayerCollision=(full or fields.nativePlayerCollision) and {atlas=playerAtlasCollision.getStatus(),workers=saFleet.getAtlasCollisionStatus()} or nil,
     triangleDebug=(full or fields.triangleDebug) and M.liveTriangleDebug.status() or nil,
@@ -738,6 +762,8 @@ function M.getSnapshot(fields)
       atlasPredictionMaxDistanceM=playerAtlasCollision.getPredictionMaxDistanceM(),
       atlasGhostShellEnabled=playerAtlasCollision.isGhostShellEnabled(),
       atlasVisualAlignmentEnabled=saFleet.isAtlasVisualAlignmentEnabled(),
+      atlasDetailedSurfaceEnabled=saFleet.isAtlasDetailedSurfaceEnabled(),
+      atlasComponentSurfacesEnabled=saFleet.isAtlasComponentSurfacesEnabled(),
       atlasSaSweepEnabled=saFleet.isAtlasSaSweepEnabled(),
       atlasSaSweepScale=saFleet.getAtlasSaSweepScale(),
       atlasSaSweepCurve=saFleet.getAtlasSaSweepCurve(),
@@ -776,7 +802,7 @@ function M.status()
     fleet.count or 0,
     brick.active and "ACTIVE" or "off",
     brick.cameraEnabled and "attached" or "off",
-    tostring(brick.cameraMode or "ellexium")
+    tostring(brick.cameraMode or "envTrafficOrbit")
   )
   logI(msg)
   return msg
@@ -816,6 +842,7 @@ function M.onWorldReadyState(state)
 end
 
 function M.onClientPreEndMission()
+  M._worldEditor.close(false)
   M._dedicatedVehicleOrder=nil
   M.closeCarConfigView()
   M._mapActive=false;M._nativeDelete.clear();vehicleCycler.cancelNativeHandoff()
@@ -824,6 +851,7 @@ function M.onClientPreEndMission()
 end
 
 function M.onClientEndMission()
+  M._worldEditor.close(false)
   require('envTraffic/presentation/lod').invalidateCameraLayout()
   M._dedicatedVehicleOrder=nil
   M._carConfigLauncher.clear()
@@ -1125,7 +1153,7 @@ function M.onExtensionLoaded()
   syncManualAudio()
   M._splitAudioRecovery.start()
   guihooks.trigger('EnvTrafficSplitScreenChanged',M.selectorSplitActive()==true)
-  logI("EnvTraffic V1484 loaded")
+  logI("EnvTraffic V1572 loaded")
 end
 
 local function processCarrierSwitch(dt)
@@ -1390,7 +1418,7 @@ function M.onDragDataSet(data)
   local kind,id=controlCarrier.getDrivingTarget(carrierId)
   if kind~='gelua' then return end
   local entry=geLua.get(id)
-  if not entry or entry.kind~='car' then return end
+  if not entry then return end
   local missionId=gameplay_missions_missionManager.getForegroundMissionId()
   if not missionId then return end
   local mission=gameplay_missions_missions.getMissionById(missionId)
@@ -1528,6 +1556,7 @@ end
 
 
 function M.onUpdate(realDt,simDt)
+  if M._worldEditor.active() then return end
   if not M._mapActive then return end
   M.pmCollision.onUpdate(realDt)
   if M.pmCollision.active then
@@ -1574,7 +1603,7 @@ function M.onUpdate(realDt,simDt)
       M._carrierCamera.advance(realDt or simDt or 0,M._carConfigSession.soloPlayer)
       if M._carConfigSession.cameraRestore then M._carConfigSession.observeCamera() end
     end
-    materialMotionBlur.update(realDt or simDt or 0,geLua.count()>0)
+    materialMotionBlur.update(realDt or simDt or 0,geLua.count()>0 or (controlCarrier.targetType()=='traffic' and controlCarrier.isSelected()),controlCarrier)
   end
   if resetAllPending then
     resetAllPending=false
@@ -1805,6 +1834,7 @@ local function presentManualVehicleAudio(e)
 end
 
 function M.onPreRender(dtReal,dtSim)
+  if M._worldEditor.active() then return end
   if not M._mapActive then return end
   if M.pmCollision.active then return end
   local outro=missionVehicle.outro()
@@ -1929,7 +1959,7 @@ function M.onPreRender(dtReal,dtSim)
 end
 
 -- V028M handoff behavior retained: switching the real BeamNG player vehicle
--- releases only the external Ellexium target attachment. Traffic keeps running.
+-- releases only the external SAndreas Orbit target attachment. Traffic keeps running.
 function M._vluaAtlasPlayerImpulse(carrierId,vehicleId,generation,serial,rows)
   local accepted,guardDecisions=playerAtlasCollision.onImpulse(vehicleId,generation,serial,rows,carrierId)
   crashSnapshot.onWorkerImpulse(carrierId,vehicleId,generation,serial,rows,accepted,guardDecisions)
@@ -2055,7 +2085,7 @@ function M.onVehicleSwitched(oldId,newId,playerId)
   if saBrick and saBrick.onPlayerVehicleSwitched then
     pcall(saBrick.onPlayerVehicleSwitched)
   end
-  if keepView and not nativeOwnsCamera then core_camera.setByName(0,'ellexiumOrbit',true) end
+  if keepView and not nativeOwnsCamera then core_camera.setByName(0,'envTrafficOrbit',true) end
   if leftCarrier then M._refreshControlLegend(true) end
 end
 
@@ -2764,7 +2794,7 @@ local function applyCameraIntent(wasFree,kind,id)
   if wasFree and not before then commands.setFreeCamera()
   elseif wasFree==false and before then
     commands.setGameCamera()
-    if kind=='gelua' then core_camera.setByName(0,'ellexiumOrbit',true) end
+    if kind=='gelua' then core_camera.setByName(0,'envTrafficOrbit',true) end
   end
   log('I','EnvTraffic.CameraHandoff',string.format('SELECT kind=%s id=%s desiredFree=%s beforeFree=%s actual=%s free=%s',
     kind,tostring(id),tostring(wasFree),tostring(before),tostring((core_camera.getActiveCamName(0))),tostring((commands.isFreeCamera()))))
@@ -2967,7 +2997,7 @@ function M.selectKeepView(kind,id)
     anchor.aimLock=true
     remoteView=anchor
     commands.setGameCamera()
-    core_camera.setByName(0,'ellexiumOrbit',true)
+    core_camera.setByName(0,'envTrafficOrbit',true)
   end
   return true
 end
@@ -3811,8 +3841,7 @@ function M.pauseManageAction(action,key)
       if not result or result.success~=true then return false,'Native configuration navigation declined' end
       return true
     elseif action=='repair' then
-      if pursuit then return M.selectorRepairGELua(id) end
-      if kind=='gelua' then return M.geLuaRepair(id) end
+      if kind=='gelua' then return M.selectorRepairGELua(id) end
       return M.nativeVehicleRepair(id)
     elseif action=='respawn' then
       if kind=='gelua' then return M.geLuaReset(id) end
@@ -3904,7 +3933,7 @@ end
     if not view then return end
     if remoteView==view then
       remoteView=nil
-      if restore and not commands.isFreeCamera() and core_camera.getActiveCamName()=='ellexiumOrbit' then
+      if restore and not commands.isFreeCamera() and core_camera.getActiveCamName()=='envTrafficOrbit' then
         remoteView=previousView
         if previousCam then core_camera.setByName(0,previousCam,true) end
       end
@@ -3913,7 +3942,7 @@ end
   end
   local function viewActive()
     return view~=nil and remoteView==view and not commands.isFreeCamera()
-      and core_camera.getActiveCamName()=='ellexiumOrbit' and view.aimLock
+      and core_camera.getActiveCamName()=='envTrafficOrbit' and view.aimLock
   end
   local function reconcileView()
     if not view then return false end
@@ -4016,14 +4045,14 @@ end
     if sightSamples<15 then return end
     sightSamples=0
     -- Optional external camera extension; do not hijack the native camera when absent.
-    local loaded,ctor=pcall(require,'core/cameraModes/ellexiumOrbit')
+    local loaded,ctor=pcall(require,'core/cameraModes/envTrafficOrbit')
     if not loaded or type(ctor)~='function' then cameraUnavailable=true;return end
     previousCam=core_camera.getActiveCamName()
     previousView=remoteView
     view={kind='gelua',id=pursuitId,aimLock=true,playerKind=kind,playerId=id,drivenNativeId=kind=='native' and id or nil}
     remoteView=view
     commands.setGameCamera()
-    core_camera.setByName(0,'ellexiumOrbit',true)
+    core_camera.setByName(0,'envTrafficOrbit',true)
   end
   function M._releasePursuitCamera(restore) releaseView(restore) end
   function M._pursuitRemoved(kind,id)
@@ -4050,7 +4079,7 @@ end
       respawnRemaining=disabled and mode and respawnAge and math.max(0,math.ceil(respawnDelay-respawnAge))}
     if not liveOnly then
       state.range,state.autoRespawn,state.respawnDelay=activationRange,autoRespawn,respawnDelay
-      state.cameraAvailable=M.hasEllexiumSupport()
+      state.cameraAvailable=M.hasOrbitSupport()
     end
     return state
   end
@@ -4149,7 +4178,8 @@ end
       return false
     end
     local forward={x=fx,y=fy,z=0}
-    local placement={pos=p,forward=forward}
+    -- Pursuit deployments share the original Hunter flying handling; base handling stays model-owned.
+    local placement={pos=p,forward=forward,pursuitFlyingHandling='$ HUNTER 0.55 0.50 -0.0005 0.005 0.01 0.001 1.0 0.001 1.0 0.5 0.001 0.2 1.0 0.2 0.9985 0.992 0.992 0.992 2.0 2.0 7.0'}
     if wreck then
       local lod=require('envTraffic/presentation/lod')
       local pos,reason=heliNavigation.findAirSpawn(bounds,p,forward,occupied,function(q,r)
@@ -4329,6 +4359,10 @@ end
 function M.saPlaneSetKey(name,value,player)
   local e=M._flightEntry(player)
   return e and (e.kind=='plane' or e.kind=='hovercraft' or e.kind=='boat') and e.instance.setKey(name,value) or false
+end
+function M.saPlaneGearOrVector(down,player)
+  local e=M._flightEntry(player)
+  return e and e.kind=='plane' and e.instance.gearOrVector(down) or false
 end
 function M.saPlaneToggleGear(player)
   local e=M._flightEntry(player)
@@ -4975,7 +5009,7 @@ function M.saTrafficGetWorldCaptureSelection()
   if commands and commands.isFreeCamera and commands.isFreeCamera() then return nil end
   if core_camera and core_camera.getActiveCamName then
     local active=core_camera.getActiveCamName()
-    if type(active)=='string' and active~='ellexiumOrbit' then return nil end
+    if type(active)=='string' and active~='envTrafficOrbit' then return nil end
   end
   return id
 end
@@ -5232,6 +5266,8 @@ function M.saTrafficSetPairPredictionEnabled(value)
   if old~=new then savePredictionSettings() end
   return new
 end
+function M.saTrafficGetContactResponse() return playerAtlasCollision.getContactResponse() end
+function M.saTrafficSetContactResponse(key,value) return playerAtlasCollision.setContactResponse(key,value) end
 function M.saTrafficSetAtlasSaSweepEnabled(value)
   local old=saFleet.isAtlasSaSweepEnabled()
   local new=saFleet.setAtlasSaSweepEnabled(value)
@@ -5255,6 +5291,12 @@ function M.saTrafficSetAtlasSaSweepSquish(value)
   local new=saFleet.setAtlasSaSweepSquish(value)
   if old~=new then savePredictionSettings() end
   return new
+end
+function M.saTrafficSetAtlasComponentSurfacesEnabled(value)
+  return saFleet.setAtlasComponentSurfacesEnabled(value)
+end
+function M.saTrafficSetAtlasDetailedSurfaceEnabled(value)
+  return saFleet.setAtlasDetailedSurfaceEnabled(value==true)
 end
 function M.saTrafficSetAtlasVisualAlignmentEnabled(value)
   local old=saFleet.isAtlasVisualAlignmentEnabled()
@@ -5369,10 +5411,10 @@ function M.saTrafficGetInspectorCamera()
   return {carId=trafficCamera.carId,error=trafficCamera.error,
     lineOnlyAttached=previewLineOnlyAttached,
     lineFilterCarId=saFleet.getDebugPreviewCarFilter(),
-    ellexiumAvailable=M.hasEllexiumSupport()}
+    orbitAvailable=M.hasOrbitSupport()}
 end
 function M.saTrafficSetAttachedLineOnly(value)
-  if value and not trafficCamera.carId then return false,'Attach Ellexium to a traffic car first' end
+  if value and not trafficCamera.carId then return false,'Attach SAndreas Orbit to a traffic car first' end
   previewLineOnlyAttached=(not not value)
   updatePreviewLineFilter()
   return true,previewLineOnlyAttached
@@ -5391,7 +5433,7 @@ function M.saTrafficAttachCamera(id)
   if selected then selected.instance.setCameraEnabled(false);M._refreshControlLegend(true) end
   if trafficCamera.carId==id then return true end
   if trafficCamera.carId then
-    -- Already in Ellexium: switching targets does not restart the camera.
+    -- Already in SAndreas Orbit: switching targets does not restart the camera.
     trafficCamera.carId=id
     saFleet.setPopulationProtectedCar(id)
     updatePreviewLineFilter()
@@ -5399,8 +5441,8 @@ function M.saTrafficAttachCamera(id)
   end
   if saBrick.isCameraAttached() then saBrick.setCameraEnabled(false) end
   local ok,err=pcall(function()
-    local loaded,ctor=pcall(require,'core/cameraModes/ellexiumOrbit')
-    if not loaded or type(ctor)~='function' then error('Ellexium Orbit camera is unavailable: '..tostring(ctor)) end
+    local loaded,ctor=pcall(require,'core/cameraModes/envTrafficOrbit')
+    if not loaded or type(ctor)~='function' then error('SAndreas Orbit camera is unavailable: '..tostring(ctor)) end
     if not commands or not commands.setGameCamera or not core_camera or not core_camera.setByName then
       error('BeamNG camera API is unavailable')
     end
@@ -5411,7 +5453,7 @@ function M.saTrafficAttachCamera(id)
     saFleet.setPopulationProtectedCar(id)
     updatePreviewLineFilter()
     commands.setGameCamera()
-    core_camera.setByName(0,'ellexiumOrbit',true)
+    core_camera.setByName(0,'envTrafficOrbit',true)
   end)
   if not ok then
     trafficCamera.error=tostring(err)
@@ -5509,7 +5551,7 @@ function M.saTrafficPlayerCollisionStatus()
     activeTraffic=saFleet.hasActiveTraffic()}
   local lines={string.format('Atlas: %s, native JBeams=%s, displayed=%s, boxes=%s, seq=%s, replies=%s',
     tostring(a.reason),tostring(a.vehicleCount),tostring(a.playerId),tostring(a.boxCount),
-    tostring(a.serial),tostring(a.impulsesReceived))}
+    tostring(a.serial),tostring(a.contactRowsReceived))}
   for id,w in pairs(ws) do
     lines[#lines+1]=string.format('VLUA %s: last native=%s, seq=%s, cars=%s, COL=%s, near=%s, narrow=%s, hit=%s',
       tostring(id),tostring(w.playerId),tostring(w.serial),tostring(w.cars),
@@ -6036,6 +6078,7 @@ function M.onVehicleDestroyed(id)
 end
 
 function M.onExtensionUnloaded()
+  M._worldEditor.close(false)
   vehicleRuntimeSettings.flush()
   M.closeCarConfigView()
   M._carConfigLauncher.clear()
@@ -6111,7 +6154,7 @@ function M.onExtensionUnloaded()
   roadWidthViewer.reset()
   require("envTraffic/traffic/roadPolicy").resetMap()
   M._actionMasks.clear()
-  logI("EnvTraffic V1484 unloaded")
+  logI("EnvTraffic V1572 unloaded")
 end
 
 -- Stable engine hooks: additional timing only during explicit startup captures.

@@ -23,7 +23,7 @@
             <div v-if="row.selectable || row.pursuit" class="actions" :class="{'pursuit-actions': !row.selectable}" @click.stop>
               <BngButton v-if="row.selectable" :accent="ACCENTS.outlined" :disabled="locked" @click.stop="act('clone',row)">Clone</BngButton>
               <BngButton v-if="row.selectable" :accent="ACCENTS.outlined" :disabled="locked" @click.stop="act('respawn',row)">Reset</BngButton>
-              <BngButton :accent="ACCENTS.outlined" :disabled="locked || (!row.pursuit && row.kind !== 'native' && row.kind !== 'car')" @click.stop="act('repair',row)">Repair</BngButton>
+              <BngButton :accent="ACCENTS.outlined" :disabled="locked" @click.stop="act('repair',row)">Repair</BngButton>
             </div>
           </div>
         </div>

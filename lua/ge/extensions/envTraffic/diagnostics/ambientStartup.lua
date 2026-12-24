@@ -221,7 +221,7 @@ function M.run(fn,pool,benchmark,queuedMs)
   end
   serial=(serial or 0)+1;workerAttempt=0
   C=timing.new();expected={};remaining=0
-  report={version=3,build='V1484',nativeActorFactory='direct-staticshape',requestedPool=pool or false,startedAt=os.date('!%Y-%m-%dT%H:%M:%SZ'),
+  report={version=3,build='V1515',nativeActorFactory='direct-staticshape',requestedPool=pool or false,startedAt=os.date('!%Y-%m-%dT%H:%M:%SZ'),
     mission=getMissionFilename(),workerAttempts={},workerWindows={},audioBanks={},callbackTotals={},queuedBeforeCaptureMs=queuedMs,meshDone=false,warmupDone=false,workerDone=false,
     renderFrames={},renderGapByPriorPhase={},renderFrameCount=0,maxRenderFrameDeltaMs=0,
     notes={'Wall clock milliseconds from hptimer:stop(); inclusive scopes overlap their children, selfMs is exclusive of measured children.',

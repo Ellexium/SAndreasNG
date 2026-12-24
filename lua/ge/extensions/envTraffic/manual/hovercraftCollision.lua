@@ -5,13 +5,28 @@ local function makeInstance(instanceId)
 -- GELua hovercraft contacts use the shared COL ground and worker response solvers.
 local M={}
 local core=require('envTraffic/physics/geRuntime')
+local native=require('envTraffic/physics/vortexNative')
+local surface=require('envTraffic/physics/vortexSurface')
+local wheelMaterial=require('envTraffic/physics/wheelMaterial')
+-- Shared EnvTraffic material vocabulary to GTA surface IDs. Snow/ice have no exact native equivalent.
+local gtaSurface={[0]=0,1,6,26,28,9,24,35,24,39}
+local materialRecords={{},{},{},{}}
+local contacts={}
+local scratch={priorState=false}
+local com={x=0,y=0,z=0}
+local nativeState={}
+local function vec() return {x=0,y=0,z=0} end
+local function dot(a,b) return a.x*b.x+a.y*b.y+a.z*b.z end
 local worldCapture=require('envTraffic/diagnostics/worldCollisionCapture')
 local staticWorldCOL=require('envTraffic/physics/staticWorldCOL')
 local surfaceContinuity=require('envTraffic/physics/surfaceContinuity')
 local terra=require('envTraffic/bridge/terraEnvironment')
 local sounds=require('envTraffic/audio/collisionSfx')
 local aircraftResponse=require('envTraffic/manual/aircraftCollisionResponse')
-local springSfx=require('envTraffic/audio/customVehicleSfx')
+local scrapeSfx=require('envTraffic/audio/scrapeSfx')
+local scrapeKey='rigid-hovercraft'..instanceSuffix
+local scrapeSlots={{},{},{},{},{},{},{},{}}
+local scrapeSamples={}
 local abs,max,min,sqrt=math.abs,math.max,math.min,math.sqrt
 local generation=0
 local body,proxy,flight=nil,nil,nil
@@ -29,7 +44,7 @@ local visualWheelState={contacts=landingContacts,wheels=landingWheels}
 local landingCount=0
 local floorScratch={{},{},{},{}}
 local WORLD_INTERVAL=3
-local GTA_DT=50/30
+local GTA_DT=1
 local function terrainHeight(x,y,z)
   if terra.isHole(x,y) then return nil end
   return terra.getSurfaceHeightBelow(x,y,z)
@@ -53,12 +68,25 @@ end
 -- acquisition owns no class-specific wheel/hull/contact response policy.
 local groundOracleContext={core=core,terrainHeight=terrainHeight,
   staticHeight=staticHeight,normalAt=normalAt}
-local groundOracle=require('envTraffic/manual/aircraftGroundOracle').new(groundOracleContext)
-local function convertedHoverHandling(base)
-  local h=core.convertHandlingToGameUnits(base)
-  h.suspensionForce=h.suspensionForce*0.328
-  h.suspensionDamping=h.suspensionDamping*0.5059644256269407
-  return h
+local sampleGround=require('envTraffic/manual/aircraftGroundOracle').new(groundOracleContext)
+local function addScrape(st,x,y,z,nx,ny,nz,source,surfaceId,paint)
+  local c=scrapeSlots[#scrapeSamples+1]
+  if not c then c={};scrapeSlots[#scrapeSlots+1]=c end
+  local dx,dy,dz=x-st.pos.x,y-st.pos.y,z-st.pos.z
+  local r,f,u=st.right,st.forward,st.up
+  c.x,c.y,c.z=x,y,z
+  c.lx,c.ly,c.lz=dx*r.x+dy*r.y+dz*r.z,dx*f.x+dy*f.y+dz*f.z,dx*u.x+dy*u.y+dz*u.z
+  c.nx,c.ny,c.nz=nx,ny,nz
+  c.source,c.surfaceId,c.surfacePaint=source,surfaceId,paint
+  scrapeSamples[#scrapeSamples+1]=c
+end
+local function groundOracle(st,q,lx,ly,lz,radius,wx,wy,wz)
+  local x,y,z,nx,ny,nz=sampleGround(st,q,lx,ly,lz,radius,wx,wy,wz)
+  -- Match the shared COL solver's supporting gap, not predictive contacts.
+  if x and (wz-z)*nz-radius<.035 then
+    addScrape(st,x,y,z,nx,ny,nz,'height')
+  end
+  return x,y,z,nx,ny,nz
 end
 local function pull()
   if not proxy or not flight then return end
@@ -68,7 +96,7 @@ local function pull()
   -- A live base-handling-line edit must also reach the landing springs.
   -- Ground handling uses the standard car parser and unit conversion.
   if s.baseHandling~=body.lastBaseHandling then
-    proxy.handling=convertedHoverHandling(s.baseHandling)
+    proxy.handling=core.convertHandlingToGameUnits(s.baseHandling)
     proxy._envHandlingId=tostring(s.baseHandling.name):lower()
     body.lastBaseHandling=s.baseHandling
   end
@@ -107,13 +135,13 @@ local contactForensics=require('envTraffic/manual/aircraftContactForensics')
 local motion,stageDelta=contactForensics.motion,contactForensics.stageDelta
 local function startForensics(st) return contactForensics.startForensics(st,steps) end
 local endForensics=contactForensics.endForensics
-local function groundPass()
+local function groundPass(oracle)
   groundOracleContext.histories=histories
   groundOracleContext.lookahead=lookahead
   groundOracleContext.flight=flight
   groundOracleContext.steps=steps
   local n=core.constrainCOLGround(proxy,body.definition.collision,
-    floorScratch,{x=0,y=0,z=1},nil,GTA_DT,nil,groundOracle)
+    floorScratch,{x=0,y=0,z=1},nil,GTA_DT,nil,oracle)
   supports=n
   return n
 end
@@ -131,60 +159,112 @@ local function landingNormal(x,y,z,out)
 end
 local function groundWheelPass()
   local st=proxy
+  local h=flight.baseHandling
+  local R,F,U=st.right,st.forward,st.up
+  local c0=st.centreOfMass
+  com.x=R.x*c0.x+F.x*c0.y+U.x*c0.z
+  com.y=R.y*c0.x+F.y*c0.y+U.y*c0.z
+  com.z=R.z*c0.x+F.z*c0.y+U.z*c0.z
+  local n=nativeState
+  n.velocity,n.omega=st.moveSpeed,st.turnSpeed
+  n.frictionVelocity,n.frictionOmega=st.frictionMoveSpeed,st.frictionTurnSpeed
+  n.mass,n.turnMass,n.right,n.forward,n.up=st.mass,st.turnMass,R,F,U
+  local travel=h.suspensionUpperLimit-h.suspensionLowerLimit
+  local radius=travel*.5
   landingCount=0
   for i=1,4 do
-    local wheel=landingWheels[i]
-    local c
-    if wheel then
-      c=core.sampleWheelContact(st,wheel,wheel.radius,i,landingSurface,landingNormal)
-    else
-      c=landingContacts[i]
-      if not c then c={};landingContacts[i]=c end
-      c.hit=false;c.point=nil;c.normal=nil;c.compression=nil
-    end
+    local w=landingWheels[i]
+    local c=core.sampleWheelContact(st,w,w.radius,i,landingSurface,landingNormal)
     landingContacts[i]=c
+    local k=contacts[i]
+    local raw=c.hit and c.compression or 1
+    -- Seaplane-style spherical-cap immersion at the COL underside, using
+    -- Terra's shared wave surface. Each support owns one water query.
+    local x=st.pos.x+R.x*w.x+F.x*w.y+U.x*body.waterBottom
+    local y=st.pos.y+R.y*w.x+F.y*w.y+U.y*body.waterBottom
+    local z=st.pos.z+R.z*w.x+F.z*w.y+U.z*body.waterBottom
+    local water=terra.waterWaveSurfaceAt(x,y,z-radius-.02)
+    local isWater=water and water>z-radius and (not c.hit or water>c.point.z) and U.z>.3
+    k.waterSupport=isWater and true or false
+    if isWater then
+      local depth=min(2*radius,water-z+radius)
+      k.immersion=depth*depth*(3*radius-depth)/(4*radius^3)
+      c.hit=true;c.point=c._point;c.normal=c._normal;c.pointRel=c._pointRel
+      c.point.x,c.point.y,c.point.z=x,y,water
+      c.normal.x,c.normal.y,c.normal.z=0,0,1
+      c.pointRel.x,c.pointRel.y,c.pointRel.z=x-st.pos.x,y-st.pos.y,z-st.pos.z
+      k.fraction=1-k.immersion
+      raw=1-k.immersion*travel/(travel+w.radius);c.compression=raw
+      k.surface=39
+    else
+      if c.hit then
+        k.surface=gtaSurface[wheelMaterial.resolve(materialRecords[i],c.point.x,c.point.y,c.point.z,landingHistory[i] and landingHistory[i].source,steps)]
+      end
+      k.fraction=raw==1 and 1 or native.normalizeFraction(raw,travel,travel+w.radius)
+    end
+    k.height=native.supportHeight(k.height,raw,travel,travel+w.radius,w.z,h.suspensionUpperLimit,false)
+    c.suspensionOffset=k.height-w.z
     local probe=st._envAircraftProbe
     if probe then
-      local row=probe.wheels[i]
-      row.slot=i;row.present=wheel~=nil
-      row.localCenter=wheel and {wheel.x,wheel.y,wheel.z} or nil
-      row.radiusM=wheel and wheel.radius
-      row.hit=c.hit==true
-      row.compression=c.compression
-      row.normal=vec3(c.normal)
-      row.contactPoint=vec3(c.point)
-      row.raycastStart=vec3(c.start)
-      row.raycastEnd=vec3(c.finish)
+      local row=probe.wheels[i];row.hit=c.hit;row.rawFraction=raw;row.compression=k.fraction;row.surfaceId=k.surface;row.water=isWater==true
     end
     if c.hit then
       landingCount=landingCount+1
-      local g=st._worldGroundSupport or {}
-      g.x,g.y,g.z=c.point.x,c.point.y,c.point.z
-      g.nx,g.ny,g.nz=c.normal.x,c.normal.y,c.normal.z
-      g.tick=steps
-      st._worldGroundSupport=g
+      k.normal=c.normal
+      k.P.x,k.P.y,k.P.z=c.pointRel.x,c.pointRel.y,c.pointRel.z
+      k.x,k.y,k.z=k.P.x-com.x,k.P.y-com.y,k.P.z-com.z
+      if not isWater then
+        local g=st._worldGroundSupport or {}
+        g.x,g.y,g.z=c.point.x,c.point.y,c.point.z
+        g.nx,g.ny,g.nz=c.normal.x,c.normal.y,c.normal.z;g.tick=steps
+        st._worldGroundSupport=g
+      end
     end
   end
-  local input=flight and flight.inputs or {}
-  -- A released W pedal applies runway braking when S is also released.
-  -- S is the momentary reverse taxi pedal: brake first, then back up.
-  -- Wheel contact physics handles traction and braking, never airborne drag.
-  local pedal=max(0,min(1,input.throttleUp or 0))
-  local reversePedal=max(0,min(1,input.throttleDown or 0))
-  local wheelSupported=landingCount>0 or flight.grounded==true
-  -- With no pedal pressed, return to the prior automatic ground stop.
-  -- S requests reverse via the shared GTA transmission. The transmission
-  -- first brakes forward travel, then engages reverse once nearly stopped.
-  -- W retains airplane-engine thrust, not duplicated car-engine acceleration.
-  local coastBrake=wheelSupported and pedal<0.01 and reversePedal<0.01 and 0.82 or 0
-  local lv=(st.moveSpeed.x*st.forward.x+st.moveSpeed.y*st.forward.y+st.moveSpeed.z*st.forward.z)*50
-  local drive=wheelSupported and reversePedal>0 and pedal<0.01 and lv>-6.0 and -reversePedal or 0
-  -- Reverse speed is limited without bypassing the wheel contact solver.
-  -- Apply full steering at the wheels; .35 previously reduced 45 deg to ~5.5
-  -- because the common car solver squares its smoothed steering input.
-  core.updateControls(st,drive,coastBrake,wheelSupported and (input.yaw or 0) or 0,false,GTA_DT)
-  core.applyWheelContactStages(st,landingContacts,GTA_DT)
-  springSfx.suspension(landingContacts,st.pos,1/30,'manualAirplane'..instanceSuffix)
+  native.springs(n,contacts,GTA_DT,h.suspensionForce,h.suspensionBias,flight.throttle)
+  -- Sample all wet supports before applying their impulses, avoiding order bias.
+  for i=1,4 do
+    local k=contacts[i]
+    if k.waterSupport then core.getSpeedAt(st,k.P,k.V) end
+  end
+  local waterDamping=2*sqrt(30/radius)
+  for i=1,4 do
+    local k=contacts[i]
+    if k.waterSupport then native.waterSupport(n,k,GTA_DT,waterDamping) end
+  end
+  for i=1,4 do
+    local k=contacts[i]
+    if not k.waterSupport and k.fraction<.99999 then
+      core.getSpeedAt(st,k.P,k.V)
+      k.relative=-dot(k.V,k.normal.z>.35 and k.normal or U)
+    end
+  end
+  for i=1,4 do local k=contacts[i];if k.fraction<.99999 then native.damping(n,k,GTA_DT,h.suspensionDamping,k.relative,false) end end
+  local count=native.contactTimers(contacts,GTA_DT)
+  -- Explicit host policy: ordinary Vortex, dry surface, no wheel transmission.
+  -- Base traction uses the established EnvTraffic full-player conversion;
+  -- native caller f29/f20 and wetness producer remain incompletely recovered.
+  scratch.priorState=false
+  local brake=flight.throttle<0 and dot(st.moveSpeed,F)>=.02 and -flight.throttle*st.handling.brakeDecelerationGame or 0
+  for i=1,4 do
+    local k=contacts[i]
+    if k.timer>0 and k.normal then
+      core.getSpeedAt(st,k.P,k.V)
+      local normal=k.normal
+      local d=dot(F,normal)
+      local f,r=k.F,k.R
+      f.x,f.y,f.z=F.x-d*normal.x,F.y-d*normal.y,F.z-d*normal.z
+      local len=sqrt(dot(f,f))
+      if len>0 then
+        f.x,f.y,f.z=f.x/len,f.y/len,f.z/len
+        r.x,r.y,r.z=f.y*normal.z-f.z*normal.y,f.z*normal.x-f.x*normal.z,f.x*normal.y-f.y*normal.x
+        local bias=i%2==0 and 2*h.suspensionBias or 2-2*h.suspensionBias
+        local grip=native.contactGrip(surface,k.surface,0,h.tractionMultiplier/1000,1,k.fraction,h.suspensionForce,bias,1)
+        native.contactResponse(n,k,GTA_DT,count,i,f,r,k.V,k.P,com,0,brake,grip,h.tractionLoss,h.suspensionAntiDive,flight.throttle,true,scratch)
+      end
+    end
+  end
+  native.resetContactStates(contacts)
   return landingCount
 end
 local function soundAt(x,y,z,impulse,speed,kind)
@@ -194,14 +274,14 @@ function M.suspendForMission()
   generation=generation+1
   body.generation=body.generation+1
   body.serial=0;repliedByCarrier={}
-  springSfx.resetSuspension('manualAirplane'..instanceSuffix)
+  scrapeSfx.remove(scrapeKey)
 end
 function M.reset()
-  springSfx.resetSuspension('manualAirplane'..instanceSuffix)
+  scrapeSfx.remove(scrapeKey)
   body=nil;proxy=nil;flight=nil;repliedByCarrier={};reason='not spawned'
   time,steps,supports,worldContacts=0,0,0,0
   grounded=false;lastWorldPose=nil;histories={};lookahead={};landingHistory={}
-  landingCount=0;landingWheels={};landingContacts={}
+  landingCount=0;landingWheels={};landingContacts={};contacts={};materialRecords={{},{},{},{}}
   visualWheelState.contacts=landingContacts;visualWheelState.wheels=landingWheels
 end
 -- Same ground/suspension/static-COL/worker stages as the helicopter, but
@@ -210,7 +290,7 @@ end
 function M.configure(geometry,s)
   M.reset()
   if type(geometry)~='table' or type(geometry.collision)~='table'
-      or type(geometry.wheels)~='table' or (geometry.wheelCount or 0)<1 then
+      or type(geometry.wheels)~='table' or (geometry.wheelCount or 0)~=4 then
     reason='Catalog aircraft requires Rockstar COL and DFF landing-wheel coordinates'
     return false,reason
   end
@@ -220,7 +300,7 @@ function M.configure(geometry,s)
   generation=generation+1
   local gen=100000000+instanceId*100000+generation
   local base=assert(s.baseHandling,'GTA base handling required for ground physics')
-  local converted=convertedHoverHandling(base)
+  local converted=core.convertHandlingToGameUnits(base)
   local def={collision=geometry.collision,dummies=geometry.dummies,
     halfWidth=geometry.halfWidth,frontExtent=geometry.frontExtent,
     rearExtent=geometry.rearExtent,halfHeight=geometry.halfHeight}
@@ -230,13 +310,17 @@ function M.configure(geometry,s)
   proxy.turnMass=s.turnMass
   for i=1,4 do
     local w=geometry.wheels[i]
-    if w then landingWheels[i]={x=w.x,y=w.y,z=w.z,radius=w.radius} end
+    if not w then return false,"Vortex requires four support dummies" end
+    landingWheels[i]={x=w.x,y=w.y,z=w.z,radius=w.radius}
+    contacts[i]={fraction=1,timer=0,responseState=0,height=w.z,P=vec(),V=vec(),F=vec(),R=vec()}
   end
   def.wheels=landingWheels
   body={generation=gen,serial=0,state=proxy,definition=def,wheelSupport=0,
     isHelicopter=true,isPlane=true,landingWheelCount=geometry.wheelCount,lastBaseHandling=base}
   flight=s;repliedByCarrier={}
-  reason='catalog Rockstar COL, DFF gear, shared ground and collision workers'
+  body.waterBottom=M.bottomOffset()
+  s.aeroLever=geometry.lower[2] -- rear COL lever in host +Y-forward coordinates
+  reason='native Vortex supports, shared COL and collision workers'
   return true
 end
 function M.preStep(dt)
@@ -263,7 +347,7 @@ function M.preStep(dt)
   if evidence then evidence.stages.chassisContacts=stageDelta(before,proxy);before=motion(proxy) end
   groundWheelPass()
   if evidence then evidence.stages.wheels=stageDelta(before,proxy);before=motion(proxy) end
-  groundPass()
+  groundPass(sampleGround)
   if evidence then evidence.stages.hullGround=stageDelta(before,proxy) end
   local rows=proxy._envWorldDamageContacts or {}
   local best,force=nil,0
@@ -277,6 +361,9 @@ function M.preStep(dt)
     soundAt(best[1],best[2],best[3],force,best[7],best[8]==1 and 'underside' or 'body')
   end
   if evidence then endForensics(proxy) end
+  local fv,fw=flight.native.frictionVelocity,flight.native.frictionOmega
+  local pv,pw=proxy.frictionMoveSpeed,proxy.frictionTurnSpeed
+  fv.x,fv.y,fv.z=pv.x,pv.y,pv.z;fw.x,fw.y,fw.z=pw.x,pw.y,pw.z
   push()
 end
 function M.postStep(dt)
@@ -284,7 +371,9 @@ function M.postStep(dt)
   pull()
   local evidence=proxy._envAircraftProbe
   local before=evidence and motion(proxy)
-  local n=groundPass()
+  for i=#scrapeSamples,1,-1 do scrapeSamples[i]=nil end
+  local n=groundPass(groundOracle)
+  scrapeSfx.observeBody(scrapeKey,proxy,#scrapeSamples,0,false,false,.92,scrapeSamples)
   if evidence then
     evidence.stages.postStepHullGround=stageDelta(before,proxy)
     evidence.postStepGroundSupports=n
@@ -294,6 +383,17 @@ function M.postStep(dt)
   if n>0 then flight.lastCollision='ground' end
   push()
 end
+function M.presentScrape(pose) scrapeSfx.presentation(scrapeKey,pose) end
+function M.waterWetFraction()
+  local wet=0
+  for i=1,4 do
+    local k=contacts[i]
+    if k.waterSupport then wet=wet+k.immersion end
+  end
+  return wet*.25
+end
+function M.trailSources() return landingContacts,contacts,materialRecords end
+function M.skirtSupports() return contacts end
 function M.visualWheelState() return visualWheelState end
 function M.snapshot()
   if not body then return nil end
@@ -324,6 +424,7 @@ function M.getDebugCar(model,renderPose)
     ai={workerStatus='MANUAL HOVERCRAFT'},_debugManualAircraft=true,
     _debugAircraftKind='hovercraft',_debugEntityId=instanceId}
 end
+function M.forensics() return proxy and proxy._envAircraftProbe end
 function M.status()
   return {enabled=body~=nil,reason=reason,generation=body and body.generation,
     groundSupports=supports,landingWheelContacts=landingCount,

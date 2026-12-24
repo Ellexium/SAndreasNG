@@ -81,7 +81,7 @@ local function materialFallback(tag,color,matte)
     m:setField('specularStrength',0,'0')
   end
   m:setField('doubleSided',0,'1')
-  materials.tagMotionBlur(m)
+  materials.tagMotionBlur(m,7)
   m.canSave=false;m:registerObject(name);m:flush();m:reload()
   return name
 end

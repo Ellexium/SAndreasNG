@@ -1,16 +1,38 @@
--- Native Atlas pulse executor: aggregated contact forces and optional
--- structural rotational protection at the JBeam physics-step boundary.
+-- Native Atlas blast/prop pulse executor at the JBeam physics-step boundary.
 -- BeamNG node output is applyForceVector(cid, float3).
 
 local M = {}
+local contactAcceleration=require("atlasShared/contactAcceleration")
+local controlledCrumple=require("atlasShared/controlledCrumple")
+local explosionProtection=require("atlasShared/explosionProtection")
+local explosionStructure=require("atlasShared/explosionStructure")
+local structuralProtection=require("atlasShared/structuralProtection")
+local contactProfile=require("atlasShared/contactProfile")
+local propLimit=require("atlasShared/propResponse").limit
+M.getExplosionProtectionStatus=explosionProtection.status
+function M.igniteExplosion()
+  controlledCrumple.suspendForBlast(.25)
+  fire.igniteVehicle()
+  return explosionStructure.detach()
+end
+function M.startCrumple(...)
+  if contactProfile.active then return contactProfile.measure('crumpleSetup',controlledCrumple.start,...) end
+  return controlledCrumple.start(...)
+end
+M.startContactProfile=contactProfile.start
+M.stopContactProfile=contactProfile.stop
+M.getContactProfile=contactProfile.status
+M.clearCrumple=controlledCrumple.clear
+M.getCrumpleStatus=controlledCrumple.status
+M.setContactAcceleration=contactAcceleration.set
+M.clearContactAcceleration=contactAcceleration.clear
+M.getContactAccelerationStatus=contactAcceleration.status
 local impulses = {}
 -- Optional end-to-end impulse tracing, keyed to the original GE reaction ID.
 local traceEnabled=false
 local traceConsumer=nil
 local completed={}
 local forceLimit=0 -- native force cap (shared with recorder metrics)
-local strictEnabled=false
-local strictClamped,strictBeforeNm,strictAfterNm=0,0,0
 -- Diagnostic mode is explicitly opt-in. Native force recording is OFF by
 -- default, including when the Node Snapshot UI is merely open.
 local recorderOn=false
@@ -21,13 +43,11 @@ local recorderNodePeaks={}
 local RECORDER_EVENT_LIMIT=128
 local recorderLastAngular=nil
 -- The live JBeam node API reports vehicle-position-relative nodes in WORLD axes.
--- A sampled structural centroid is shared by the opt-in recorder and strict
--- native torque correction. It is not guaranteed to be the physical COM.
+-- A sampled structural centroid is used by the opt-in recorder; not the physical COM.
 local nativeCaptureClock=0
 local nativeMomentReference=nil
 local nativeReferenceIds=nil
 local nativeReferenceAge=0
-local nativeReferenceValid=false
 local nativeOrientLast=nil
 local nativeAngLast=nil
 local function safeXYZ(a)
@@ -58,28 +78,22 @@ local function buildNativeReferenceIds()
 end
 local function updateNativeReference()
   if not nativeReferenceIds then buildNativeReferenceIds() end
-  if type(obj.getNodePosition)~='function' then
-    nativeReferenceValid=false;return
-  end
   local x,y,z,m=0,0,0,0
   for i=1,#nativeReferenceIds do
     local row=nativeReferenceIds[i]
-    local ok,p=pcall(obj.getNodePosition,obj,row.id)
-    if recorderStats then recorderStats.momentNodeReads=(recorderStats.momentNodeReads or 0)+1 end
-    if ok and safeXYZ(p) then
+    local p=obj:getNodePosition(row.id)
+    recorderStats.momentNodeReads=recorderStats.momentNodeReads+1
+    if safeXYZ(p) then
       x=x+p.x*row.m;y=y+p.y*row.m;z=z+p.z*row.m;m=m+row.m
-    elseif recorderStats then recorderStats.momentNodeFailures=(recorderStats.momentNodeFailures or 0)+1 end
+    else recorderStats.momentNodeFailures=recorderStats.momentNodeFailures+1 end
   end
   if m>0 then
     nativeMomentReference={x/m,y/m,z/m}
-    nativeReferenceValid=true
-  else nativeReferenceValid=false end
+  else nativeMomentReference=nil end
 end
 local function orientationSample(dt,stats)
-  if type(obj.getDirectionVector)~='function' or
-     type(obj.getDirectionVectorUp)~='function' then return end
-  local ok,f,up=pcall(function() return obj:getDirectionVector(),obj:getDirectionVectorUp() end)
-  if not ok or not safeXYZ(f) or not safeXYZ(up) then return end
+  local f,up=obj:getDirectionVector(),obj:getDirectionVectorUp()
+  if not safeXYZ(f) or not safeXYZ(up) then return end
   -- Right vector and unit frame all use the same world axes as node velocities.
   local rx=f.y*up.z-f.z*up.y
   local ry=f.z*up.x-f.x*up.z
@@ -149,7 +163,7 @@ function M.setRecorderCapture(want)
   recorderOn=want==true
   recorderLastAngular=nil
   nativeCaptureClock=0; nativeMomentReference=nil
-  nativeReferenceIds=nil;nativeReferenceAge=0; nativeReferenceValid=false
+  nativeReferenceIds=nil;nativeReferenceAge=0
   nativeOrientLast=nil;nativeAngLast=nil
   recorderResetStats()
   if recorderOn then
@@ -178,25 +192,23 @@ function M.readRecorderFrame()
   result.events=recorderEvents
   result.droppedEvents=recorderDropped
   result.activePulsesAtFrameEnd=#impulses
-  result.forceLimit=forceLimit -- forceLimit forward-declared below
-  result.strictRotationEnabled=strictEnabled
-  result.strictRotationClampedSteps=strictClamped
-  result.strictRotationRemovedAngularImpulseNms=strictBeforeNm-strictAfterNm
+  result.crumple=controlledCrumple.status()
+  result.clusterAcceleration=contactAcceleration.status()
+  result.explosionProtection=explosionProtection.status()
+  result.forceLimit=forceLimit
   result.nativeTimeEndS=nativeCaptureClock
-  result.momentReferenceStatus=nativeReferenceValid and 'sampled' or 'unavailable'
-  if nativeReferenceValid then result.momentReferenceXYZM=nativeMomentReference end
+  result.momentReferenceStatus=nativeMomentReference and 'sampled' or 'unavailable'
+  result.momentReferenceXYZM=nativeMomentReference
   result.referenceNodeCount=nativeReferenceIds and #nativeReferenceIds or 0
   recorderResetStats()
-  strictClamped=0;strictBeforeNm=0;strictAfterNm=0
   return result
 end
 -- Explicit opt-in native VLua -> GE crash recording bridge. No periodic IPC
 -- is initiated by Atlas. EnvTraffic requests each frame while the UI runs.
 function M.sendCrashRecorderFrame(sessionId)
   if not recorderOn then return false end
-  if type(jsonEncode)~='function' or not obj or not obj.queueGameEngineLua then return false end
+  if type(jsonEncode)~='function' then return false end
   local payload=M.readRecorderFrame()
-  if not payload then return false end
   local ok,encoded=pcall(jsonEncode,payload)
   if not ok or type(encoded)~='string' then return false end
   local vid=obj:getID()
@@ -211,8 +223,7 @@ local function speedNow()
   return math.sqrt(v.x*v.x+v.y*v.y+v.z*v.z)
 end
 local function reportExecuted(imp)
-  local vid=0
-  pcall(function() vid=obj:getID() end)
+  local vid=obj:getID()
   obj:queueGameEngineLua(string.format(
     'require("atlasShared/vehicleAtlas").reportReactionExecution(%q,%d,%d,%.12g,%.12g,%.12g,%.12g,%.12g,%.12g,%d,%d,%.12g,%.12g,%.12g)',
     imp.traceConsumer,vid,imp.traceId,imp.jx,imp.jy,imp.jz,
@@ -224,196 +235,13 @@ function M.setReactionTrace(want,consumer)
   traceConsumer=traceEnabled and consumer or nil
 end
 
--- V044G26: reusable per-node force accumulation. Multiple active reaction
--- pulses often address the same 12-node Atlas face patch in the same physics
--- step. BeamNG force application is additive within a step, so sum those
--- contributions first and issue one applyForceVector call per touched node.
+-- Aggregate overlapping pulses into one native force call per touched node.
 local forceX,forceY,forceZ,forceStamp={},{},{},{}
 local touchedNodes={}
 local forceStepStamp=0
 
--- V044G26: BeamNG float3 supports in-place :set(). Reuse one native force
--- vector for every applyForceVector call instead of allocating vec3()+toFloat3()
--- hundreds of thousands of times per capture. applyForceVector consumes the
--- value synchronously, so the same scratch object can be overwritten next call.
+-- applyForceVector consumes the reused float3 synchronously.
 local forceVectorScratch=float3()
-local strictLastFrame=nil
-local strictFrameAge=0
-local strictWX,strictWY,strictWZ=0,0,0
-local strictReady=false
-local strictSupport={}
-local STRICT_MAX_SPEED=4.0 -- rad/s: permit legitimate low-speed impact rotation
-local STRICT_MAX_ACCEL=35.0 -- rad/s^2: cap newly introduced native spin
-local strictMass=1500
-
-local function strictBuildSupport()
-  if not nativeReferenceIds then buildNativeReferenceIds() end
-  strictSupport={}
-  -- Chassis node samples are selected once per native vehicle generation.
-  for i=1,#nativeReferenceIds,2 do
-    local n=nativeReferenceIds[i]
-    strictSupport[#strictSupport+1]={cid=n.id,m=n.m,x=0,y=0,z=0}
-  end
-  strictMass=vehicleMassKg()
-end
-
-function M.setStrictRotationEnabled(enabled)
-  if strictEnabled~=(enabled==true) then
-    strictEnabled=enabled==true
-    strictLastFrame=nil;strictFrameAge=0;strictReady=false
-    strictWX,strictWY,strictWZ=0,0,0
-    if strictEnabled then strictBuildSupport() end
-  end
-end
-
-local function strictSampleAngular(dt)
-  local f=obj:getDirectionVector()
-  local u=obj:getDirectionVectorUp()
-  local rx=f.y*u.z-f.z*u.y
-  local ry=f.z*u.x-f.x*u.z
-  local rz=f.x*u.y-f.y*u.x
-  local old=strictLastFrame
-  strictFrameAge=strictFrameAge+dt
-  if not old then
-    strictLastFrame={f.x,f.y,f.z,u.x,u.y,u.z,rx,ry,rz}
-    strictReady=false
-    strictFrameAge=0
-    return
-  end
-  local changed=(f.x-old[1])^2+(f.y-old[2])^2+(f.z-old[3])^2+
-    (u.x-old[4])^2+(u.y-old[5])^2+(u.z-old[6])^2>1e-12
-  if not changed then
-    if strictFrameAge>0.12 then strictWX,strictWY,strictWZ=0,0,0;strictReady=true end
-    return
-  end
-  local inv=0.5/strictFrameAge
-  local wx=((old[2]*f.z-old[3]*f.y)+(old[5]*u.z-old[6]*u.y)+(old[8]*rz-old[9]*ry))*inv
-  local wy=((old[3]*f.x-old[1]*f.z)+(old[6]*u.x-old[4]*u.z)+(old[9]*rx-old[7]*rz))*inv
-  local wz=((old[1]*f.y-old[2]*f.x)+(old[4]*u.y-old[5]*u.x)+(old[7]*ry-old[8]*rx))*inv
-  strictFrameAge=0
-  old[1],old[2],old[3]=f.x,f.y,f.z
-  old[4],old[5],old[6]=u.x,u.y,u.z
-  old[7],old[8],old[9]=rx,ry,rz
-  -- A discontinuous orientation (reset/teleport) is not angular velocity.
-  if wx*wx+wy*wy+wz*wz<10000 then
-    strictWX,strictWY,strictWZ=wx,wy,wz
-    strictReady=true
-  else
-    strictReady=false
-  end
-end
-
--- Apply a zero-net-force structural couple to the already aggregated native
--- forces. The mode changes only angular work; total linear impact remains.
-local function strictProtectStep(count,dt)
-  strictSampleAngular(dt)
-  if not strictReady or count==0 then return end
-  if #strictSupport<6 then return end
-  local cx,cy,cz,mt=0,0,0,0
-  for i=1,#strictSupport do
-    local n=strictSupport[i]
-    local pos=obj:getNodePosition(n.cid)
-    n.x,n.y,n.z=pos.x,pos.y,pos.z
-    cx=cx+n.x*n.m;cy=cy+n.y*n.m;cz=cz+n.z*n.m;mt=mt+n.m
-  end
-  if mt<=0 then return end
-  cx,cy,cz=cx/mt,cy/mt,cz/mt
-  local tx,ty,tz=0,0,0
-  for i=1,count do
-    local cid=touchedNodes[i]
-    local p=obj:getNodePosition(cid)
-    local x,y,z=p.x-cx,p.y-cy,p.z-cz
-    local fx,fy,fz=forceX[cid],forceY[cid],forceZ[cid]
-    tx=tx+y*fz-z*fy;ty=ty+z*fx-x*fz;tz=tz+x*fy-y*fx
-  end
-  local mag2=tx*tx+ty*ty+tz*tz
-  if mag2<=1e-12 then return end
-  local inertia=0
-  -- The scalar inertia is a structural approximation for angular-impulse
-  -- budgeting; the correction couple uses the exact sampled node positions.
-  local kxx,kyy,kzz,kxy,kxz,kyz=0,0,0,0,0,0
-  for i=1,#strictSupport do
-    local n=strictSupport[i]
-    local x,y,z=n.x-cx,n.y-cy,n.z-cz
-    local weight=n.m/mt
-    local xx,yy,zz=x*x,y*y,z*z
-    inertia=inertia+weight*(xx+yy+zz)
-    kxx=kxx+weight*(yy+zz);kyy=kyy+weight*(xx+zz);kzz=kzz+weight*(xx+yy)
-    kxy=kxy-weight*x*y;kxz=kxz-weight*x*z;kyz=kyz-weight*y*z
-  end
-  inertia=strictMass*math.max(0.7,inertia*0.5)
-  local dwx,dwy,dwz=tx*dt/inertia,ty*dt/inertia,tz*dt/inertia
-  local delta=math.sqrt(dwx*dwx+dwy*dwy+dwz*dwz)
-  if delta<=1e-12 then return end
-  local allowed=math.min(1,STRICT_MAX_ACCEL*dt/delta)
-  local wx,wy,wz=strictWX,strictWY,strictWZ
-  local w2=wx*wx+wy*wy+wz*wz
-  local limit2=math.max(STRICT_MAX_SPEED*STRICT_MAX_SPEED,w2)
-  local b=2*(wx*dwx+wy*dwy+wz*dwz)
-  local c=w2-limit2
-  local root=(-b+math.sqrt(math.max(0,b*b-4*delta*delta*c)))/(2*delta*delta)
-  allowed=math.max(0,math.min(allowed,root))
-  if allowed>=0.999999 then return end
-  -- K is the mass-weighted structural moment matrix. Inversion solves the
-  -- desired torque correction with zero resultant force at the node centroid.
-  local det=kxx*(kyy*kzz-kyz*kyz)-kxy*(kxy*kzz-kyz*kxz)+kxz*(kxy*kyz-kyy*kxz)
-  if math.abs(det)<1e-6 then return end -- genuine degenerate node geometry
-  local qx=(allowed-1)*tx
-  local qy=(allowed-1)*ty
-  local qz=(allowed-1)*tz
-  local ax=((kyy*kzz-kyz*kyz)*qx+(kxz*kyz-kxy*kzz)*qy+(kxy*kyz-kxz*kyy)*qz)/det
-  local ay=((kxz*kyz-kxy*kzz)*qx+(kxx*kzz-kxz*kxz)*qy+(kxy*kxz-kxx*kyz)*qz)/det
-  local az=((kxy*kyz-kxz*kyy)*qx+(kxy*kxz-kxx*kyz)*qy+(kxx*kyy-kxy*kxy)*qz)/det
-  -- A finite node-force limit is a real user-owned actuator contract.
-  -- Scale the WHOLE zero-sum couple to fit it, rather than clipping each node
-  -- independently (which would reintroduce torque and spurious translation).
-  local correctionScale=1
-  if forceLimit>0 then
-    local limit2=forceLimit*forceLimit
-    for i=1,#strictSupport do
-      local n=strictSupport[i]
-      local x,y,z=n.x-cx,n.y-cy,n.z-cz
-      local weight=n.m/mt
-      local fx=weight*(ay*z-az*y)
-      local fy=weight*(az*x-ax*z)
-      local fz=weight*(ax*y-ay*x)
-      local mag2=fx*fx+fy*fy+fz*fz
-      if mag2>0 then
-        local cid=n.cid
-        local bx,by,bz=0,0,0
-        if forceStamp[cid]==forceStepStamp then
-          bx,by,bz=forceX[cid],forceY[cid],forceZ[cid]
-        end
-        local b=2*(bx*fx+by*fy+bz*fz)
-        local c=bx*bx+by*by+bz*bz-limit2
-        local limit=(-b+math.sqrt(math.max(0,b*b-4*mag2*c)))/(2*mag2)
-        correctionScale=math.min(correctionScale,math.max(0,limit))
-      end
-    end
-  end
-  if correctionScale<=1e-9 then return end
-  for i=1,#strictSupport do
-    local n=strictSupport[i]
-    local x,y,z=n.x-cx,n.y-cy,n.z-cz
-    local weight=n.m/mt*correctionScale
-    local fx=weight*(ay*z-az*y)
-    local fy=weight*(az*x-ax*z)
-    local fz=weight*(ax*y-ay*x)
-    local cid=n.cid
-    if forceStamp[cid]~=forceStepStamp then
-      forceStamp[cid]=forceStepStamp
-      forceX[cid],forceY[cid],forceZ[cid]=fx,fy,fz
-      count=count+1;touchedNodes[count]=cid
-    else
-      forceX[cid]=forceX[cid]+fx;forceY[cid]=forceY[cid]+fy;forceZ[cid]=forceZ[cid]+fz
-    end
-  end
-  strictClamped=strictClamped+1
-  strictBeforeNm=strictBeforeNm+math.sqrt(mag2)*dt
-  strictAfterNm=strictAfterNm+math.sqrt(mag2)*(1-(1-allowed)*correctionScale)*dt
-  return count
-end
-
 -- Limit is in Newtons per native node after all concurrent pulses are
 -- accumulated. Zero preserves the unmodified V043 output.
 local monitorEnabled=false
@@ -423,8 +251,8 @@ local monitorClips=0
 local monitorQueued=0
 local monitorMaxConcurrent=0
 function M.setActuatorForceLimit(limit)
-  limit=tonumber(limit) or 0
-  forceLimit=math.max(0,math.min(limit,3000000))
+  -- The native executor owns the final safety bound, including console input.
+  forceLimit=math.max(0,math.min(tonumber(limit) or 0,3000000))
 end
 function M.setReactionMonitor(enabled)
   monitorEnabled=(enabled==true)
@@ -439,29 +267,7 @@ local function sendMonitor()
   monitorPeak=0;monitorClips=0;monitorQueued=0;monitorMaxConcurrent=0
 end
 
-local profiler={
-  active=false,
-  physicsSteps=0,
-  activePhysicsSteps=0,
-  impulseVisits=0,
-  forceCalls=0,
-  naiveForceCalls=0,
-  forceCallsAvoided=0,
-  forceVectorScratchReuses=0,
-  maxUniqueForceNodes=0,
-  queuedImpulses=0,
-  queuedBatches=0,
-  maxActiveImpulses=0,
-  maxPatchNodes=0,
-  sampleEvery=32,
-  sampleCounter=0,
-  sampledSteps=0,
-  sampledCpuSec=0,
-  maxSampleSec=0,
-}
-
-
-vehicleMassKg=function()
+local function vehicleMassKg()
   local ok,m=pcall(function() return obj:getMass() end)
   m=ok and tonumber(m) or nil
   if m and m>1 then return m end
@@ -473,8 +279,7 @@ vehicleMassKg=function()
       local cid=node and (node.cid or node.id)
       if cid~=nil and not seen[cid] then
         seen[cid]=true
-        local okMass,nm=pcall(function() return obj:getNodeMass(cid) end)
-        nm=okMass and tonumber(nm) or tonumber(node.nodeWeight or node.weight)
+        local nm=obj:getNodeMass(cid) or tonumber(node.nodeWeight or node.weight)
         if nm and nm>0 then total=total+nm end
       end
     end
@@ -484,85 +289,26 @@ vehicleMassKg=function()
 end
 
 local function reportVehicleMass()
-  local vid=0
-  pcall(function() vid=obj:getID() end)
+  local vid=obj:getID()
   local mass=vehicleMassKg()
   obj:queueGameEngineLua(string.format(
     "local a=require(\"atlasShared/vehicleAtlas\"); a.setVehicleMass(%d,%.9g)",
     vid,mass))
 end
 
-local function resetProfiler()
-  profiler.physicsSteps=0
-  profiler.activePhysicsSteps=0
-  profiler.impulseVisits=0
-  profiler.forceCalls=0
-  profiler.naiveForceCalls=0
-  profiler.forceCallsAvoided=0
-  profiler.forceVectorScratchReuses=0
-  profiler.maxUniqueForceNodes=0
-  profiler.queuedImpulses=0
-  profiler.queuedBatches=0
-  profiler.maxActiveImpulses=0
-  profiler.maxPatchNodes=0
-  profiler.sampleCounter=0
-  profiler.sampledSteps=0
-  profiler.sampledCpuSec=0
-  profiler.maxSampleSec=0
-end
-
-function M.startProfile()
-  resetProfiler()
-  profiler.active=true
-end
-
-function M.cancelProfile()
-  profiler.active=false
-end
-
-function M.finishProfile()
-  local sampledAvg=profiler.sampledSteps>0 and profiler.sampledCpuSec/profiler.sampledSteps or 0
-  local estimatedActiveCpu=sampledAvg*profiler.activePhysicsSteps
-  profiler.active=false
-  local vid=0
-  pcall(function() vid=obj:getID() end)
-  obj:queueGameEngineLua(string.format(
-    "require(\"atlasShared/vehicleAtlas\").reportVehicleProfile(%d,%d,%d,%d,%d,%d,%d,%d,%d,%.12g,%.12g,%.12g,%d,%d,%d,%d)",
-    vid,
-    profiler.physicsSteps,
-    profiler.activePhysicsSteps,
-    profiler.impulseVisits,
-    profiler.forceCalls,
-    profiler.queuedImpulses,
-    profiler.queuedBatches,
-    profiler.maxActiveImpulses,
-    profiler.maxPatchNodes,
-    profiler.sampledCpuSec,
-    profiler.maxSampleSec,
-    estimatedActiveCpu,
-    profiler.naiveForceCalls,
-    profiler.forceCallsAvoided,
-    profiler.maxUniqueForceNodes,
-    profiler.forceVectorScratchReuses
-  ))
-end
-
 -- Reconstruct disconnected JBeam islands only for an explosion request.
 -- Beams remain in the topology even when their native constraint has broken.
-local function detachedIslands(prop)
+local function detachedIslands(prop,liveMass)
   local nodes=v.data.nodes
-  local parents, masses, valid={}, {}, {}
-  local total=0
+  local parents,masses={},{}
   for key,node in pairs(nodes) do
     local cid=tonumber(node.cid or node.id or key)
     if cid then
       parents[cid]=cid
-      masses[cid]=prop and obj:getNodeMass(cid) or tonumber(node.nodeWeight or node.nodeMass or node.mass or node.weight) or 1
-      valid[cid]=true
-      total=total+1
+      masses[cid]=(prop or liveMass) and obj:getNodeMass(cid) or tonumber(node.nodeWeight or node.nodeMass or node.mass or node.weight) or 1
     end
   end
-  if total==0 then return {},{},nil end
+  if next(parents)==nil then return {},{},nil end
   local function root(id)
     local p=parents[id]
     while p and p~=id do
@@ -579,8 +325,8 @@ local function detachedIslands(prop)
     local a,b=tonumber(beam.id1),tonumber(beam.id2)
     local beamId=tonumber(beam.cid)
     if reference and (a==reference.ref or b==reference.ref) then referenceHasBeam=true end
-    if authored and valid[a] and valid[b] then authored[a]=true;authored[b]=true end
-    if valid[a] and valid[b] and beamId and not obj:beamIsBroken(beamId) then
+    if authored and parents[a] and parents[b] then authored[a]=true;authored[b]=true end
+    if parents[a] and parents[b] and beamId and not obj:beamIsBroken(beamId) then
       local ra,rb=root(a),root(b)
       if ra~=rb then parents[ra]=rb end
     end
@@ -588,7 +334,7 @@ local function detachedIslands(prop)
   -- The native ball uses a rail-constrained reference node rather than a
   -- beam to its shell. Keep that camera/reference assembly with the body;
   -- a broken structural beam must never be mistaken for such a reference.
-  if reference and not referenceHasBeam and valid[reference.ref] and valid[reference.back] and v.data.slidenodes then
+  if reference and not referenceHasBeam and parents[reference.ref] and parents[reference.back] and v.data.slidenodes then
     for _,slide in pairs(v.data.slidenodes) do
       if slide.id==reference.ref and slide.attached and slide.fixToRail then
         parents[root(reference.ref)]=root(reference.back)
@@ -597,10 +343,10 @@ local function detachedIslands(prop)
     end
   end
   local groups={}
-  for cid in pairs(valid) do
+  for cid in pairs(parents) do
     local id=root(cid)
     local group=groups[id]
-    if not group then group={nodes={},mass=0,masses=prop and masses or nil};groups[id]=group end
+    if not group then group={nodes={},mass=0,masses=(prop or liveMass) and masses or nil};groups[id]=group end
     group.nodes[#group.nodes+1]=cid
     group.mass=group.mass+masses[cid]
   end
@@ -616,18 +362,12 @@ local function detachedIslands(prop)
       for _,cid in ipairs(group.nodes) do detached[cid]=true end
     end
   end
-  local byNode
-  if prop then
-    byNode={}
-    for _,group in pairs(groups) do
-      for _,cid in ipairs(group.nodes) do byNode[cid]=group end
-    end
-  end
-  return islands,detached,groups[primary],byNode
+  return islands,detached,groups[primary]
 end
 
+local submitImpulse
 function M.queueDetachedExplosion(blast)
-  local islands=detachedIslands(blast.prop)
+  local islands=detachedIslands(blast.prop,true)
   if #islands==0 then return 0 end
   local center=obj:getPosition()
   local count=0
@@ -635,13 +375,14 @@ function M.queueDetachedExplosion(blast)
     local cx,cy,cz=0,0,0
     for _,cid in ipairs(group.nodes) do
       local pos=obj:getNodePosition(cid)
-      cx=cx+pos.x;cy=cy+pos.y;cz=cz+pos.z
+      local m=group.masses[cid]
+      cx=cx+pos.x*m;cy=cy+pos.y*m;cz=cz+pos.z*m
     end
-    local inv=1/#group.nodes
+    local inv=1/group.mass
     cx=cx*inv+center.x;cy=cy*inv+center.y;cz=cz*inv+center.z
     local dx,dy,dz=cx-blast.x,cy-blast.y,cz-blast.z
     local d=math.sqrt(dx*dx+dy*dy+dz*dz)
-    if d<=blast.radius then
+    if d<=blast.radius and explosionStructure.isDebris(group) then
       local falloff=(1-d/math.max(blast.radius,0.001))^(blast.falloff or 1)
       local requested=blast.impulse*falloff
       local strength=blast.prop and requested or math.min(requested,group.mass*18)
@@ -649,11 +390,11 @@ function M.queueDetachedExplosion(blast)
         if d<0.001 then dx,dy,dz=0,0,1;d=1 end
         local patch={}
         for _,cid in ipairs(group.nodes) do
-          patch[#patch+1]={cid=cid,weight=1/#group.nodes}
+          patch[#patch+1]={cid=cid,weight=group.masses[cid]/group.mass}
         end
-        M.queueImpulse({patch=patch,
+        submitImpulse({patch=patch,
           impulse={x=dx/d*strength,y=dy/d*strength,z=(dz/d+(blast.upBias or 0))*strength},
-          duration=0.065,damageScale=1,strictContact=false,
+          duration=0.065,damageScale=1,detachedExplosion=true,
           prop=blast.prop and {x=cx,y=cy,z=cz,speed=blast.prop.speed,up=blast.prop.up}},nil,group)
         count=count+1
       end
@@ -666,7 +407,6 @@ end
 -- acceleration is distributed through real connected masses, not a light shell patch.
 local function prepareProp(data,group)
   if not group then return false end
-  local policy=require('atlasShared/propResponse')
   local nodes,byId={},{}
   local mass,cx,cy,cz,vx,vy,vz=0,0,0,0,0,0,0
   for _,cid in ipairs(group.nodes) do
@@ -709,7 +449,7 @@ local function prepareProp(data,group)
   for _,p in ipairs(nodes) do vx=vx+p.px;vy=vy+p.py;vz=vz+p.pz end
   vx,vy,vz=vx/mass,vy/mass,vz/mass
   local j,prop=data.impulse,data.prop
-  local scale=policy.limit(vx,vy,vz,j.x/mass,j.y/mass,j.z/mass,prop.speed,prop.up)
+  local scale=propLimit(vx,vy,vz,j.x/mass,j.y/mass,j.z/mass,prop.speed,prop.up)
   local gain=math.sqrt(j.x*j.x+j.y*j.y+j.z*j.z)/mass
   scale=math.min(scale,math.max(0,prop.speed-pendingGain)/math.max(gain,1e-12))
   if scale<=1e-8 then return false end
@@ -737,7 +477,7 @@ local function prepareProp(data,group)
   for _,p in ipairs(nodes) do
     local dx,dy,dz=p.tx*spin,p.ty*spin,p.tz*spin
     if dx*dx+dy*dy+dz*dz>1e-16 then
-      spinScale=math.min(spinScale,policy.limit(p.vx+p.px/p.m-vx,p.vy+p.py/p.m-vy,p.vz+p.pz/p.m-vz,
+      spinScale=math.min(spinScale,propLimit(p.vx+p.px/p.m-vx,p.vy+p.py/p.m-vy,p.vz+p.pz/p.m-vz,
         dx,dy,dz,4,math.huge))
     end
   end
@@ -748,30 +488,14 @@ local function prepareProp(data,group)
     if spin>0 then balance[#balance+1]={cid=p.cid,x=p.m*p.tx*spin,y=p.m*p.ty*spin,z=p.m*p.tz*spin} end
   end
   data.patch,data.balancing=patch,balance
-  data.damageScale,data.strictContact,data.propPulse=1,false,true
+  data.damageScale,data.propPulse=1,true
   return true
 end
 
-function M.queueImpulse(data,detached,group,byNode)
+local function queueImpulse(data,detached,group)
   if data.prop then
-    if not group then
-      local _,_,main,membership=detachedIslands(true)
-      group,byNode=main,membership
-    end
-    if byNode and not data.excludeDetached then
-      local scores,best={},0
-      for _,pt in ipairs(data.patch) do
-        local island=byNode[pt.cid]
-        if island then
-          local score=(scores[island] or 0)+pt.weight
-          scores[island]=score
-          if score>best then best,group=score,island end
-        end
-      end
-    end
     if not prepareProp(data,group) then return end
-  elseif data.excludeDetached then
-    detached=detached or select(2,detachedIslands())
+  elseif not data.detachedExplosion then
     local kept,sum={},0
     for _,node in ipairs(data.patch) do
       if not detached[node.cid] then
@@ -790,18 +514,15 @@ function M.queueImpulse(data,detached,group,byNode)
       data.balancing=retained
     end
   end
-  if profiler.active then
-    profiler.queuedImpulses=profiler.queuedImpulses+1
-    local pn=data and data.patch and #data.patch or 0
-    if pn>profiler.maxPatchNodes then profiler.maxPatchNodes=pn end
-  end
+  controlledCrumple.suspendForBlast(data.duration+.15)
+  explosionProtection.prepare(data)
   local imp={
     patch=data.patch,
     jx=data.impulse.x,jy=data.impulse.y,jz=data.impulse.z,
     duration=data.duration,
     age=0.0,
     damageScale=data.damageScale or 1,
-    balancing=data.balancing,strictContact=data.strictContact==true,propPulse=data.propPulse,
+    balancing=data.balancing,propPulse=data.propPulse,
   }
   if traceEnabled and data.traceId and data.traceConsumer==traceConsumer then
     imp.traceConsumer=data.traceConsumer;imp.traceId=data.traceId
@@ -814,63 +535,82 @@ function M.queueImpulse(data,detached,group,byNode)
     imp.recorderSteps=0
     recorderStats.queued=recorderStats.queued+1
     local nodes={}
-    for i=1,#(data.patch or {}) do
+    for i=1,#data.patch do
       nodes[i]={data.patch[i].cid,data.patch[i].weight}
     end
     recorderEvent({kind='queued',nativeTimeS=nativeCaptureClock,id=data.recorderId,consumer=data.traceConsumer,
       impulse={imp.jx,imp.jy,imp.jz},duration=imp.duration,
       damageScale=imp.damageScale,balancingNodes=imp.balancing and #imp.balancing or 0,
-      atlasBox=data.atlasBox,atlasFace=data.atlasFace,patch=nodes})
+      atlasBox=data.atlasBox,atlasFace=data.atlasFace,patch=nodes,source='explosion'})
   end
   impulses[#impulses+1]=imp
   if monitorEnabled then monitorQueued=monitorQueued+1 end
 end
 
-function M.queueImpulses(batch)
-  if not batch then return end
-  if profiler.active then profiler.queuedBatches=profiler.queuedBatches+1 end
-  local detached,group,byNode
+submitImpulse=function(...)
+  if contactProfile.active then return contactProfile.measure('pulseSetup',queueImpulse,...) end
+  return queueImpulse(...)
+end
+function M.queueExplosionImpulses(batch)
+  local first=batch[1]
+  if not first then return end
+  local _,detached,group=detachedIslands(first.prop and true or false)
   for i=1,#batch do
-    if batch[i].prop then
-      local islands
-      islands,detached,group,byNode=detachedIslands(true)
-      break
-    elseif batch[i].excludeDetached then
-      detached=select(2,detachedIslands())
-      break
-    end
+    submitImpulse(batch[i],detached,group)
   end
-  for i=1,#batch do
-    M.queueImpulse(batch[i],detached,group,byNode)
+end
+
+M.getStructureStatus=controlledCrumple.structureStatus
+local function prepareStructure()
+  structuralProtection.prepare()
+  local changed=controlledCrumple.prepare()
+  explosionStructure.prepare()
+  return changed
+end
+
+-- A replacement notification can arrive for an already loaded VLua VM.
+function M.refreshStructure()
+  if prepareStructure() then
+    nativeReferenceIds=nil;nativeMomentReference=nil
+    M.onReset()
+  else
+    reportVehicleMass()
   end
 end
 
 function M.onExtensionLoaded()
+  contactAcceleration.reset()
+  controlledCrumple.reset()
+  explosionProtection.reset()
+  prepareStructure()
+  explosionStructure.reset()
   impulses={}
   traceEnabled=false;traceConsumer=nil
   enablePhysicsStepHook()
   reportVehicleMass()
-  log("I","AtlasVehicle","V062 native rigid-proxy actuator loaded; vehicle mass reported")
+  log("I","AtlasVehicle","V095 collision actuator loaded")
 end
 
 function M.onReset()
+  contactAcceleration.reset()
+  controlledCrumple.reset()
+  explosionProtection.reset()
+  prepareStructure()
+  explosionStructure.reset()
   impulses={}
-  strictLastFrame=nil;strictFrameAge=0;strictReady=false
-  if strictEnabled then strictBuildSupport() end
   if recorderOn then recorderResetStats() end
   reportVehicleMass()
 end
 
-function M.onPhysicsStep(dt)
+local function pulseStep(dt)
+  explosionProtection.begin(dt)
   local activeCount=#impulses
-  if strictEnabled and activeCount==0 and strictLastFrame then
-    strictLastFrame=nil;strictFrameAge=0;strictReady=false
-  end
+  if activeCount==0 and not recorderOn and not monitorEnabled then return end
   if recorderOn then
     nativeCaptureClock=nativeCaptureClock+dt
     nativeReferenceAge=nativeReferenceAge+dt
     -- Recompute structural center only at a manageable diagnostic cadence.
-    if nativeReferenceAge>=0.0125 or not nativeReferenceValid then
+    if nativeReferenceAge>=0.0125 or not nativeMomentReference then
       nativeReferenceAge=0
       updateNativeReference()
     end
@@ -904,36 +644,14 @@ function M.onPhysicsStep(dt)
     if activeCount>s.maxConcurrent then s.maxConcurrent=activeCount end
   end
   if monitorEnabled and activeCount>monitorMaxConcurrent then monitorMaxConcurrent=activeCount end
-  local doSample=false
-  local sampleT0=nil
 
-  if profiler.active then
-    profiler.physicsSteps=profiler.physicsSteps+1
-    if activeCount>0 then
-      profiler.activePhysicsSteps=profiler.activePhysicsSteps+1
-      if activeCount>profiler.maxActiveImpulses then profiler.maxActiveImpulses=activeCount end
-      profiler.sampleCounter=profiler.sampleCounter+1
-      if profiler.sampleCounter>=profiler.sampleEvery then
-        profiler.sampleCounter=0
-        doSample=true
-        sampleT0=os.clock()
-      end
-    end
-  end
-
-  -- V044G26: sum every active pulse into a reusable per-node accumulator.
-  -- This preserves the exact net external force for the step while avoiding
-  -- repeated engine calls when several reaction pulses share actuator nodes.
   forceStepStamp=forceStepStamp+1
   local stamp=forceStepStamp
   local touchedCount=0
-  local naiveCallsThisStep=0
   local completedCount=0
-  local strictContactsOnly=true
 
   for i=#impulses,1,-1 do
     local imp=impulses[i]
-    if strictEnabled and not imp.strictContact then strictContactsOnly=false end
     local duration=math.max(imp.duration,1e-5)
     local phase=math.min((imp.age+dt*0.5)/duration,1.0)
     local envelope=math.sin(math.pi*phase)
@@ -988,16 +706,12 @@ function M.onPhysicsStep(dt)
       imp.traceNodes=imp.traceNodes+patchCount
     end
 
-    if profiler.active then
-      profiler.impulseVisits=profiler.impulseVisits+1
-      naiveCallsThisStep=naiveCallsThisStep+patchCount+balanceCount
-    end
-
     for j=1,patchCount do
       local pt=patch[j]
       local cid=pt.cid
       local w=pt.weight
       local wx,wy,wz=fx*w*damageScale,fy*w*damageScale,fz*w*damageScale
+      explosionProtection.add(cid,wx,wy,wz)
       if forceStamp[cid]~=stamp then
         forceStamp[cid]=stamp
         forceX[cid],forceY[cid],forceZ[cid]=wx,wy,wz
@@ -1018,6 +732,7 @@ function M.onPhysicsStep(dt)
         local pt=balance[j]
         local cid=pt.cid
         local wx,wy,wz=pt.x*peakScale*envelope,pt.y*peakScale*envelope,pt.z*peakScale*envelope
+        explosionProtection.add(cid,wx,wy,wz)
         if forceStamp[cid]~=stamp then
           forceStamp[cid]=stamp
           forceX[cid],forceY[cid],forceZ[cid]=wx,wy,wz
@@ -1048,31 +763,14 @@ function M.onPhysicsStep(dt)
     end
   end
 
-  if strictEnabled and strictContactsOnly and touchedCount>0 then
-    -- Resolve existing per-node force caps first so the safeguard operates on
-    -- the actual force scheduled for native submission, not an idealized pulse.
-    if forceLimit>0 then
-      for i=1,touchedCount do
-        local cid=touchedNodes[i]
-        local fx,fy,fz=forceX[cid],forceY[cid],forceZ[cid]
-        local mag=math.sqrt(fx*fx+fy*fy+fz*fz)
-        if mag>forceLimit then
-          local scale=forceLimit/mag
-          forceX[cid],forceY[cid],forceZ[cid]=fx*scale,fy*scale,fz*scale
-          if monitorEnabled then monitorClips=monitorClips+1 end
-          if recorderOn then recorderStats.forceClips=recorderStats.forceClips+1 end
-        end
-      end
-    end
-    touchedCount=strictProtectStep(touchedCount,dt) or touchedCount
-  end
   for i=1,touchedCount do
     local cid=touchedNodes[i]
     local fx,fy,fz=forceX[cid],forceY[cid],forceZ[cid]
-    if (forceLimit>0 and (not strictEnabled or not strictContactsOnly)) or monitorEnabled or recorderOn then
+    fx,fy,fz=explosionProtection.limit(cid,fx,fy,fz,dt)
+    if forceLimit>0 or monitorEnabled or recorderOn then
       local mag=math.sqrt(fx*fx+fy*fy+fz*fz)
       if monitorEnabled and mag>monitorPeak then monitorPeak=mag end
-      if forceLimit>0 and (not strictEnabled or not strictContactsOnly) and mag>forceLimit then
+      if forceLimit>0 and mag>forceLimit then
         local mul=forceLimit/mag
         fx,fy,fz=fx*mul,fy*mul,fz*mul
         if monitorEnabled then monitorClips=monitorClips+1 end
@@ -1090,9 +788,9 @@ function M.onPhysicsStep(dt)
       if mag>(recorderNodePeaks[cid] or 0) then recorderNodePeaks[cid]=mag end
       -- Actual FINAL (aggregated, capped) force at the receiver's LIVE node.
       -- Both node coordinates and force vectors are world-aligned axes.
-      if nativeReferenceValid and type(obj.getNodePosition)=='function' then
-        local okPos,pos=pcall(obj.getNodePosition,obj,cid)
-        if okPos and safeXYZ(pos) then
+      if nativeMomentReference then
+        local pos=obj:getNodePosition(cid)
+        if safeXYZ(pos) then
           local r=nativeMomentReference
           local dx,dy,dz=pos.x-r[1],pos.y-r[2],pos.z-r[3]
           local tx,ty,tz=dy*fz-dz*fy,dz*fx-dx*fz,dx*fy-dy*fx
@@ -1118,15 +816,7 @@ function M.onPhysicsStep(dt)
   end
 
   -- The trace is emitted only after the native API saw the final node calls.
-  for i=1,completedCount do reportExecuted(completed[i]) end
-
-  if profiler.active and activeCount>0 then
-    profiler.naiveForceCalls=profiler.naiveForceCalls+naiveCallsThisStep
-    profiler.forceCalls=profiler.forceCalls+touchedCount
-    profiler.forceVectorScratchReuses=profiler.forceVectorScratchReuses+touchedCount
-    profiler.forceCallsAvoided=profiler.forceCallsAvoided+(naiveCallsThisStep-touchedCount)
-    if touchedCount>profiler.maxUniqueForceNodes then profiler.maxUniqueForceNodes=touchedCount end
-  end
+  for i=1,completedCount do reportExecuted(completed[i]);completed[i]=nil end
 
   if monitorEnabled then
     monitorElapsed=monitorElapsed+dt
@@ -1136,15 +826,33 @@ function M.onPhysicsStep(dt)
     end
   end
 
-  if doSample then
-    local d=os.clock()-sampleT0
-    profiler.sampledSteps=profiler.sampledSteps+1
-    profiler.sampledCpuSec=profiler.sampledCpuSec+d
-    if d>profiler.maxSampleSec then profiler.maxSampleSec=d end
+end
+
+M.onBeamBroke=controlledCrumple.invalidateBeam
+
+function M.onPhysicsStep(dt)
+  if contactProfile.active then
+    contactProfile.step(dt,contactAcceleration,controlledCrumple,pulseStep,#impulses>0)
+  else
+    contactAcceleration.step(dt)
+    controlledCrumple.step(dt)
+    pulseStep(dt)
   end
 end
 
+function M.clearConsumerResponses()
+  contactAcceleration.clear()
+  controlledCrumple.clear()
+  impulses={}
+end
+
 function M.onExtensionUnloaded()
+  contactProfile.stop()
+  contactAcceleration.clear()
+  controlledCrumple.unload()
+  explosionProtection.reset()
+  structuralProtection.reset()
+  explosionStructure.unload()
   impulses={}
   recorderOn=false
   recorderResetStats()

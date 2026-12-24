@@ -57,7 +57,12 @@ local function collectSpecs()
     for _,entry in ipairs(helicopters) do
       local profile=entry.descriptor.saEngineProfile
       local audio=(entry.descriptor.audioSFX or {}).helicopter
-      if profile and not profile.rc and audio and audio.rotorConfiguration~='tandem_main' then
+      if engineProfiles.usesLegacyMaverick(entry.descriptor) then
+        local legacy=engineProfiles.legacyMaverickAudio
+        registerSpec(specs,legacy.engineMain,'loop')
+        registerSpec(specs,legacy.engineLayer,'loop')
+        registerSpec(specs,legacy.rearRotor,'loop')
+      elseif profile and not profile.rc and audio and audio.rotorConfiguration~='tandem_main' then
         registerSpec(specs,audio.rearRotor,'loop')
       end
     end

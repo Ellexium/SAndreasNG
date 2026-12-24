@@ -1032,6 +1032,21 @@ end
 
 
 
+-- Editor-only placement uses authoritative state, including frustum-frozen cars.
+function M.placeEditorBody(car)
+  local s=car.state
+  local off=car.bodyVisualZOffset
+  setObjectBasis(car.body,
+    {x=s.pos.x+s.up.x*off,y=s.pos.y+s.up.y*off,z=s.pos.z+s.up.z*off},
+    {x=-s.right.x,y=-s.right.y,z=-s.right.z},
+    {x=-s.forward.x,y=-s.forward.y,z=-s.forward.z},s.up)
+  car._lastNativeSubmitted=nil
+  car._lastBodySubmitted=nil
+  car._lastWheelsSubmitted={}
+  car._pausePresented=false
+  stationaryGate.reset(car)
+end
+
 function M.bindCars(ref) cars=ref end
 -- Explicit GPU-facing warmup for intact AND damaged closure PMs and lamp states.
 -- Do not run physics or call the regular (live) presentation path during staging.

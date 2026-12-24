@@ -9,6 +9,9 @@ local sharedSpawnBasis=require("envTraffic/manual/spawnBasis")
 local cameraAttachment=require("envTraffic/manual/cameraAttachment")
 local source2DFX=require('envTraffic/presentation/source2DFXLights')
   local P=require('envTraffic/physics/airplanePhysics')
+  local washId='plane_'..instanceId
+  local rotorWash=require('envTraffic/presentation/heliRotorWash')
+  local vtol=require("envTraffic/physics/vtolSolver")
 local aircraftWater=require('envTraffic/physics/aircraftWater')
   local waterEffects=require('envTraffic/presentation/waterVehicleEffects')
 local stableRest=require('envTraffic/physics/stableRest')
@@ -52,7 +55,7 @@ end
     if not enabled then restoreCamera();camera.error=nil;return true end
     if camera.enabled then return true end
     if not state then camera.error='Spawn an airplane before attaching';return false,camera.error end
-  local ok,err=cameraAttachment.attach(camera,'Ellexium Orbit camera support is unavailable','BeamNG camera API is unavailable')
+  local ok,err=cameraAttachment.attach(camera,'SAndreas Orbit camera support is unavailable','BeamNG camera API is unavailable')
   if not ok then return false,err end
 
     return true
@@ -63,6 +66,7 @@ end
     M.onPlayerVehicleSwitched(true)
     source2DFX.hide("plane_"..tostring(instanceId))
     waterEffects.suspend('plane',instanceId)
+    if state and state.vtolPosition then rotorWash.suspend(washId) end
     collision.suspendForMission()
   end
   require('envTraffic/presentation/sceneFolders').setMissionDormant(rendered.owner,value)
@@ -71,6 +75,7 @@ end
 function M.destroy()
     pcall(function() require('envTraffic/diagnostics/aircraftComponents').resetDebris(M,true) end)
     waterEffects.release('plane',instanceId)
+    if state and state.vtolPosition then rotorWash.release(washId) end
     restoreCamera()
     source2DFX.release("plane_"..tostring(instanceId))
     if rendered then visuals.destroy(rendered) end
@@ -204,7 +209,11 @@ end
         if attachment.role=='propeller' then audioPropeller=attachment;break end
       end
       local pos,forward=spawnBasis(placement)
-      state=P.newState(pos,forward,b,h)
+      state=P.newState(pos,forward,b,h,a.model:lower()=="hydra")
+      if state.vtolPosition then
+        local washOK,washWhy=rotorWash.prepare(washId,rendered,g.halfWidth*2,g.frontExtent+g.rearExtent)
+        if not washOK then log('W','EnvTrafficplane','VTOL wash: '..tostring(washWhy)) end
+      end
       state.waterShape=geometry.collisionHull or geometry.collision
       local fxOk,fxWhy=waterEffects.prepare('plane',instanceId,state.waterShape)
       if not fxOk then log('W','EnvTrafficplane','Water particles: '..tostring(fxWhy)) end
@@ -256,6 +265,9 @@ function M.dropAtCamera(position,forward)
     landingGear.reset(state.gear)
     state.throttle=0
     state.inputs={throttleUp=0,throttleDown=0,pitch=0,roll=0,yaw=0}
+    if state.vtolPosition then
+      state.vtolPosition=vtol.initialPosition();state.inputs.vector=0
+    end
     state.filtered={pitch=0,roll=0,yaw=0}
     local ok,err=collision.configure(geometry,state)
     if not ok then return false,err end
@@ -273,6 +285,19 @@ function M.dropAtCamera(position,forward)
     local v=state.vel
     return state.pos,state.forward,v.x,v.y,v.z
   end
+  function M.editorChassis() return require('envTraffic/presentation/editorPrimaryMesh').primary(rendered) end
+  function M.editorTeleport(target)
+    geluaPose.apply(P,state,target)
+    stableRest.wake(state)
+    state.vel=P.v(0,0,0);state.angVel=P.v(0,0,0)
+    state.grounded=false
+    local ok,why=collision.configure(geometry,state)
+    if not ok then return false,why end
+    require('envTraffic/diagnostics/aircraftComponents').reapplyDebrisCollision(M)
+    accumulator=0;renderPose=nil
+    visuals.update(rendered,state,collision.wheelVisualState())
+    return true
+  end
   function M.getResetPose()
     return geluaPose.capture(state)
   end
@@ -282,7 +307,7 @@ function M.dropAtCamera(position,forward)
     if not resetOK then return false,resetWhy end
     local old=state
     keys.clear(held,old,'plane')
-    local fresh=P.newState(home.pos,home.forward,old.baseHandling,old.handling)
+    local fresh=P.newState(home.pos,home.forward,old.baseHandling,old.handling,old.vtolPosition~=nil)
     fresh.gear=old.gear
     if fresh.gear then landingGear.reset(fresh.gear) end
     fresh.waterShape=old.waterShape
@@ -321,15 +346,26 @@ function M.dropAtCamera(position,forward)
   function M.releaseControls() keys.clear(held,state,'plane') end
   function M.setKey(name,down)
     if not state then return false end
+    if (name=="vectorForward" or name=="vectorVertical") and not state.vtolPosition then return false end
     local amount=down==true and 1 or (tonumber(down) or 0)
 
     if not keys.set(held,name,amount) then return false end
     return keys.apply(held,state,'plane')
   end
+  function M.estimateStraightLinePerformance()
+    return require('envTraffic/physics/dragPerformance').estimate(P,state,'plane')
+  end
   function M.setInput(name,value) return P.setInput(state,name,value) end
+  function M.gearOrVector(down)
+    if not state then return false end
+    if state.vtolPosition then return M.setKey("vectorForward",down) end
+    if down then return M.toggleGear() end
+    return false
+  end
   function M.setGearDown(down)
     if not state or not state.gear then return false,'Spawn an airplane first' end
     if not state.gear.retractable then return false,'This aircraft has fixed gear' end
+    if state.vtolPosition then return false,'VTOL landing gear is automatic' end
     landingGear.setAutomatic(state.gear,false)
     landingGear.request(state.gear,down==true)
     return true
@@ -341,6 +377,7 @@ function M.dropAtCamera(position,forward)
   function M.setGearAutomatic(on)
     if not state or not state.gear then return false,'Spawn an airplane first' end
     if not state.gear.retractable then return false,'This aircraft has fixed gear' end
+    if state.vtolPosition and on==false then return false,'VTOL landing gear is automatic' end
     return landingGear.setAutomatic(state.gear,on~=false)
   end
   function M.getGearStatus()
@@ -393,6 +430,7 @@ function M.dropAtCamera(position,forward)
     local commanded=(inp.throttleUp or 0)>.04 or (inp.throttleDown or 0)>.04
       or math.abs(inp.pitch or 0)>.08 or math.abs(inp.roll or 0)>.08
       or math.abs(inp.yaw or 0)>.08 or (state.throttle or 0)>.12
+      or (state.vtolPosition~=nil and math.abs(inp.vector)>.08)
       or state.pendingStructuralImpact~=nil or state.pendingGearBreaks~=nil
     if state.disabled or state.waterDisabled then
       commanded=math.abs(inp.pitch or 0)>.08 or math.abs(inp.roll or 0)>.08
@@ -488,6 +526,16 @@ function M.dropAtCamera(position,forward)
     -- hidden state is applied only when toggled
     source2DFX.update("plane_"..tostring(instanceId),renderPose,0,simDt,not (state.disabled or state.waterDisabled),nil)
     waterEffects.present('plane',instanceId,renderPose,simDt)
+    if state.vtolPosition then
+      local x,y,z=vtol.direction(state.vtolPosition,renderPose.forward,renderPose.up)
+      local power=state.powerFactor*state.damageEngineThrustFactor*(state.damagePropThrustFactor or 1)
+      if state.disabled or state.waterDisabled or power<=0 then
+        rotorWash.suspend(washId)
+      else
+        local throttle=state.inputs.throttleUp-state.inputs.throttleDown
+        rotorWash.present(washId,renderPose,simDt,power*(.45+.1375*throttle)/.5875,-x,-y,-z)
+      end
+    end
     if debug and debugDrawer then
       local p=state.pos
       debugDrawer:drawLine(vec3(p.x,p.y,p.z),
@@ -714,7 +762,11 @@ function M.getCollisionBridgeState()
     -- only a blur/LOD representation, never a second engine. The static
     -- source is considered lost when its own piece or structural parent goes.
     local props,alive,left,right,liveLeft,liveRight={},{},0,0,0,0
+    local nozzleLost=false
     for _,a in ipairs(rendered.attachments or {}) do
+      if a.role=='vtolNozzle' and parts and (parts[a.name] or (a.fragmentParent and parts[a.fragmentParent])) then
+        nozzleLost=true
+      end
       if a.role=='propeller' and a.name and not props[a.name] then
         local x=a.pivot and a.pivot.x or 0
         local exists=not (parts and (parts[a.name] or (a.fragmentParent and parts[a.fragmentParent])))
@@ -728,7 +780,8 @@ function M.getCollisionBridgeState()
     for name in pairs(props) do total=total+1;if alive[name] then surviving=surviving+1 end end
     -- Jet engines or models without a powered static prop keep their normal
     -- power source. No generic loss-of-thrust penalty is applied to jets.
-    state.damagePropThrustFactor=total>0 and surviving/total or 1
+    -- Either detached VTOL nozzle cuts all propulsion, including vertical assistance.
+    state.damagePropThrustFactor=nozzleLost and 0 or (total>0 and surviving/total or 1)
     state.damagePropYawBias=(total>1 and left>0 and right>0)
       and (liveRight/total-liveLeft/total) or 0
     state.damagePropellerCount=total-surviving

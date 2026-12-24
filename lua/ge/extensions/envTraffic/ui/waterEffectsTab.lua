@@ -20,7 +20,7 @@ function M.render()
     local ptr=im.FloatPtr(c[key])
     if im.SliderFloat(title..'##waterSplash_'..key,ptr,low,high,fmt) then
       local ok,err=envTraffic.setWaterSplashSetting(key,ptr[0])
-      waterSplashMessage=ok and nil or tostring(err)
+      if ok then waterSplashMessage=nil else waterSplashMessage=tostring(err) end
     end
   end
   slider('particleSize','Overall particle size multiplier',.2,5,'%.2fx')

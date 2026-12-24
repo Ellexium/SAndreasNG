@@ -212,7 +212,7 @@ function M.ensureMaterial(kind,name,owned,runtime,protectMotionBlur)
   mat:setField("roughnessFactor",0,kind==M.TIRE and "0.88" or "0.36")
   mat:setField("metallicFactor",0,kind==M.TIRE and "0" or "0.65")
   mat:setField("doubleSided",0,"1")
-  if protectMotionBlur then materials.tagMotionBlur(mat) end
+  if protectMotionBlur then materials.tagMotionBlur(mat,7) end
   mat.canSave=false
   mat:registerObject(name)
   owned[name]=true

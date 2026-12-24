@@ -59,12 +59,12 @@ function M.capturePrimaryOrbit()
   if not host then return end
   -- A base handoff can complete before the first main-context observation.
   if handoffPose and handoffPose.host==host and handoffPose.actor==actor then return handoffPose end
-  if core_camera.getActiveCamName(player)~='ellexiumOrbit' then return end
+  if core_camera.getActiveCamName(player)~='envTrafficOrbit' then return end
   local ctx=core_camera.getContextIdForPlayer(player)
   local cameras=core_camera.getCameraDataById(host,ctx)
-  local cam=cameras and cameras.ellexiumOrbit
+  local cam=cameras and cameras.envTrafficOrbit
   if cam and not cam.getProceduralHandoffPose then
-    trace('CAMERA_HANDOFF_POSE_UNAVAILABLE',player,host,actor,ctx,'requires_EllexiumOrbit_V020')
+    trace('CAMERA_HANDOFF_POSE_UNAVAILABLE',player,host,actor,ctx,'requires_EnvTrafficOrbit_V020')
     return
   end
   local distance,rotation
@@ -91,7 +91,7 @@ function M.recenterPrimaryOrbit()
   local host,actor=binding(player)
   if not host or settings.getValue('multiseat') then return end
   local name=core_camera.getActiveCamName(player)
-  if name~='ellexiumOrbit' and name~='orbit' then return end
+  if name~='envTrafficOrbit' and name~='orbit' then return end
   handoffPose={host=host,actor=actor,recenter=true}
   request(player,'split_exit_recenter',false)
 end
@@ -99,18 +99,18 @@ local function restoreHandoffPose(player,host,actor,ctx,orbit,name)
   if player~=control.playerIndex() or not handoffPose then return end
   local pose=handoffPose
   handoffPose=nil
-  if pose.host~=host or pose.actor~=actor or name~='ellexiumOrbit' then return end
+  if pose.host~=host or pose.actor~=actor or name~='envTrafficOrbit' then return end
   if pose.recenter then
     if orbit.queueProceduralRecenter then
       orbit:queueProceduralRecenter(player,host,actor)
       trace('CAMERA_RECENTER_QUEUED',player,host,actor,ctx,'reason=split_exit')
     else
-      trace('CAMERA_RECENTER_UNAVAILABLE',player,host,actor,ctx,'requires_EllexiumOrbit_V022')
+      trace('CAMERA_RECENTER_UNAVAILABLE',player,host,actor,ctx,'requires_EnvTrafficOrbit_V022')
     end
     return
   end
   if not orbit.queueProceduralHandoff then
-    trace('CAMERA_HANDOFF_POSE_UNAVAILABLE',player,host,actor,ctx,'requires_EllexiumOrbit_V020')
+    trace('CAMERA_HANDOFF_POSE_UNAVAILABLE',player,host,actor,ctx,'requires_EnvTrafficOrbit_V020')
     return
   end
   orbit:queueProceduralHandoff(player,host,actor,pose.distance,pose.rotation)
@@ -180,7 +180,7 @@ function M.advance(dt,soloPlayer)
       -- Secondary players in a shared layout have no independent viewport.
       if ctx or player==control.playerIndex() then
         local cameras=core_camera.getCameraDataById(host,ctx)
-        local orbit=cameras and cameras.ellexiumOrbit
+        local orbit=cameras and cameras.envTrafficOrbit
         if orbit then
           local name=core_camera.getActiveCamName(player)
           local previous=observed[player]
@@ -189,7 +189,7 @@ function M.advance(dt,soloPlayer)
           -- Preserve the existing immediate entry/context repair. A manually
           -- selected native Orbit instead gets a cancellable dwell.
           local retainedPose=player==control.playerIndex() and handoffPose and handoffPose.host==host and handoffPose.actor==actor
-          local restore=name=='orbit' and p.wasFree~=true and (p.explicit or retainedPose or (rebuilt and same and previous.name=='ellexiumOrbit'))
+          local restore=name=='orbit' and p.wasFree~=true and (p.explicit or retainedPose or (rebuilt and same and previous.name=='envTrafficOrbit'))
           -- Only a non-FreeCam explicit selection may repair a transient
           -- native FreeCam fallback. Never redirect intentional FreeCam.
           local restoreFree=name=='free' and p.explicit and p.wasFree==false
@@ -201,7 +201,7 @@ function M.advance(dt,soloPlayer)
           elseif restore or restoreFree then
             redirects[player]=nil
             if restoreFree then commands.setGameCamera() end
-            core_camera.setContextCamera(ctx,'ellexiumOrbit',false)
+            core_camera.setContextCamera(ctx,'envTrafficOrbit',false)
             name=core_camera.getActiveCamName(player)
             trace('CAMERA_RESTORE',player,host,actor,ctx,'reason='..p.reason..' actual='..tostring(name))
           elseif rebuilt or not same or previous.name~=name then
@@ -246,8 +246,8 @@ function M.advance(dt,soloPlayer)
           local ctx=core_camera.getContextIdForPlayer(player)
           if ctx==r.ctx and (ctx or player==control.playerIndex()) then
             local cameras=core_camera.getCameraDataById(host,ctx)
-            if cameras and cameras.ellexiumOrbit==r.orbit and core_camera.getActiveCamName(player)=='orbit' then
-              core_camera.setContextCamera(ctx,'ellexiumOrbit',false)
+            if cameras and cameras.envTrafficOrbit==r.orbit and core_camera.getActiveCamName(player)=='orbit' then
+              core_camera.setContextCamera(ctx,'envTrafficOrbit',false)
               local name=core_camera.getActiveCamName(player)
               observed[player]={host=host,actor=actor,ctx=ctx,orbit=r.orbit,name=name}
               trace('CAMERA_AUTO_REDIRECT',player,host,actor,ctx,'dwell=1.0 actual='..tostring(name))

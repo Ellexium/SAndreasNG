@@ -1,34 +1,25 @@
--- Rigid compound vehicle runtime shared by EnvTraffic and EnvPhys.
---
--- Atlas is independent of EnvPhys prop ownership. proxyBuilder turns the
--- undeformed JBeam body into a compact rigid compound and actuator patches;
--- this module only owns vehicle pose/history, broadphase queries, and reaction
--- batching. Consumers such as EnvPhys and EnvTraffic operate on Atlas boxes,
--- never individual live JBeam collision nodes.
-
+-- Rigid JBeam proxy poses, per-vehicle contact histories and EnvTraffic reaction packets.
 local M = {}
--- EnvTraffic V265+ uses independent native contact-history consumer names.
--- This advertises the V051 per-native impact-budget clock fix to callers.
+-- Capability contract consumed by EnvTraffic V1516.
 M.supportsNativeConsumerBudgetClock=true
 M.supportsDetachedExplosionNodes=true
+M.supportsControlledCrumple=true
+M.supportsUnifiedContactResponse=true
+M.supportsOccupantProtectedExplosion=true
 local math3d = require("atlasShared/math3d")
 local proxyBuilder = require("atlasShared/proxyBuilder")
 local motionDecoupler = require("atlasShared/motionDecoupler")
 local carryThrough = require("atlasShared/heavyCarryThrough")
--- No EnvPhys imports: Atlas is usable when EnvPhys is not installed.
 local consumers = {}
 local owners = {}
-local profileReceivers = {}
-local attributionHooks = {}
--- Optional, consumer-scoped force execution telemetry. Dormant unless a
--- consumer explicitly enables tracing; never broadcasts to EnvPhys by default.
-local reactionTraceReceivers={}
-local reactionTraceEnabled={}
+-- Opt-in force execution telemetry for the crash recorder.
+local reactionTraceReceiver
+local reactionTraceEnabled=false
 local reactionTraceSerial=0
 -- Opt-in 100-frame snapshot diagnostics. All event allocation is skipped when
 -- the separate Node Snapshot Recorder checkbox is OFF.
 local activeState = nil -- shared with recorder event hook below
-local reactionTunings={} -- shared with recorder event hook below
+local reactionTuning
 local recorderOn=false
 local recorderVehicleId=nil
 local recorderSerial=0
@@ -36,10 +27,6 @@ local recorderEvents={}
 local recorderDropped=0
 local RECORDER_EVENT_MAX=128
 local function recVector(x,y,z) return {x or 0,y or 0,z or 0} end
--- Number validation shared by collision hot paths (no per-contact closure).
-local function saneContactNumber(v)
-  return type(v)=='number' and v==v and math.abs(v)<1e7
-end
 local function recQuat(q)
   if not q then return nil end
   return {q.x or 0,q.y or 0,q.z or 0,q.w or 1}
@@ -62,13 +49,12 @@ local function recBox(b)
   }
 end
 local function recordReaction(kind,consumer,box,patch,point,normal,raw,delivered,duration,face,safety)
-  if not recorderOn then return nil end
   if #recorderEvents >= RECORDER_EVENT_MAX then
     recorderDropped=recorderDropped+1
     return nil
   end
   recorderSerial=recorderSerial+1
-  local r={id=recorderSerial,kind=kind,consumer=consumer or 'envPhys',
+  local r={id=recorderSerial,kind=kind,consumer=consumer,
     vehicleId=box and box.atlasOwner and box.atlasOwner.vehicleId or (activeState and activeState.vehicleId or nil),
     box=recBox(box),contactPoint=point,normal=normal,
     rawImpulse=raw,deliveredImpulse=delivered,
@@ -113,7 +99,7 @@ local function recordReaction(kind,consumer,box,patch,point,normal,raw,delivered
     end
   end
   if consumer=='envTraffic' then
-    local tuning=reactionTunings.envTraffic
+    local tuning=reactionTuning
     if tuning then
       r.tuning={}
       for k,v in pairs(tuning) do r.tuning[k]=v end
@@ -122,20 +108,16 @@ local function recordReaction(kind,consumer,box,patch,point,normal,raw,delivered
   recorderEvents[#recorderEvents+1]=r
   return r.id
 end
--- Runtime tuning is consumer-scoped: force magnitude defaults remain V251.
--- The generic exterior receiver safety gate is ON for every Atlas consumer.
+-- Persisted EnvTraffic reaction tuning.
 local REACTION_DEFAULTS={
   impulseScale=1.0, pulseDuration=0.065, patchNodes=10,
   weightFloor=0.04, weightPower=1.0, maxImpulse=0,
-  solverMassScale=1.0, turnMassFactor=3.0, nodeForceLimit=0,
+  solverMassScale=1.0, turnMassFactor=12.0, nodeForceLimit=0,
   interiorShield=1, surfaceDepth=0.20, minReceiverMass=1.75, massBias=0.6,
   damageScale=1.0, pushScale=0.35, rotationScale=0.65,
   heavyCarryStrength=0.75, heavyCarryStartKg=2200, heavyCarryFullKg=8500,
   heavyCarrySpeedMS=1.0,
-  heavyDirectionalStrength=1.0,heavyDirectionalYawScale=0.85,
-  heavyDirectionalSpeedMS=1.0,
   impactBudget=30000, impactBudgetWindow=0.10,
-  strictRotation=1,
   propRestitution=0.10, propSpeed=15, propUpSpeed=4,
 }
 local REACTION_BOUNDS={
@@ -147,23 +129,19 @@ local REACTION_BOUNDS={
   damageScale={0,2}, pushScale={0,2}, rotationScale={0,2},
   heavyCarryStrength={0,1},heavyCarryStartKg={500,20000},
   heavyCarryFullKg={1000,30000},heavyCarrySpeedMS={0.1,5},
-  heavyDirectionalStrength={0,1},heavyDirectionalYawScale={0,2},
-  heavyDirectionalSpeedMS={0.1,10},
   impactBudget={0,100000}, impactBudgetWindow={0.03,0.5},
-  strictRotation={0,1},
   propRestitution={0,0.5}, propSpeed={1,40}, propUpSpeed={0,15},
 }
 local REACTION_SETTINGS_PATH='/settings/atlas_jbeam_impact_tuner.json'
 local function readReactionSettings(t)
   -- External persisted user data is validated once at the owner boundary.
-  if type(jsonReadFile)~='function' then return false end
   local ok,saved=pcall(jsonReadFile,REACTION_SETTINGS_PATH)
   if not ok or type(saved)~='table' then return false end
   for key,bounds in pairs(REACTION_BOUNDS) do
     local v=saved[key]
     if type(v)=='number' and v==v and v~=math.huge and v~=-math.huge then
       v=math.max(bounds[1],math.min(bounds[2],v))
-      if key=='patchNodes' or key=='interiorShield' or key=='strictRotation' then
+      if key=='patchNodes' or key=='interiorShield' then
         v=math.floor(v+0.5)
       end
       t[key]=v
@@ -171,34 +149,33 @@ local function readReactionSettings(t)
   end
   return true
 end
-local reactionDelivery={}
+local reactionDelivery
 local reactionMonitors={}
-local function tuneFor(consumer)
-  local t=reactionTunings[consumer]
-  if not t then
-    t={}
-    for k,v in pairs(REACTION_DEFAULTS) do t[k]=v end
-    reactionTunings[consumer]=t
-    if consumer=='envTraffic' then readReactionSettings(t) end
+local function tuneFor()
+  if not reactionTuning then
+    reactionTuning={}
+    for k,v in pairs(REACTION_DEFAULTS) do reactionTuning[k]=v end
+    reactionTuning.solverMassScale=.2
+    readReactionSettings(reactionTuning)
   end
-  return t
+  return reactionTuning
 end
 function M.loadSavedReactionTuning(consumer)
   consumer=consumer or 'envTraffic'
   if consumer~='envTraffic' then return false end
-  return readReactionSettings(tuneFor(consumer))
+  return readReactionSettings(tuneFor())
 end
 function M.saveReactionTuning(consumer)
   consumer=consumer or 'envTraffic'
-  if consumer~='envTraffic' or type(jsonWriteFile)~='function' then return false end
-  local t=tuneFor(consumer)
+  if consumer~='envTraffic' then return false end
+  local t=tuneFor()
   local snapshot={}
   for key in pairs(REACTION_DEFAULTS) do snapshot[key]=t[key] end
   local ok,res=pcall(jsonWriteFile,REACTION_SETTINGS_PATH,snapshot,true)
   return ok and res~=false
 end
 function M.getReactionTuning(consumer)
-  return tuneFor(consumer or 'envTraffic')
+  return tuneFor()
 end
 function M.getReactionDefaults()
   local t={}
@@ -211,54 +188,45 @@ function M.setReactionTuning(consumer,key,value)
   if not v or v~=v then return false end
   local bound=REACTION_BOUNDS[key]
   v=math.max(bound[1],math.min(bound[2],v))
-  if key=='patchNodes' or key=='interiorShield' or key=='strictRotation' then v=math.floor(v+0.5) end
-  tuneFor(consumer or 'envTraffic')[key]=v
+  if key=='patchNodes' or key=='interiorShield' then v=math.floor(v+0.5) end
+  tuneFor()[key]=v
   return true
 end
 function M.resetReactionTuning(consumer)
-  local t=tuneFor(consumer or 'envTraffic')
+  local t=tuneFor()
   for k,v in pairs(REACTION_DEFAULTS) do t[k]=v end
 end
-local function deliveryFor(consumer)
-  local t=reactionDelivery[consumer]
+local function deliveryFor()
+  local t=reactionDelivery
   if not t then
     t={contacts=0,limited=0,rawTotal=0,deliveredTotal=0,
       lastRaw=0,lastDelivered=0,peakRaw=0,lastNodes=0,lastDuration=0,
       lastBox=0,lastX=0,lastY=0,lastZ=0,
       lastTargetMass=0,lastTargetAwayGain=0,lastCarryCredit=0,lastEffectivePush=0,
       lastContactCarryFactor=1,
-      creditedContacts=0,lastDirectionalWeight=0,lastDirectionalImpulse=0,
-      lastDirectionalYawScale=0,directionalContacts=0}
-    reactionDelivery[consumer]=t
+      creditedContacts=0}
+    reactionDelivery=t
   end
   return t
 end
-function M.getReactionDelivery(consumer) return deliveryFor(consumer or 'envTraffic') end
+function M.getReactionDelivery(consumer) return deliveryFor() end
 function M.clearReactionDelivery(consumer)
-  reactionDelivery[consumer or 'envTraffic']=nil
+  reactionDelivery=nil
 end
 function M.reportReactionMonitor(vid,active,peakForce,forceClips,queued,maxConcurrent)
-  reactionMonitors[tonumber(vid) or -1]={active=active,peakForce=peakForce,
+  reactionMonitors[vid]={active=active,peakForce=peakForce,
     forceClips=forceClips,queued=queued,maxConcurrent=maxConcurrent}
 end
 function M.getReactionMonitor(vid)
-  return reactionMonitors[tonumber(vid) or -1]
+  return reactionMonitors[vid]
 end
-local lastVehicleProfile = nil
 
 local AABB_PAD = 0.025
-local FACE_INFO=proxyBuilder.faceInfo()
 
 local states = {}
 local knownVehicleMasses = {}
 local pendingRebuildReasons = {}
-local pendingByConsumer = {}
-local function pendingFor(consumer)
-  consumer=consumer or "envPhys"
-  local q=pendingByConsumer[consumer]
-  if not q then q={}; pendingByConsumer[consumer]=q end
-  return q
-end
+local pending = {}
 local function session(consumer)
   if not consumer then return nil end
   local ctx=consumers[consumer]
@@ -273,16 +241,9 @@ local stats = {
   initialNodes=0,
   poseUpdates=0,
   contactSamples=0,
-  broadphaseQueries=0,
-  broadphaseBoxTests=0,
-  broadphaseCandidates=0,
   impulseRequests=0,
   impulseBatches=0,
   actuatorNodes=0,
-  broadphaseRefQueries=0,
-  reactionFaceHints=0,
-  patchCacheHits=0,
-  patchCacheBuilds=0,
   interiorCandidatesRejected=0,lightCandidatesRejected=0,unsafeReactionsSkipped=0,
   identityInvalidations=0,lifecycleInvalidations=0,
   motionProjections=0,motionFallbacks=0,
@@ -334,46 +295,28 @@ local function boxIsCollidable(box)
   return not owner or not owner.vehicleObject or isCollidable(owner)
 end
 
-local function fallbackVehicleQuat(vehicle)
-  local ok,q=pcall(function() return vehicle:getRotation() end)
-  if not ok or not q then return {x=0,y=0,z=0,w=1} end
-  return math3d.normalizeQuat(math3d.copyQuat(q))
-end
-
-local function directionVehicleQuat(vehicle,forwardSign)
-  local ok,dir,up=pcall(function()
-    return vehicle:getDirectionVector(),vehicle:getDirectionVectorUp()
-  end)
-  if ok and dir and up then
-    return math3d.quatFromForwardUp(
-      dir.x or 0,dir.y or 0,dir.z or 0,
-      up.x or 0,up.y or 0,up.z or 0,forwardSign)
-  end
-  return nil
-end
-
 local function currentVehicleQuat(vehicle,mode)
   if mode=='fallbackRotation' or mode=='fallbackRotationConjugate' then
-    local fq=fallbackVehicleQuat(vehicle)
+    local fq=math3d.vehicleRotation(vehicle)
     if mode=='fallbackRotationConjugate' then fq=math3d.conjugateQuat(fq) end
     return fq
   end
   local forwardSign=(mode=="dirPosY" or mode=="dirPosYConjugate") and 1 or -1
-  local q=directionVehicleQuat(vehicle,forwardSign)
+  local q=math3d.vehicleDirectionQuat(vehicle,forwardSign)
   if q then
     if mode=="dirNegYConjugate" or mode=="dirPosYConjugate" then
       q=math3d.conjugateQuat(q)
     end
-    return math3d.normalizeQuat(q)
+    return q
   end
-  local fq=fallbackVehicleQuat(vehicle)
-  if mode=="fallbackRotationConjugate" then fq=math3d.conjugateQuat(fq) end
-  return math3d.normalizeQuat(fq)
+  return math3d.vehicleRotation(vehicle)
 end
 
-local function setSweptAabb(b)
-  local pex,pey,pez=math3d.worldExtents(b.prevQ,b.hx,b.hy,b.hz)
-  local cex,cey,cez=math3d.worldExtents(b.q,b.hx,b.hy,b.hz)
+-- Scratch bases belong to this synchronous GE pose/sweep pass, not a vehicle history.
+local extentScratch,previousExtentScratch={},{}
+local function setSweptAabb(b,previousBasis,currentBasis)
+  local pex,pey,pez=math3d.extentsFromBasis(previousBasis,b.hx,b.hy,b.hz)
+  local cex,cey,cez=math3d.extentsFromBasis(currentBasis,b.hx,b.hy,b.hz)
   local a=b.sweptAabb or {}
   a.minx=math.min(b.px-pex,b.x-cex)-AABB_PAD
   a.maxx=math.max(b.px+pex,b.x+cex)+AABB_PAD
@@ -451,8 +394,7 @@ local function buildState(vehicle,vehicleId,vdata,model)
     motionSupports={},reactionSimClock=0,
     impactTokens=nil,impactTokenClock=0,
   }
-  -- V043: immutable local JBeam node candidates per collision slice.
-  -- Runtime contact placement never enumerates the entire native JBeam.
+  -- Immutable local receiver candidates for point reactions.
   for i=1,#state.boxes do
     local b=state.boxes[i]
     local candidates={}
@@ -481,8 +423,6 @@ end
 
 
 function M.setVehicleMass(vehicleId,mass)
-  vehicleId=tonumber(vehicleId)
-  mass=tonumber(mass)
   if not vehicleId or not mass or mass<=0 then return false end
   if mass~=mass or mass==math.huge then return false end
   knownVehicleMasses[vehicleId]=mass
@@ -490,17 +430,14 @@ function M.setVehicleMass(vehicleId,mass)
   if state then
     mass=state.prop and mass or math.max(100,math.min(mass,20000))
     state.vehicleMass=mass
-    if state.boxes then
-      for i=1,#state.boxes do state.boxes[i].vehicleMass=mass end
-    end
+    for i=1,#state.boxes do state.boxes[i].vehicleMass=mass end
   end
   return true
 end
 
 function M.getVehicleMass(vehicleId)
-  vehicleId=tonumber(vehicleId)
-  if vehicleId and states[vehicleId] then return states[vehicleId].vehicleMass end
-  return vehicleId and knownVehicleMasses[vehicleId] or nil
+  local state=states[vehicleId]
+  return state and state.vehicleMass or knownVehicleMasses[vehicleId]
 end
 
 function M.updatePose(vehicle)
@@ -527,20 +464,19 @@ function M.updatePose(vehicle)
     state,err=buildState(vehicle,vehicleId,vdata,model)
     if not state then activeState=nil return nil,false,err end
   end
-  -- Hot-reloaded V051 sessions can still own a proxy calibrated using an
-  -- almost-tied conjugated candidate. Rebuild it exactly once if its local
-  -- forward axis starts disagreeing with BeamNG's live forward direction.
-  -- A fresh build uses the guarded convention selection in proxyBuilder.
-  if state.rotationMode and state.rotationMode:find('Conjugate',1,true) then
-    local qcheck=currentVehicleQuat(vehicle,state.rotationMode)
+  -- A conjugated calibration can diverge from the live forward direction after steering.
+  local q
+  if state.rotationMode:find('Conjugate',1,true) then
+    q=currentVehicleQuat(vehicle,state.rotationMode)
     local sign=(state.rotationMode=='dirPosYConjugate') and 1 or -1
-    local fx,fy,fz=math3d.quatRotate(qcheck,0,sign,0)
+    local fx,fy,fz=math3d.quatRotate(q,0,sign,0)
     local live=vehicle:getDirectionVector()
     if live and fx*live.x+fy*live.y+fz*live.z<0.985 then
       M.invalidateVehicle(vehicleId,'inverseRotationGuard')
       local replacement,err=buildState(vehicle,vehicleId,vdata,model)
       if not replacement then activeState=nil return nil,false,err end
       state=replacement
+      q=nil
       stats.rotationGuardRebuilds=stats.rotationGuardRebuilds+1
     end
   end
@@ -548,12 +484,10 @@ function M.updatePose(vehicle)
   activeState=state
   local pos=vehicle:getPosition()
   if not pos then return state,false,"vehicle has no position" end
-  local q=currentVehicleQuat(vehicle,state.rotationMode)
+  q=q or currentVehicleQuat(vehicle,state.rotationMode)
+  local basis=math3d.extentBasis(q,extentScratch)
 
-  -- IMPORTANT: this is the continuously-tracked rigid pose. It is independent
-  -- of EnvPhys contact gating. Consumers may sleep their collision work while
-  -- Atlas still remains welded to the live vehicle for visualization and for
-  -- other systems such as EnvTraffic. Do not advance contact sweep history here.
+  -- Live pose updates must not advance contact sweep history.
   local aminx,aminy,aminz=math.huge,math.huge,math.huge
   local amaxx,amaxy,amaxz=-math.huge,-math.huge,-math.huge
   for i=1,#state.boxes do
@@ -561,7 +495,7 @@ function M.updatePose(vehicle)
     local x,y,z=math3d.worldCenter(pos,q,b)
     b.x,b.y,b.z=x,y,z
     b.q=q
-    local ex,ey,ez=math3d.worldExtents(q,b.hx,b.hy,b.hz)
+    local ex,ey,ez=math3d.extentsFromBasis(basis,b.hx,b.hy,b.hz)
     if x-ex<aminx then aminx=x-ex end; if x+ex>amaxx then amaxx=x+ex end
     if y-ey<aminy then aminy=y-ey end; if y+ey>amaxy then amaxy=y+ey end
     if z-ez<aminz then aminz=z-ez end; if z+ez>amaxz then amaxz=z+ez end
@@ -576,8 +510,7 @@ end
 
 function M.beginContactSample(vehicle,dt,consumer)
   -- Contact sweep history is deliberately separate from live pose tracking.
-  -- EnvPhys currently samples contacts at its own cadence; advancing sweep
-  -- history every render/update frame would create gaps between contact samples.
+  -- Advancing sweep history at render cadence would create gaps between contact samples.
   local state=activeState
   if vehicle then
     local vehicleId=vehicle:getID()
@@ -599,7 +532,7 @@ function M.beginContactSample(vehicle,dt,consumer)
   end
 
   -- Each consumer maintains independent sweep history and writable box poses.
-  -- The initial JBeam compound and immutable actuator patches remain shared.
+  -- The initial JBeam compound and immutable contact candidates remain shared.
   local ctx=session(consumer) or state
   if consumer and (ctx.vehicleId~=state.vehicleId or ctx.atlasState~=state) then
     -- The ID can be the SAME after a vehicle replacement. Tie this consumer
@@ -618,22 +551,16 @@ function M.beginContactSample(vehicle,dt,consumer)
       ctx.boxes[i]=setmetatable({}, {__index=state.boxes[i]})
     end
   end
-  -- V051: V265 samples each JBeam through an independent EnvTraffic sweep
-  -- context (envTraffic:<vehicle ID>). Those contexts share EnvTraffic's
-  -- force-tuning and delivery lane, but each JBeam's impact-token bucket is
-  -- owned by its own Atlas state. Advance THAT native body's budget clock
-  -- during its contact sample, exactly as the single-car V264 path did.
-  -- Do not advance for EnvPhys or generic consumers.
-  if consumer=='envTraffic' or (type(consumer)=='string' and
-      consumer:sub(1,11)=='envTraffic:') then
-    state.reactionSimClock=state.reactionSimClock+math.max(tonumber(dt) or 0,0)
-  end
+  local sampleDt=dt
+  state.reactionSimClock=state.reactionSimClock+math.max(sampleDt,0)
   local pos=state.pos
   local q=state.q
   local prevPos=ctx.contactPos
   local prevQ=ctx.contactQ
   local history=ctx.historyValid and prevPos and prevQ
-  local safeDt=math.max(tonumber(dt) or 0,1e-4)
+  local safeDt=math.max(sampleDt,1e-4)
+  local currentBasis=math3d.extentBasis(q,extentScratch)
+  local previousBasis=history and math3d.extentBasis(prevQ,previousExtentScratch) or currentBasis
 
   local aminx,aminy,aminz=math.huge,math.huge,math.huge
   local amaxx,amaxy,amaxz=-math.huge,-math.huge,-math.huge
@@ -650,79 +577,35 @@ function M.beginContactSample(vehicle,dt,consumer)
       b.px,b.py,b.pz=x,y,z
     end
     b.vx=(x-b.px)/safeDt; b.vy=(y-b.py)/safeDt; b.vz=(z-b.pz)/safeDt
-    b.vehicleMass=state.vehicleMass or 1500.0
-    local a=setSweptAabb(b)
+    b.vehicleMass=state.vehicleMass
+    local a=setSweptAabb(b,previousBasis,currentBasis)
     if a.minx<aminx then aminx=a.minx end; if a.maxx>amaxx then amaxx=a.maxx end
     if a.miny<aminy then aminy=a.miny end; if a.maxy>amaxy then amaxy=a.maxy end
     if a.minz<aminz then aminz=a.minz end; if a.maxz>amaxz then amaxz=a.maxz end
   end
 
   ctx.vehicleAabb=(aminx~=math.huge) and {minx=aminx,miny=aminy,minz=aminz,maxx=amaxx,maxy=amaxy,maxz=amaxz} or nil
-  ctx.contactPos={x=pos.x,y=pos.y,z=pos.z}
-  ctx.contactQ=math3d.copyQuat(q)
+  ctx.contactPos=pos
+  ctx.contactQ=q
   ctx.historyValid=true
   ctx.awake=true
   stats.contactSamples=stats.contactSamples+1
   return ctx,history and true or false
 end
 
--- Compatibility entry point for existing Atlas consumers. New consumers should
--- call updatePose continuously and beginContactSample only when they need a sweep.
-function M.beginFrame(vehicle,dt,consumer)
-  local state,ok,err=M.updatePose(vehicle)
-  if not state then return nil,false,err end
-  return M.beginContactSample(vehicle,dt,consumer)
-end
-
-function M.sleep(consumer)
-  local ctx=session(consumer) or activeState
-  if ctx then ctx.awake=false;ctx.historyValid=false end
-  pendingByConsumer[consumer or "envPhys"]={}
-end
-
-function M.isAwake(consumer)
-  local ctx=session(consumer) or activeState
+local function isAwake(consumer)
+  local ctx=consumer and consumers[consumer] or (not consumer and activeState)
   return contextIsCollidable(ctx) and ctx.awake or false
 end
 
 function M.getActiveState(consumer)
-  local ctx=session(consumer) or activeState
+  local ctx=consumer and consumers[consumer] or (not consumer and activeState)
   return contextIsCollidable(ctx) and ctx or nil
 end
 
 function M.getBoxes(consumer)
-  local ctx=session(consumer) or activeState
+  local ctx=consumer and consumers[consumer] or (not consumer and activeState)
   return contextIsCollidable(ctx) and ctx.boxes or nil
-end
-
-function M.getBox(index,consumer)
-  local boxes=M.getBoxes(consumer)
-  return boxes and boxes[index] or nil
-end
-
-function M.getVehicleAabb(consumer)
-  local ctx=session(consumer) or activeState
-  return contextIsCollidable(ctx) and ctx.vehicleAabb or nil
-end
-
-function M.getCurrentVehicleAabb()
-  return isCollidable(activeState) and activeState.currentAabb or nil
-end
-
-function M.queryBoxes(aabb,pad,out,returnRefs,consumer)
-  stats.broadphaseQueries=stats.broadphaseQueries+1
-  if returnRefs then stats.broadphaseRefQueries=stats.broadphaseRefQueries+1 end
-  out=out or {}
-  for i=#out,1,-1 do out[i]=nil end
-  local ctx=session(consumer) or activeState
-  if not contextIsCollidable(ctx) or not ctx.boxes or not ctx.vehicleAabb or not aabb or not math3d.aabbOverlap(aabb,ctx.vehicleAabb,pad) then return out end
-  for i=1,#ctx.boxes do
-    stats.broadphaseBoxTests=stats.broadphaseBoxTests+1
-    local box=ctx.boxes[i]
-    if math3d.aabbOverlap(aabb,box.sweptAabb,pad) then out[#out+1]=returnRefs and box or i end
-  end
-  stats.broadphaseCandidates=stats.broadphaseCandidates+#out
-  return out
 end
 
 local function faceFromContactNormal(box,nx,ny,nz)
@@ -737,7 +620,7 @@ end
 
 local EMPTY_PATCH={}
 
--- Exterior receiver protection (V045). Interior classification is geometric,
+-- Exterior receiver protection. Interior classification is geometric,
 -- not vehicle/part-name based: a candidate must be near the struck outside
 -- face of this Atlas box, and not known to be an extremely light JBeam node.
 -- No fallback to arbitrary cabin nodes if the protected face has no receivers.
@@ -778,102 +661,6 @@ local function receiverMassBias(mass,bias)
   return (math.min(1,math.max(0.15,mass/6)))^bias
 end
 
--- Face-centred EnvPhys and legacy Atlas reactions also use the shield. Their
--- default protection cannot be bypassed by absence of the EnvTraffic UI.
-local function limitedPatchCached(box,face,maxNodes,shield,depth,minMass,bias)
-  local source=box and box.patches and box.patches[face]
-  if not box then return EMPTY_PATCH end
-  local n=math.max(1,math.floor(maxNodes or 10))
-  local cache=box._atlasLimitedPatchCache
-  if not cache then cache={};box._atlasLimitedPatchCache=cache end
-  local key=face..':'..n..':'..tostring(shield)..':'..tostring(depth)..':'..
-    tostring(minMass)..':'..tostring(bias)
-  local hit=cache[key]
-  if hit then stats.patchCacheHits=stats.patchCacheHits+1;return hit end
-  local out={}
-  if not shield then
-    if not source or #source==0 then return EMPTY_PATCH end
-    local count=math.min(n,#source)
-    local sum=0
-    for i=1,count do sum=sum+(source[i].baseWeight or 0) end
-    if sum<=0 then sum=count end
-    for i=1,count do
-      local sw=source[i].baseWeight or 1
-      out[i]={cid=source[i].cid,weight=(source[i].baseWeight and sw/sum or 1/count)}
-    end
-  else
-    local nodes=box.contactCandidates or EMPTY_PATCH
-    local fx=box.cx+(face=='xp' and box.hx or face=='xn' and -box.hx or 0)
-    local fy=box.cy+(face=='yp' and box.hy or face=='yn' and -box.hy or 0)
-    local fz=box.cz+(face=='zp' and box.hz or face=='zn' and -box.hz or 0)
-    local ranked={}
-    for i=1,#nodes do
-      local p=nodes[i]
-      if safeReceiver(box,p,face,depth,minMass) then
-        local dx,dy,dz=p.x-fx,p.y-fy,p.z-fz
-        local d=dx*dx+dy*dy+dz*dz
-        ranked[#ranked+1]={cid=p.cid,distance=d,mass=p.mass}
-      end
-    end
-    table.sort(ranked,function(a,b) return a.distance<b.distance end)
-    local count=math.min(n,#ranked)
-    local sum=0
-    for i=1,count do
-      local r=ranked[i]
-      r.weight=receiverMassBias(r.mass,bias)/(0.025+r.distance)
-      sum=sum+r.weight
-    end
-    for i=1,count do
-      local r=ranked[i]
-      out[i]={cid=r.cid,weight=r.weight/sum}
-    end
-  end
-  cache[key]=out
-  stats.patchCacheBuilds=stats.patchCacheBuilds+1
-  return out
-end
-
-function M.queueReaction(box,nx,ny,nz,jx,jy,jz,maxPatchNodes,duration,faceHint,consumer)
-  if not box or not boxIsCollidable(box) then return 0 end
-  local face=faceHint or faceFromContactNormal(box,nx,ny,nz)
-  if box.atlasOwner and box.atlasOwner.prop then
-    local n=M.queueReactionAtPoint(box,box.x,box.y,box.z,nx,ny,nz,jx,jy,jz,maxPatchNodes,duration,consumer)
-    return n,face
-  end
-  if faceHint then stats.reactionFaceHints=stats.reactionFaceHints+1 end
-  local tune=consumer=='envTraffic' and tuneFor(consumer) or REACTION_DEFAULTS
-  local patch=limitedPatchCached(box,face,maxPatchNodes,tune.interiorShield>=0.5,
-    tune.surfaceDepth,tune.minReceiverMass,tune.massBias)
-  if #patch==0 then
-    stats.unsafeReactionsSkipped=stats.unsafeReactionsSkipped+1
-    if recorderOn then
-      recordReaction('noSafePatch',consumer,box,patch,nil,recVector(nx,ny,nz),
-        recVector(jx,jy,jz),nil,duration,face)
-    end
-    return 0
-  end
-  local queue=pendingFor(consumer)
-  local traceId=nil
-  if reactionTraceEnabled[consumer or 'envPhys'] then
-    reactionTraceSerial=reactionTraceSerial+1
-    traceId=reactionTraceSerial
-  end
-  local recorderId
-  if recorderOn then
-    recorderId=recordReaction('face',consumer,box,patch,nil,
-      recVector(nx,ny,nz),recVector(jx,jy,jz),recVector(jx,jy,jz),duration,face)
-  end
-  queue[#queue+1]={
-    traceConsumer=traceId and consumer or nil,
-    traceId=traceId,recorderId=recorderId,strictContact=consumer=='envTraffic',
-    patch=patch,impulse={x=jx,y=jy,z=jz},
-    duration=duration,atlasBox=box.id,atlasFace=face,
-  }
-  stats.impulseRequests=stats.impulseRequests+1
-  stats.actuatorNodes=stats.actuatorNodes+#patch
-  return #patch,face,traceId
-end
-
 -- Point reactions are ranked by actual hit location, but only AFTER the
 -- exterior-face protection. Contact proximity is not proof a node belongs
 -- to the exterior chassis (seats and occupants can be physically closer).
@@ -883,7 +670,7 @@ local function contactPatch(box,wx,wy,wz,maxNodes,floor,power,face,shield,depth,
   local lx,ly,lz=math3d.quatInvRotate(q,wx-box.x,wy-box.y,wz-box.z)
   lx,ly,lz=lx+box.cx,ly+box.cy,lz+box.cz
   local nodes=box.contactCandidates or EMPTY_PATCH
-  local n=math.min(math.max(1,math.floor(maxNodes or 10)),#nodes)
+  local n=math.min(math.max(1,math.floor(maxNodes)),#nodes)
   if n==0 then return EMPTY_PATCH,0,0 end
   local ranked={}
   local rejectedInterior,rejectedMass=0,0
@@ -898,10 +685,12 @@ local function contactPatch(box,wx,wy,wz,maxNodes,floor,power,face,shield,depth,
       if k>n and d>=ranked[n].distance then k=0 end
       if k>0 then
         if k>n then k=n end
+        local entry=ranked[k] or {}
         while k>1 and ranked[k-1].distance>d do
           ranked[k]=ranked[k-1];k=k-1
         end
-        ranked[k]={cid=p.cid,distance=d,mass=p.mass}
+        entry.cid,entry.distance,entry.mass=p.cid,d,p.mass
+        ranked[k]=entry
       end
     elseif reason==1 then rejectedInterior=rejectedInterior+1
     elseif reason==2 then rejectedMass=rejectedMass+1 end
@@ -911,7 +700,7 @@ local function contactPatch(box,wx,wy,wz,maxNodes,floor,power,face,shield,depth,
   for i=1,#ranked do
     local r=ranked[i]
     r.weight=receiverMassBias(r.mass,shield and bias or 0)/
-      ((floor or 0.04)+r.distance)^(power or 1.0)
+      (floor+r.distance)^power
     sum=sum+r.weight
   end
   if sum>0 then
@@ -924,23 +713,21 @@ local function contactPatch(box,wx,wy,wz,maxNodes,floor,power,face,shield,depth,
   return ranked,rejectedInterior,rejectedMass,minDistanceSq
 end
 
-function M.queueReactionAtPoint(box,wx,wy,wz,nx,ny,nz,jx,jy,jz,maxPatchNodes,duration,consumer,targetMass,targetAwayGain,
-  frictionX,frictionY,frictionZ,trafficTangentX,trafficTangentY,trafficTangentZ,diagnosticWorkerContext)
+function M.queueExplosionAtPoint(box,wx,wy,wz,nx,ny,nz,jx,jy,jz,maxPatchNodes,duration,consumer,targetMass,targetAwayGain)
   if not box or not boxIsCollidable(box) then return 0 end
-  local tuning=consumer=='envTraffic' and tuneFor(consumer) or nil
-  local nodes=tuning and math.min(tuning.patchNodes,maxPatchNodes or tuning.patchNodes) or maxPatchNodes
-  local safety=tuning or REACTION_DEFAULTS
+  local tuning=tuneFor()
+  local nodes=math.min(tuning.patchNodes,maxPatchNodes)
   local prop=box.atlasOwner and box.atlasOwner.prop
-  local minMass=prop and 0 or safety.minReceiverMass
+  local minMass=prop and 0 or tuning.minReceiverMass
   local face=faceFromContactNormal(box,nx,ny,nz)
   local initiallySelectedFace=face
   local patch,rejectedInterior,rejectedMass=contactPatch(box,wx,wy,wz,nodes,
-    tuning and tuning.weightFloor or 0.04,tuning and tuning.weightPower or 1.0,
-    face,safety.interiorShield>=0.5,safety.surfaceDepth,
-    minMass,safety.massBias)
+    tuning.weightFloor,tuning.weightPower,
+    face,tuning.interiorShield>=0.5,tuning.surfaceDepth,
+    minMass,tuning.massBias)
   stats.interiorCandidatesRejected=stats.interiorCandidatesRejected+rejectedInterior
   stats.lightCandidatesRejected=stats.lightCandidatesRejected+rejectedMass
-  if #patch==0 and safety.interiorShield>=0.5 then
+  if #patch==0 and tuning.interiorShield>=0.5 then
     -- A sliced proxy has artificial longitudinal end faces (often inside a
     -- cabin). A hit whose normal points into one of those slice boundaries
     -- may still have nearby *real exterior* nodes on a side/top surface.
@@ -956,9 +743,9 @@ function M.queueReactionAtPoint(box,wx,wy,wz,nx,ny,nz,jx,jy,jz,maxPatchNodes,dur
         (side=='p' and 1 or -1)
       if candidate~=face and cdir>=-0.1 then
         local trial,_,_,nearest=contactPatch(box,wx,wy,wz,nodes,
-          tuning and tuning.weightFloor or 0.04,
-          tuning and tuning.weightPower or 1.0,candidate,true,
-          safety.surfaceDepth,minMass,safety.massBias)
+          tuning.weightFloor,
+          tuning.weightPower,candidate,true,
+          tuning.surfaceDepth,minMass,tuning.massBias)
         if #trial>=2 and nearest<=0.95*0.95 and nearest<bestDistance then
           bestPatch,bestFace,bestDistance=trial,candidate,nearest
         end
@@ -982,77 +769,38 @@ function M.queueReactionAtPoint(box,wx,wy,wz,nx,ny,nz,jx,jy,jz,maxPatchNodes,dur
   if prop then
     local magnitude=math.sqrt(jx*jx+jy*jy+jz*jz)
     if magnitude<=1e-7 or magnitude~=magnitude or magnitude==math.huge then return 0 end
-    local duration=safety.pulseDuration
+    local duration=tuning.pulseDuration
     local recorderId
     if recorderOn then
       recorderId=recordReaction('prop',consumer,box,patch,recVector(wx,wy,wz),
         recVector(nx,ny,nz),recVector(jx,jy,jz),nil,duration,face,{projection='nativeProp'})
     end
-    local queue=pendingFor(consumer)
+    if recorderId then recorderEvents[#recorderEvents].source='explosion' end
+    local queue=pending
     queue[#queue+1]={patch=patch,impulse={x=jx,y=jy,z=jz},duration=duration,
-      prop={x=wx,y=wy,z=wz,speed=safety.propSpeed,up=safety.propUpSpeed},
+      prop={x=wx,y=wy,z=wz,speed=tuning.propSpeed,up=tuning.propUpSpeed},
       recorderId=recorderId,atlasBox=box.id,atlasFace=face}
     stats.impulseRequests=stats.impulseRequests+1
     return #patch,patch,recorderId
   end
   local rawX,rawY,rawZ=jx,jy,jz
-  -- V049: carry-through must attenuate the *incoming contact force*, not
-  -- just lower the desired net translation while the nose still absorbs
-  -- the full impulse. V048 increased rear/roof bending by generating more
-  -- counterforces on distant shell nodes as the slider was increased.
-  local carryCredit,contactCarryFactor=0,1
-  local effectivePush=tuning and tuning.pushScale or 1
-  if tuning and consumer=='envTraffic' then
-    effectivePush,carryCredit=carryThrough.compute(tuning,targetMass,targetAwayGain)
-    contactCarryFactor=1-carryCredit
-    local telemetry=deliveryFor(consumer)
-    telemetry.lastTargetMass=tonumber(targetMass) or 0
-    telemetry.lastTargetAwayGain=tonumber(targetAwayGain) or 0
+  -- Normalize blast reference inputs once; relief attenuates the incoming force.
+  local mass,gain=tonumber(targetMass),tonumber(targetAwayGain)
+  local effectivePush,carryCredit=carryThrough.compute(tuning,mass,gain)
+  local contactCarryFactor=1-carryCredit
+  local telemetry=deliveryFor()
+  do
+    telemetry.lastTargetMass=mass or 0
+    telemetry.lastTargetAwayGain=gain or 0
     telemetry.lastCarryCredit=carryCredit
     telemetry.lastEffectivePush=effectivePush
     telemetry.lastContactCarryFactor=contactCarryFactor
     if carryCredit>0 then telemetry.creditedContacts=telemetry.creditedContacts+1 end
   end
-  -- The worker sends the actual *friction* impulse separately from its
-  -- normal impulse, plus the truck's contact-point tangential velocity. It
-  -- already applied equal/opposite traction to the traffic chassis. Do not
-  -- invent another impulse or redirect a normal impulse along the truck.
-  local normalX,normalY,normalZ=jx,jy,jz
-  local tangentX,tangentY,tangentZ=0,0,0
-  local directionalWeight,directionalYawScale=0,tuning and tuning.rotationScale or 1
-  local directionalActive=false
-  if tuning and consumer=='envTraffic' then
-    local fx,fy,fz=tonumber(frictionX),tonumber(frictionY),tonumber(frictionZ)
-    local tx,ty,tz=tonumber(trafficTangentX),tonumber(trafficTangentY),tonumber(trafficTangentZ)
-    if saneContactNumber(fx) and saneContactNumber(fy) and saneContactNumber(fz) and
-       saneContactNumber(tx) and saneContactNumber(ty) and saneContactNumber(tz) then
-      -- Reject inconsistent/malformed IPC; friction must be perpendicular to
-      -- the physical collision normal. The worker solves these separately.
-      local fm=math.sqrt(fx*fx+fy*fy+fz*fz)
-      local raw=math.sqrt(jx*jx+jy*jy+jz*jz)
-      local dot=fx*nx+fy*ny+fz*nz
-      if fm>1e-6 and fm<=raw+1e-4 and math.abs(dot)<=fm*0.05+1e-4 then
-        tangentX,tangentY,tangentZ=fx,fy,fz
-        normalX,normalY,normalZ=jx-fx,jy-fy,jz-fz
-        directionalWeight=carryThrough.directionalWeight(tuning,targetMass,fx,fy,fz,tx,ty,tz)
-        directionalYawScale=tuning.rotationScale+(tuning.heavyDirectionalYawScale-tuning.rotationScale)*directionalWeight
-        directionalActive=directionalWeight>1e-6
-      end
-    end
-  end
-  -- Keep V049's normal relief exactly intact. Only measured, directed
-  -- tangential traction may reclaim the carry credit removed from friction.
-  local tangentCarryFactor=contactCarryFactor+carryCredit*directionalWeight
-  jx=normalX*contactCarryFactor+tangentX*tangentCarryFactor
-  jy=normalY*contactCarryFactor+tangentY*tangentCarryFactor
-  jz=normalZ*contactCarryFactor+tangentZ*tangentCarryFactor
-  if tuning then
-    local telemetry=deliveryFor(consumer)
-    telemetry.lastDirectionalWeight=directionalWeight
-    telemetry.lastDirectionalYawScale=directionalYawScale
-    if directionalActive then telemetry.directionalContacts=telemetry.directionalContacts+1 end
+  jx,jy,jz=jx*contactCarryFactor,jy*contactCarryFactor,jz*contactCarryFactor
+  do
     local mag=math.sqrt(jx*jx+jy*jy+jz*jz)
-    -- Shared limits apply to the combined normal and tangent, once per contact.
+    -- Shared limits apply once per blast pulse.
     local factor=tuning.impulseScale
     if tuning.maxImpulse>0 and mag*factor>tuning.maxImpulse then
       factor=tuning.maxImpulse/math.max(mag,1e-12)
@@ -1088,10 +836,6 @@ function M.queueReactionAtPoint(box,wx,wy,wz,nx,ny,nz,jx,jy,jz,maxPatchNodes,dur
     telemetry.lastNodes=#patch;telemetry.lastDuration=tuning.pulseDuration
     telemetry.lastBox=box.id or 0
     telemetry.lastX,telemetry.lastY,telemetry.lastZ=wx,wy,wz
-    telemetry.lastDirectionalImpulse=math.sqrt(tangentX*tangentX+tangentY*tangentY+tangentZ*tangentZ)*tangentCarryFactor*factor
-    -- Reuse the same patch and shared budget for both vector components.
-    normalX,normalY,normalZ=normalX*contactCarryFactor*factor,normalY*contactCarryFactor*factor,normalZ*contactCarryFactor*factor
-    tangentX,tangentY,tangentZ=tangentX*tangentCarryFactor*factor,tangentY*tangentCarryFactor*factor,tangentZ*tangentCarryFactor*factor
     jx,jy,jz=jx*factor,jy*factor,jz*factor
     duration=tuning.pulseDuration
     if mag*factor<1e-9 then
@@ -1105,21 +849,16 @@ function M.queueReactionAtPoint(box,wx,wy,wz,nx,ny,nz,jx,jy,jz,maxPatchNodes,dur
   end
   local damageScale,extra=1,nil
   local projectionStatus=nil
-  if tuning then
+  do
     damageScale=tuning.damageScale
-    -- Preserve the pre-existing damage / rigid-motion ratio for the
-    -- REMAINING impact. Never add counterforce merely to claim more heavy
-    -- carry-through; this is what caused the rear to lift in V048.
-    -- Damage on credited heavy hits is necessarily reduced with this safer
-    -- direct-contact method, and can still be tuned separately by the user.
+    -- Project the remaining impulse, never the relieved carry-through portion.
     local push,rotation=tuning.pushScale,tuning.rotationScale
-    if damageScale~=push or damageScale~=rotation or
-       (directionalActive and directionalYawScale~=damageScale) then
+    if damageScale~=push or damageScale~=rotation then
       local state=box.atlasOwner
       local support
       if state and state.points then
         -- One structural support set per vehicle generation and mass threshold.
-        local key=tostring(math.max(1.75,tuning.minReceiverMass))
+        local key=math.max(1.75,tuning.minReceiverMass)
         local saved=state.motionSupports[key]
         if not saved then
           local built,why=motionDecoupler.build(state.points,state.bounds,tuning.minReceiverMass)
@@ -1129,46 +868,23 @@ function M.queueReactionAtPoint(box,wx,wy,wz,nx,ny,nz,jx,jy,jz,maxPatchNodes,dur
         projectionStatus=saved.reason
       end
       if support then
-        if directionalActive then
-          -- A separate angular projection preserves the truck's travel-led
-          -- torque at the same safe receiving nodes. Combining compensation
-          -- rows is safe: the VLUA actuator sums repeated CIDs per tick.
-          local normalExtra,normalReason=motionDecoupler.project(support,box,patch,
-            normalX,normalY,normalZ,damageScale,push,rotation,
-            math3d.quatRotate,math3d.quatInvRotate)
-          local tangentExtra,tangentReason=motionDecoupler.project(support,box,patch,
-            tangentX,tangentY,tangentZ,damageScale,push,directionalYawScale,
-            math3d.quatRotate,math3d.quatInvRotate)
-          if normalExtra and tangentExtra then
-            -- Both use the same sorted supports. Sum by CID rather than
-            -- doubling the native actuator rows for every directional hit.
-            extra=normalExtra
-            for k=1,#tangentExtra do
-              local a,b=extra[k],tangentExtra[k]
-              a.x,a.y,a.z=a.x+b.x,a.y+b.y,a.z+b.z
-            end
-          else
-            projectionStatus=normalReason or tangentReason
-          end
-        else
-          extra,projectionStatus=motionDecoupler.project(support,box,patch,jx,jy,jz,
-            damageScale,push,rotation,math3d.quatRotate,math3d.quatInvRotate)
-        end
+        extra,projectionStatus=motionDecoupler.project(support,box,patch,jx,jy,jz,
+          damageScale,push,rotation,math3d.quatRotate,math3d.quatInvRotate)
       end
       if not extra then
         -- With no non-singular, exterior structural support, NEVER invent a
         -- localized opposing force. Conservative unified recoil reduction.
         damageScale=math.min(damageScale,push,rotation)
         if not projectionStatus then projectionStatus='no independent supports' end
-        stats.motionFallbacks=(stats.motionFallbacks or 0)+1
+        stats.motionFallbacks=stats.motionFallbacks+1
       else
-        stats.motionProjections=(stats.motionProjections or 0)+1
+        stats.motionProjections=stats.motionProjections+1
       end
     end
   end
-  local queue=pendingFor(consumer)
+  local queue=pending
   local traceId=nil
-  if reactionTraceEnabled[consumer or 'envPhys'] then
+  if reactionTraceEnabled and consumer=='envTraffic' then
     reactionTraceSerial=reactionTraceSerial+1;traceId=reactionTraceSerial
   end
   local recorderId
@@ -1179,23 +895,16 @@ function M.queueReactionAtPoint(box,wx,wy,wz,nx,ny,nz,jx,jy,jz,maxPatchNodes,dur
       {rejectedInterior=rejectedInterior,rejectedLowMass=rejectedMass,
         fallbackFrom=face~=initiallySelectedFace and initiallySelectedFace or nil,
         damageScale=damageScale,pushScale=effectivePush,
-        rotationScale=tuning and tuning.rotationScale,
+        rotationScale=tuning.rotationScale,
         targetMass=targetMass,targetAwayGain=targetAwayGain,carryCredit=carryCredit,
-        contactCarryFactor=contactCarryFactor,carryMode='directContact',
-        directionalWeight=directionalWeight,directionalYawScale=directionalYawScale,
-        tangentImpulse=recVector(tangentX,tangentY,tangentZ),
+        contactCarryFactor=contactCarryFactor,
         projection=extra and 'structural' or projectionStatus or 'unchanged',
         supportNodes=extra and #extra or 0})
   end
-  if recorderId and diagnosticWorkerContext then
+  if recorderId then
     local saved=recorderEvents[#recorderEvents]
-    if saved and saved.id==recorderId then
-      saved.workerContext=diagnosticWorkerContext
-    end
-  end
-  if recorderId and extra then
-    local saved=recorderEvents[#recorderEvents]
-    if saved and saved.id==recorderId then
+    saved.source='explosion'
+    if extra then
       saved.structuralBalancing={}
       for i=1,#extra do
         local r=extra[i]
@@ -1205,7 +914,7 @@ function M.queueReactionAtPoint(box,wx,wy,wz,nx,ny,nz,jx,jy,jz,maxPatchNodes,dur
   end
   queue[#queue+1]={
     traceConsumer=traceId and consumer or nil,traceId=traceId,
-    recorderId=recorderId,strictContact=consumer=='envTraffic',
+    recorderId=recorderId,
     patch=patch,impulse={x=jx,y=jy,z=jz},duration=duration,
     damageScale=damageScale,balancing=extra,
     atlasBox=box.id,atlasFace=face,
@@ -1215,72 +924,110 @@ function M.queueReactionAtPoint(box,wx,wy,wz,nx,ny,nz,jx,jy,jz,maxPatchNodes,dur
   return #patch,patch,recorderId
 end
 
--- Debug-only node placement: the calibration coordinates are the same
--- coordinates used to construct the Atlas body slices.
-function M.getContactNodeWorld(box,cid)
-  if not box or not box.q or not boxIsCollidable(box) then return nil end
-  local nodes=box.contactCandidates or EMPTY_PATCH
-  for i=1,#nodes do
-    local p=nodes[i]
-    if p.cid==cid then
-      local x,y,z=math3d.quatRotate(box.q,p.x-box.cx,p.y-box.cy,p.z-box.cz)
-      return box.x+x,box.y+y,box.z+z
+-- Select the struck surface independently of the explosion receiver shield.
+-- Light exterior nodes are valid structural receivers. Live VLua connectivity
+-- and cluster membership are checked before any load is applied.
+function M.queueCrumple(vehicle,box,row,budget,depth,c)
+  if not vehicle:getActive() then return false end
+  local state=box.atlasOwner
+  local hx,hy,hz=math3d.quatInvRotate(box.q,row[5]-box.x,row[6]-box.y,row[7]-box.z)
+  hx,hy,hz=hx+box.cx,hy+box.cy,hz+box.cz
+  local nx,ny,nz=math3d.quatInvRotate(box.q,row[8],row[9],row[10])
+  local radius=c.crumpleRadius
+  local radiusSq,alongLimit=radius*radius,radius*1.25
+  local candidates,front={},math.huge
+  for _,p in ipairs(state.points) do
+    if not p.auxiliary then
+      local x,y,z=p.x-hx,p.y-hy,p.z-hz
+      local along=x*nx+y*ny+z*nz
+      local lateral=math.max(0,x*x+y*y+z*z-along*along)
+      if lateral<radiusSq and math.abs(along)<alongLimit then
+        local k=#candidates
+        candidates[k+1],candidates[k+2],candidates[k+3]=p.cid,along,lateral
+        front=math.min(front,along)
+      end
     end
   end
-  return nil
+  local patch={}
+  local thickness=math.min(.5,radius*.55)
+  for i=1,#candidates,3 do
+    local d=candidates[i+1]-front
+    if d<=thickness then
+      local cid,w=candidates[i],(1-candidates[i+2]/radiusSq)*(1-.75*d/thickness)
+      local k=#patch+1
+      local last=patch[32]
+      if not last or w>last[2] or (w==last[2] and cid<last[1]) then
+        if k>32 then k=32 end
+        local entry=patch[k] or {}
+        while k>1 do
+          local prev=patch[k-1]
+          if prev[2]>w or (prev[2]==w and prev[1]<=cid) then break end
+          patch[k]=prev;k=k-1
+        end
+        entry[1],entry[2]=cid,w
+        patch[k]=entry
+      end
+    end
+  end
+  local selected={}
+  if #patch<3 then return false end
+  local weight=patch[1][2]
+  for _,p in ipairs(patch) do selected[p[1]]=true;p[2]=p[2]/weight end
+  -- Spatially distributed body supports, independent of the struck patch.
+  -- Prefer heavier representatives to spread compensating force over mass.
+  local b=state.bounds
+  local sx,sy,sz=b.maxx-b.minx,b.maxy-b.miny,b.maxz-b.minz
+  if sx<.1 or sy<.1 or sz<.1 then return false end
+  local cells={}
+  for _,p in ipairs(state.points) do
+    if not p.auxiliary and not selected[p.cid] then
+      local x=math.max(0,math.min(3,math.floor(4*(p.x-b.minx)/sx)))
+      local y=math.max(0,math.min(3,math.floor(4*(p.y-b.miny)/sy)))
+      local z=math.max(0,math.min(2,math.floor(3*(p.z-b.minz)/sz)))
+      local k=1+x+4*y+16*z
+      local m=p.mass or 0
+      local old=cells[k]
+      if not old or m>(old.mass or 0) then cells[k]=p end
+    end
+  end
+  local supports={}
+  for _,p in pairs(cells) do supports[#supports+1]=p.cid end
+  table.sort(supports)
+  if #supports<6 then return false end
+  vehicle:queueLuaCommand(string.format('if extensions.atlasSharedVehicle then extensions.atlasSharedVehicle.startCrumple(%s,%s,%s,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g) end',
+    serialize(patch),serialize(supports),serialize({row[8],row[9],row[10]}),budget,depth,c.crumpleStrength,c.crumpleRate,c.crumpleForce,c.crumpleMassLimit,c.crumpleDuration))
+  return true
 end
-
-function M.markLastReactionAsExplosion(consumer)
-  local queue=pendingFor(consumer)
-  if #queue>0 then queue[#queue].excludeDetached=true end
+function M.clearCrumple(vehicle)
+  vehicle:queueLuaCommand('if extensions.atlasSharedVehicle then extensions.atlasSharedVehicle.clearCrumple() end')
 end
-
+function M.queueContactAcceleration(vehicle,source,push,impulse,duration,hasPush,hasImpulse,linearMax,angularMax,propSpeed,propUpSpeed)
+  if not vehicle:getActive() then return end
+  vehicle:queueLuaCommand(string.format('if extensions.atlasSharedVehicle then extensions.atlasSharedVehicle.setContactAcceleration(%d,%s,%s,%.12g,%s,%s,%.9g,%.9g,%.9g,%.9g) end',
+    source,serialize(push),serialize(impulse),duration,tostring(hasPush),tostring(hasImpulse),linearMax or 0,angularMax or 0,propSpeed or 0,propUpSpeed or 0))
+end
+function M.clearContactAcceleration(vehicle)
+  vehicle:queueLuaCommand('if extensions.atlasSharedVehicle then extensions.atlasSharedVehicle.clearContactAcceleration();extensions.atlasSharedVehicle.clearCrumple() end')
+end
 function M.flushImpulses(vehicle,consumer)
-  local queue=pendingFor(consumer)
+  local queue=pending
   if not vehicle or #queue==0 then return 0 end
   if not vehicle:getActive() then
-    pendingByConsumer[consumer or "envPhys"]={}
+    pending={}
     return 0
   end
   local payload=serialize(queue)
   local count=#queue
-  local hooks=attributionHooks[consumer or "envPhys"]
-  local stamp=hooks and hooks.begin and hooks.begin("engine.atlas.queueLuaCommand")
   -- The native per-node limiter is sent with every EnvTraffic batch so it
   -- remains correct after vehicle switches, reset, and UI close/reopen.
-  local nativeLimit=consumer=='envTraffic' and string.format(
-    'extensions.atlasSharedVehicle.setActuatorForceLimit(%.12g);extensions.atlasSharedVehicle.setStrictRotationEnabled(%s);',
-    tuneFor(consumer).nodeForceLimit,
-    not queue[1].prop and tuneFor(consumer).strictRotation>=0.5 and 'true' or 'false') or ''
+  local tuning=tuneFor()
+  local nativeLimit=string.format(
+    'extensions.atlasSharedVehicle.setActuatorForceLimit(%.12g);',tuning.nodeForceLimit)
   vehicle:queueLuaCommand("if extensions.atlasSharedVehicle then "..nativeLimit..
-    "extensions.atlasSharedVehicle.queueImpulses("..payload..") end")
-  if hooks and hooks.finish then hooks.finish("engine.atlas.queueLuaCommand",stamp,count) end
-  pendingByConsumer[consumer or "envPhys"]={}
+    "extensions.atlasSharedVehicle.queueExplosionImpulses("..payload..") end")
+  pending={}
   stats.impulseBatches=stats.impulseBatches+1
   return count
-end
-
-function M.getBoxCorners(box,out)
-  out=out or {}
-  if not box or not boxIsCollidable(box) then
-    for i=#out,1,-1 do out[i]=nil end
-    return out
-  end
-  local k=0
-  for iz=-1,1,2 do
-    for iy=-1,1,2 do
-      for ix=-1,1,2 do
-        k=k+1
-        local lx,ly,lz=ix*box.hx,iy*box.hy,iz*box.hz
-        local rx,ry,rz=math3d.quatRotate(box.q,lx,ly,lz)
-        local p=out[k] or {}
-        p.x,p.y,p.z=box.x+rx,box.y+ry,box.z+rz
-        out[k]=p
-      end
-    end
-  end
-  for i=#out,k+1,-1 do out[i]=nil end
-  return out
 end
 
 function M.getStats()
@@ -1291,7 +1038,7 @@ function M.getStats()
   out.proxyBuildReason=activeState and activeState.buildReason or 'none'
   out.modelName=activeState and activeState.modelName or 'unknown' 
   out.activeNodes=activeState and #activeState.points or 0
-  out.awake=M.isAwake()
+  out.awake=isAwake()
   out.rotationMode=activeState and activeState.rotationMode or "none"
   out.longAxis=activeState and activeState.longAxis or "none"
   out.sliceCount=activeState and activeState.sliceCount or 0
@@ -1309,10 +1056,6 @@ function M.getStats()
   return out
 end
 
-function M.resetStats()
-  for k in pairs(stats) do stats[k]=0 end
-end
-
 function M.onVehicleActiveChanged(vehicleId,active)
   local state=states[vehicleId]
   if not state then return end
@@ -1320,17 +1063,16 @@ function M.onVehicleActiveChanged(vehicleId,active)
   if active then state.suspended=false end
 end
 
-function M.invalidateVehicle(vehicleId,reason)
-  vehicleId=tonumber(vehicleId) or vehicleId
+function M.invalidateVehicle(vehicleId,reason,keepMass)
   if vehicleId==nil then return end
-  if type(reason)=='string' and reason:find('Hook',1,true) then
+  if reason and reason:find('Hook',1,true) then
     stats.lifecycleInvalidations=stats.lifecycleInvalidations+1
   end
   local wasActive=activeState and activeState.vehicleId==vehicleId
   local hadState=states[vehicleId]~=nil
   if hadState then pendingRebuildReasons[vehicleId]=reason or 'explicitInvalidation' end
   states[vehicleId]=nil
-  knownVehicleMasses[vehicleId]=nil
+  if not keepMass then knownVehicleMasses[vehicleId]=nil end
   reactionMonitors[vehicleId]=nil
   if wasActive then activeState=nil end
   for _,ctx in pairs(consumers) do
@@ -1349,76 +1091,56 @@ function M.invalidateVehicle(vehicleId,reason)
     end
   end
   if hadState or wasActive then
-    for k in pairs(pendingByConsumer) do pendingByConsumer[k]={} end
+    pending={}
   end
+end
+
+local function clearContactStates()
+  states={}
+  activeState=nil
+  consumers={}
+  pendingRebuildReasons={}
+  pending={}
 end
 
 function M.clear(consumer)
   if consumer then
-    M.sleep(consumer=="envPhys" and nil or consumer)
-    if consumers[consumer] then consumers[consumer]={} end
+    local ctx=consumers[consumer]
+    if ctx then ctx.awake=false;ctx.historyValid=false;consumers[consumer]=nil end
+    if consumer=="envTraffic" then pending={} end
     return
   end
-  states={}
-  activeState=nil
-  consumers={}
+  clearContactStates()
   knownVehicleMasses={}
-  pendingRebuildReasons={}
-  pendingByConsumer={}
 end
 
--- Shared helper lifetime is reference counted. Neither consumer may unload
--- atlasSharedVehicle while the other one still needs to deliver native reactions.
-function M.acquire(owner,allVehicles)
+-- Consumer registration is independent of Atlas's resident vehicle service.
+function M.acquire(owner)
   assert(type(owner)=="string" and owner~="", "Atlas owner is required")
   if owners[owner] then return true end
-  local empty=next(owners)==nil
+  if not next(owners) then extensions.load('atlasSharedActive') end
   owners[owner]=true
-  if empty then extensions.load('atlasSharedActive') end
-  if (empty or allVehicles) and be then
-    if allVehicles then
-      be:queueAllObjectLua('extensions.load("atlasSharedVehicle")')
-    else
-      local vehicle=be:getPlayerVehicle(0)
-      if vehicle then vehicle:queueLuaCommand('extensions.load("atlasSharedVehicle")') end
-    end
-  end
   return true
 end
 function M.ensureVehicle(vehicle)
-  if vehicle and next(owners) then vehicle:queueLuaCommand('extensions.load("atlasSharedVehicle")') end
+  if vehicle then vehicle:queueLuaCommand('extensions.load("atlasSharedVehicle")') end
 end
 function M.release(owner)
   if not owners[owner] then return end
   owners[owner]=nil
   M.clear(owner)
   if not next(owners) then
-    extensions.unload('atlasSharedActive')
-    if be then be:queueAllObjectLua('extensions.unload("atlasSharedVehicle")') end
-    M.clear()
+    if be then be:queueAllObjectLua('if extensions.atlasSharedVehicle then extensions.atlasSharedVehicle.clearConsumerResponses() end') end
+    clearContactStates()
   end
 end
-function M.isAcquired() return next(owners)~=nil end
-
-function M.setAttribution(consumer,hooks)
-  attributionHooks[consumer]=hooks
-end
-function M.setProfileReceiver(consumer,callback)
-  profileReceivers[consumer]=callback
-end
-function M.reportVehicleProfile(...)
-  lastVehicleProfile={...}
-  for _,callback in pairs(profileReceivers) do pcall(callback,...) end
-end
-function M.getLastVehicleProfile() return lastVehicleProfile end
-
 function M.setReactionTraceReceiver(consumer,callback)
-  reactionTraceReceivers[consumer]=callback
+  if consumer=='envTraffic' then reactionTraceReceiver=callback end
 end
 function M.setReactionTrace(consumer,vehicle,want)
-  if type(consumer)~='string' then return false end
-  reactionTraceEnabled[consumer]=want==true or nil
-  if vehicle and type(vehicle.queueLuaCommand)=='function' then
+  if consumer~='envTraffic' then return false end
+  reactionTraceEnabled=want==true
+  if vehicle then
     vehicle:queueLuaCommand(string.format(
       'if extensions.atlasSharedVehicle and extensions.atlasSharedVehicle.setReactionTrace then extensions.atlasSharedVehicle.setReactionTrace(%s,%q) end',
       want and 'true' or 'false',consumer))
@@ -1427,8 +1149,8 @@ function M.setReactionTrace(consumer,vehicle,want)
 end
 function M.reportReactionExecution(consumer,vid,traceId,requestedX,requestedY,requestedZ,
   integratedX,integratedY,integratedZ,steps,nodes,elapsed,startSpeed,endSpeed)
-  local fn=reactionTraceReceivers[consumer]
-  if fn then pcall(fn,vid,traceId,requestedX,requestedY,requestedZ,
+  if consumer=='envTraffic' and reactionTraceReceiver then
+    pcall(reactionTraceReceiver,vid,traceId,requestedX,requestedY,requestedZ,
     integratedX,integratedY,integratedZ,steps,nodes,elapsed,startSpeed,endSpeed) end
 end
 
@@ -1436,11 +1158,11 @@ end
 -- GE-side stream sampled at GFX rate by Node Snapshot Recorder's controller.
 -- A separate physics-substep stream is captured inside atlasSharedVehicle.
 function M.isRecorderCaptureActive(vehicleId)
-  return recorderOn and (not recorderVehicleId or recorderVehicleId==tonumber(vehicleId))
+  return recorderOn and (not recorderVehicleId or recorderVehicleId==vehicleId)
 end
 function M.setRecorderCapture(want,vehicleId)
   recorderOn=want==true
-  recorderVehicleId=recorderOn and tonumber(vehicleId) or nil
+  recorderVehicleId=recorderOn and vehicleId or nil
   recorderEvents={}
   recorderDropped=0
   if recorderOn then recorderSerial=0 end
@@ -1448,7 +1170,7 @@ end
 
 function M.sampleRecorderFrame(vehicleId)
   if not recorderOn then return {available=false,reason='Atlas recording disabled'} end
-  local id=tonumber(vehicleId)
+  local id=vehicleId
   local frame={available=true,vehicleId=id,boxes={},events=recorderEvents,
     droppedEvents=recorderDropped, consumers={},receiverSafety={
       rejectedInterior=stats.interiorCandidatesRejected,
@@ -1485,18 +1207,12 @@ function M.sampleRecorderFrame(vehicleId)
       frame.consumers[consumer]=cs
     end
   end
-  local delivery=reactionDelivery.envTraffic
+  local delivery=reactionDelivery
   if delivery then
     frame.envTrafficDelivery={}
     for k,v in pairs(delivery) do frame.envTrafficDelivery[k]=v end
   end
   return frame
-end
-
-function M.cachedCount()
-  local n=0
-  for _ in pairs(states) do n=n+1 end
-  return n
 end
 
 return M

@@ -155,7 +155,7 @@ function M.render(envTraffic)
         message=ok and 'Particle burst emitted without physics' or err
       end
     elseif section.title=='Part damage thresholds' then
-      im.TextWrapped('The ignition radius starts EnvTraffic fire on GELua/VLua vehicles and fragments, but breaks native JBeam breakgroups once per vehicle, allowing Atlas blast forces to separate parts. This releases all breakgroups, not just those nearest the explosion. Zero disables both. Part-damage thresholds remain independent.')
+      im.TextWrapped('The ignition radius starts fire and releases native breakgroups except those protecting the occupant simulation. Debris patterns only select fire effects. Zero disables ignition and forced detachment.')
     elseif section.title=='Debug visualization' then
       local detonationDebug=im.BoolPtr(data.showDetonationDebug>=0.5)
       if im.Checkbox('Show detonation debug spheres',detonationDebug) then

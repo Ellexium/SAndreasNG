@@ -162,6 +162,12 @@ function M.each(fn,arg)
     if e then fn(e,arg) end
   end
 end
+function M.eachSpinBlurWheel(emit)
+  for i=1,#order do
+    local e=entities[order[i]]
+    if e.kind=='car' then e.instance.eachSpinBlurWheel(e.id,emit) end
+  end
+end
 function M.eachAll(fn,arg)
   M.each(fn,arg)
   for _,e in pairs(dormant) do fn(e,arg) end
@@ -470,7 +476,10 @@ end
 function M.render(realDt,simDt,showCollision,showPoseComparison,showDummies,frozenId,additionalFrozenIds)
   for i=1,#order do
     local e=entities[order[i]]
-    if e then e.instance.onPreRender(realDt,(e.id==frozenId or (additionalFrozenIds and additionalFrozenIds[e.id])) and 0 or simDt,showCollision,showPoseComparison,showDummies) end
+    if e then
+      local actorFrozen=e.id==frozenId or (additionalFrozenIds and additionalFrozenIds[e.id])
+      e.instance.onPreRender(realDt,actorFrozen and 0 or simDt,showCollision,showPoseComparison,showDummies,actorFrozen)
+    end
   end
 end
 function M.collisionBodies(excludedId)

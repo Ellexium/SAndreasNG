@@ -33,7 +33,7 @@ function M.values() return M.load() end -- read-only by convention, stable refer
 function M.snapshot() return copy(M.load()) end
 local function save()
   local ok,err=storage.writeSetting(NAME,{version=1,global=copy(current)})
-  lastError=ok and nil or err
+  if ok then lastError=nil else lastError=err end
   return ok,err
 end
 function M.set(key,value)

@@ -79,7 +79,7 @@ end
 function M.save()
   -- no silent loss of in-memory changes on failed writes
   local ok,err=storage.writeSetting(NAME,{version=1,global=global,models=models})
-  errorMessage=ok and nil or err
+  if ok then errorMessage=nil else errorMessage=err end
   return ok,err
 end
 function M.lastError() return errorMessage end

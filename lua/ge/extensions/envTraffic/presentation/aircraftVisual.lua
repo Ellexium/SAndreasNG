@@ -1,6 +1,7 @@
 -- Catalog-backed aircraft ProceduralMesh renderer for converter-authored DAE geometry.
 local M={}
 local dae=require('envTraffic/presentation/daeVisual')
+local vtol=require("envTraffic/physics/vtolSolver")
 local wheelComponents=require('envTraffic/presentation/wheelMeshComponents')
 local scene=require('envTraffic/presentation/sceneFolders')
 local materials=require('envTraffic/presentation/materials')
@@ -10,6 +11,8 @@ local landingGear=require('envTraffic/physics/aircraftLandingGear')
 local gearPlacementSettings=require('envTraffic/config/gearPlacementSettings')
 local powerSettings=require('envTraffic/config/vehicleRuntimeSettings')
 local sin,cos,pi,exp,sqrt=math.sin,math.cos,math.pi,math.exp,math.sqrt
+local panelBounce=require('envTraffic/physics/bumperBounce')
+local skirtMotion=require("envTraffic/presentation/hovercraftSkirtMotion")
 local serial=0
 local function isStructuralMesh(name)
   name=tostring(name or ''):lower()
@@ -41,7 +44,7 @@ local function materialFallback(tag,color)
   m:setField('roughnessFactor',0,'0.35')
   m:setField('metallicFactor',0,'0.32')
   m:setField('doubleSided',0,'1')
-  materials.tagMotionBlur(m)
+  materials.tagMotionBlur(m,7)
   m.canSave=false;m:registerObject(name);m:flush();m:reload()
   return name
 end
@@ -261,6 +264,22 @@ local function wheelSlot(name,geometry)
     end
   end
 end
+-- The native actor owns misc_a; the PM owns all other visible geometry.
+local function createHovercraftSkirt(o,parsed)
+  local skirt=parsed.byName.misc_a
+  if not skirt then return end
+  for _,section in ipairs(skirt.submeshes) do
+    local def=o.defs[section.material]
+    if type(def)=='table' then def.doubleSided=true end
+  end
+  local actor,err=require('envTraffic/presentation/hybridNative').createAircraftActor(
+    o.owner,o.asset.dae,'envtHovercraftSkirt_'..o.owner.name,o.defs,parsed.nativeMeshNames,'misc_a')
+  if not actor then
+    log('E','envTraffic','Hovercraft native skirt failed; retaining PM: '..tostring(err))
+    return
+  end
+  o.skirtActor=actor
+end
 function M.create(asset,geometry)
   local kind=asset.kind or 'plane'
   local owner=scene.createVehicle(kind..'_'..asset.model..'_'..tostring(asset.instanceId or 0))
@@ -294,9 +313,10 @@ function M.create(asset,geometry)
     o.defs=readMaterials(asset);o.materialNames={};o.runtimeMaterials={}
     local parsed,why=dae.getParts(asset.dae)
     if not parsed then error('Aircraft DAE parse failed: '..tostring(why)) end
+    if kind=='hovercraft' then createHovercraftSkirt(o,parsed) end
     local stationary={}
     o.structuralMeshes={}
-    local flapScale=kind=='hovercraft' and asset.model=='vortex' and mirrorFlapScale(parsed.parts or {})
+    local flapScale=kind=='hovercraft' and mirrorFlapScale(parsed.parts or {})
     local frames={}
     for _,frame in ipairs(((asset.descriptor or {}).aircraftFrames or (asset.descriptor or {}).boatFrames or {})) do
       frames[tostring(frame.sourceFrame or ''):lower()]=frame
@@ -321,7 +341,9 @@ function M.create(asset,geometry)
     for _,part in ipairs(parsed.parts or {}) do
       local name=tostring(part.name or ''):lower()
       if name:match('^gear[_%-]') and not gearParts[name] and resolvedRole(name)~='auxiliaryPitch' then
-        gearParts[name]={pivot=centerOf({part}),center=centerOf({part})}
+        local center=centerOf({part})
+        local pivot=kind=='hovercraft' and name=='gear_l' and frames[name] and vecFrom(frames[name].pivotBeam) or center
+        gearParts[name]={pivot=pivot,center=center}
       end
     end
     o.gearParts=gearParts
@@ -348,7 +370,8 @@ function M.create(asset,geometry)
       -- Legacy converted DAEs can still contain extra Rockstar LOD variants.
       -- Do not let them become stationary chassis geometry.
       local isLod=partName:find('_vlo',1,true)~=nil
-      local slot=wheelSlot(partName,geometry)
+      local nozzle=kind=="plane" and asset.model:lower()=="hydra" and (partName=="wheel_lm" or partName=="wheel_rm")
+      local slot=not nozzle and wheelSlot(partName,geometry) or nil
       if slot and visualWheelSource[slot]~=partName then slot=nil end
       local duplicatedWheelPart=partName:match('^wheel_%a%a$') and
         wheelSlot(partName,geometry)~=nil and not slot
@@ -359,7 +382,10 @@ function M.create(asset,geometry)
         (partName=='misc_b' and 'flap' or partName=='misc_a' and 'groundLevel') or visualRole(partName) or
         ((registered=='aileron' or registered=='elevator' or registered=='rudder' or registered=='flap' or registered=='propeller' or registered=='landingGear') and registered) or
         (kind=='plane' and (partName:match('^misc[_%-]') or partName:match('^door')) and 'miscFixed')))))
-      if isLod then
+      if nozzle then role="vtolNozzle";duplicatedWheelPart=false end
+      if o.skirtActor and partName=='misc_a' then
+        -- Native skirt owns this geometry exclusively.
+      elseif isLod then
         -- LOD is not a default visible aircraft mesh, including _vlo2.
       elseif duplicatedWheelPart then
         -- One physical nose/tail wheel, never two coincident render meshes.
@@ -408,8 +434,12 @@ function M.create(asset,geometry)
             gearPart=parentGear,gearDef=parentGear and gearParts[parentGear],
             wheelSlot=slot,wheelRadius=wheel and wheel.radius,spin=0,
             spinRate=0,angle=0,
-            levelBlend=role=='groundLevel' and 0 or nil,
             worldPos=P.v(),axisX=P.v(),axisY=P.v(),axisZ=P.v()}
+          if kind=='hovercraft' and partName=='gear_l' then
+            local attachment=o.attachments[#o.attachments]
+            attachment.panelBounce=panelBounce.newPanel(piecePivot,.3)
+            o.gearBounce=attachment.panelBounce
+          end
         end
       else
         if isStructuralMesh(part.name) then
@@ -507,12 +537,31 @@ local function setAxis(dst,a,b,ca,cb)
   dst.z=a.z*ca+b.z*cb
 end
 local OFF_CONTROLS={pitch=0,roll=0,yaw=0,flaps=0,throttleUp=0,throttleDown=0}
+function M.configureSkirt(o,geometry)
+  if o.skirtActor then o.skirtMotion=skirtMotion.new(geometry) end
+end
+function M.resetHovercraftMotion(o)
+  if o.gearBounce then panelBounce.resetPanel(o.gearBounce) end
+  if o.skirtMotion then skirtMotion.reset(o.skirtMotion) end
+end
+function M.stepHovercraftMotion(o,s,heights,dt)
+  if o.gearBounce then panelBounce.stepPanel(o.gearBounce,s,dt) end
+  if o.skirtMotion then skirtMotion.step(o.skirtMotion,s,heights,dt) end
+end
 function M.update(o,s,wheelVisual,dt)
   if not o or not s then return end
   local r,f,u=o.renderRight,o.renderForward,s.up
   r.x,r.y,r.z=-s.right.x,-s.right.y,-s.right.z
   f.x,f.y,f.z=-s.forward.x,-s.forward.y,-s.forward.z
-  place(o.body,s.pos,r,f,u)
+  local a,b,c,d=quaternion(r,f,u)
+  local x,y,z=s.pos.x,s.pos.y,s.pos.z
+  if o.body then o.body:setPosRot(x,y,z,a,b,c,d) end
+  if o.skirtActor then
+    if o.skirtMotion and not skirtMotion.submit(o.skirtMotion,o.skirtActor,s,r,f,u) then
+      o.skirtMotion=nil -- retire unsupported animation for this actor
+    end
+    if not o.skirtMotion then o.skirtActor:setPosRot(x,y,z,a,b,c,d) end
+  end
   for name,row in pairs(o.structuralMeshes or {}) do
     if not (o.detachedStructuralParts and o.detachedStructuralParts[name]) then
       local p=row.pivot
@@ -541,25 +590,6 @@ function M.update(o,s,wheelVisual,dt)
   local coverOffset=o.asset.kind=='plane' and gearPlacementSettings.getLive(o.asset.model) or nil
   local signs=chassis and chassis._envAircraftGearSteering and chassis._envAircraftGearSteering.signs
   local speeds=chassis and chassis.wheelTreadSpeeds
-  local floorNx,floorNy,floorNz=0,0,1
-  local floorContacts=0
-  if o.asset.kind=='hovercraft' and contacts then
-    floorNx,floorNy,floorNz=0,0,0
-    for i=1,4 do
-      local c=contacts[i]
-      if c and c.hit and c.normal then
-        floorNx=floorNx+c.normal.x
-        floorNy=floorNy+c.normal.y
-        floorNz=floorNz+c.normal.z
-        floorContacts=floorContacts+1
-      end
-    end
-    if floorContacts>0 then
-      local len=sqrt(floorNx*floorNx+floorNy*floorNy+floorNz*floorNz)
-      floorNx,floorNy,floorNz=floorNx/len,floorNy/len,floorNz/len
-    else floorNx,floorNy,floorNz=0,0,1 end
-  end
-  local levelResponse=1-exp(-frameDt*8)
   for _,a in ipairs(o.attachments) do
     if not (a.wheelSlot and s.brokenLandingWheels and s.brokenLandingWheels[a.wheelSlot])
         and not (a.fragmentGearSlot and s.brokenLandingWheels and s.brokenLandingWheels[a.fragmentGearSlot])
@@ -571,7 +601,19 @@ function M.update(o,s,wheelVisual,dt)
     z.x,z.y,z.z=u.x,u.y,u.z
     local offset=0
     local steerCos,steerSin=1,0
-    if a.role=='propeller' then
+    if a.panelBounce then
+      local panel=a.panelBounce
+      local c,si=cos(panel.angle),sin(panel.angle)
+      setAxis(x,r,f,c,si);setAxis(y,r,f,-si,c)
+      local ct,st=cos(panel.tilt),sin(panel.tilt)
+      local xx,xy,xz=x.x,x.y,x.z
+      x.x,x.y,x.z=xx*ct+u.x*st,xy*ct+u.y*st,xz*ct+u.z*st
+      z.x,z.y,z.z=u.x*ct-xx*st,u.y*ct-xy*st,u.z*ct-xz*st
+    elseif a.role=='vtolNozzle' then
+      local angle=-vtol.angle(s.vtolPosition)
+      local c,si=cos(angle),sin(angle)
+      setAxis(y,f,u,c,si);setAxis(z,f,u,-si,c)
+    elseif a.role=='propeller' then
       local throttle=math.max(0,s.throttle or inp.throttleUp or 0)
       local speed=s.vel
       local v2=speed and (speed.x*speed.x+speed.y*speed.y+speed.z*speed.z) or 0
@@ -604,11 +646,12 @@ function M.update(o,s,wheelVisual,dt)
       local c,si=cos(a.angle),sin(a.angle)
       turnBasis(x,w,c,si);turnBasis(y,w,c,si);turnBasis(z,w,c,si)
     elseif a.role=='rudder' or (a.role=='flap' and o.asset.kind=='hovercraft') then
-      -- Hovercraft steering vanes follow yaw; fixed-wing flaps require a flap axis.
-      local axis=a.role=='flap' and (o.asset.kind=='hovercraft' and
-        (surfaceInput.yaw or 0) or (inp.flaps or 0)) or (surfaceInput.yaw or 0)
-      local target=math.max(-.4,math.min(.4,axis*.35))
-      a.angle=a.angle+(target-a.angle)*response
+      if o.asset.kind=='hovercraft' then
+        a.angle=.6981317400932312*s.filtered.yaw
+      else
+        local target=math.max(-.4,math.min(.4,(surfaceInput.yaw or 0)*.35))
+        a.angle=a.angle+(target-a.angle)*response
+      end
       local c,si=cos(a.angle),sin(a.angle)
       setAxis(x,r,f,c,si)
       setAxis(y,r,f,-si,c)
@@ -621,24 +664,6 @@ function M.update(o,s,wheelVisual,dt)
       local c,si=cos(a.angle),sin(a.angle)
       setAxis(y,f,u,c,si)
       setAxis(z,f,u,-si,c)
-    elseif a.role=='groundLevel' then
-      local target=floorContacts>0 and 0.9 or 0
-      a.levelBlend=a.levelBlend+(target-a.levelBlend)*levelResponse
-      local blend=a.levelBlend
-      if blend>0 then
-        local nx=u.x*(1-blend)+floorNx*blend
-        local ny=u.y*(1-blend)+floorNy*blend
-        local nz=u.z*(1-blend)+floorNz*blend
-        local nlen=sqrt(nx*nx+ny*ny+nz*nz)
-        nx,ny,nz=nx/nlen,ny/nlen,nz/nlen
-        local dot=f.x*nx+f.y*ny+f.z*nz
-        local fx,fy,fz=f.x-dot*nx,f.y-dot*ny,f.z-dot*nz
-        local flen=sqrt(fx*fx+fy*fy+fz*fz)
-        fx,fy,fz=fx/flen,fy/flen,fz/flen
-        y.x,y.y,y.z=fx,fy,fz
-        z.x,z.y,z.z=nx,ny,nz
-        x.x,x.y,x.z=fy*nz-fz*ny,fz*nx-fx*nz,fx*ny-fy*nx
-      end
     elseif a.role=='wheel' and chassis then
       local slot=a.wheelSlot
       local contact=contacts and contacts[slot]
@@ -874,6 +899,7 @@ end
 function M.destroy(o)
   if not o then return end
   if o.owner then scene.destroyVehicle(o.owner) end
+  o.skirtActor=nil
   for i=#(o.runtimeMaterials or {}),1,-1 do
     o.runtimeMaterials[i]:delete();o.runtimeMaterials[i]=nil
   end

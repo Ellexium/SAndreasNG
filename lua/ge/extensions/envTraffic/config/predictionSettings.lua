@@ -3,7 +3,7 @@
 local M={}
 local storage=require('envTraffic/config/storage')
 local PATH='/settings/envtraffic/envtraffic_settings.json'
-local defaults={atlasPredictionMs=60,atlasPredictionMaxDistanceM=0.0549999997,atlasGhostShellEnabled=true,atlasGhostShellMarginM=0,atlasGhostShellHeightChangeM=1,atlasGhostShellVerticalOffsetM=0,atlasGhostShellGrowthScale=0.289000005,atlasGhostStretchCurve=0.109999999,atlasVisualAlignmentEnabled=true,atlasSaSweepEnabled=true,atlasSaSweepScale=2.19099998,atlasSaSweepCurve=0.419999987,atlasSaSweepSquish=0.170000002,pairPredictionEnabled=true}
+local defaults={atlasPredictionMs=60,atlasPredictionMaxDistanceM=0.0549999997,atlasGhostShellEnabled=false,atlasGhostShellMarginM=0,atlasGhostShellHeightChangeM=1,atlasGhostShellVerticalOffsetM=0,atlasGhostShellGrowthScale=0.289000005,atlasGhostStretchCurve=0.109999999,atlasVisualAlignmentEnabled=false,atlasSaSweepEnabled=true,atlasSaSweepScale=2.19099998,atlasSaSweepCurve=0.419999987,atlasSaSweepSquish=0.170000002,pairPredictionEnabled=true}
 local lastError=nil
 
 local function valid(value)
@@ -29,7 +29,7 @@ function M.save(ms,distance,ghost,margin,heightChange,verticalOffset,growthScale
     atlasGhostShellVerticalOffsetM=signedFinite(verticalOffset) or defaults.atlasGhostShellVerticalOffsetM,
     atlasGhostShellGrowthScale=valid(growthScale) or defaults.atlasGhostShellGrowthScale,
     atlasGhostStretchCurve=math.min(3,valid(stretchCurve) or defaults.atlasGhostStretchCurve),
-    atlasVisualAlignmentEnabled=visualAlignment~=false,
+    atlasVisualAlignmentEnabled=visualAlignment==true,
     atlasSaSweepEnabled=saSweepEnabled~=false,
     atlasSaSweepScale=valid(saSweepScale) or defaults.atlasSaSweepScale,
     atlasSaSweepCurve=math.min(3,valid(saSweepCurve) or defaults.atlasSaSweepCurve),
@@ -61,7 +61,8 @@ function M.load()
   local growth=data and valid(data.atlasGhostShellGrowthScale) or
     (priorRate and priorRate*(10/4.5)) or defaults.atlasGhostShellGrowthScale
   local stretchCurve=math.min(3,data and valid(data.atlasGhostStretchCurve) or defaults.atlasGhostStretchCurve)
-  local visualAlignment=not data or data.atlasVisualAlignmentEnabled~=false
+  local visualAlignment=defaults.atlasVisualAlignmentEnabled
+  if data and type(data.atlasVisualAlignmentEnabled)=='boolean' then visualAlignment=data.atlasVisualAlignmentEnabled end
   local saSweepEnabled=not data or data.atlasSaSweepEnabled~=false
   local saSweepScale=data and valid(data.atlasSaSweepScale) or defaults.atlasSaSweepScale
   local saSweepCurve=math.min(3,data and valid(data.atlasSaSweepCurve) or defaults.atlasSaSweepCurve)

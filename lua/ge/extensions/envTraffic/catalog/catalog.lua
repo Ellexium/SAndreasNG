@@ -520,7 +520,7 @@ local function fromDescriptor(entry,desc)
     for _,name in ipairs(vloMeshes) do addMesh(name) end
     hybrid={compiledPM=compiledPM,nativeDae=components,
       plateDae=plateDae,plateGroups=h.plateGroups,
-      nativeMaterials=nativeMaterials,nativePaletteVariants=checkedVariants,
+      nativeMaterials=nativeMaterials,sourceMaterials=materials,nativePaletteVariants=checkedVariants,
       nativePaintTargets=h.nativePaintTargets,nativePaintSlots=h.nativePaintSlots,
       nativeGlassMaterials=h.nativeGlassMaterials or {},
       lamps=h.lamps,damageParts=h.damageParts,closureHinges=h.closureHinges or h.doorHinges or {},extraGroups=h.extraGroups or {},

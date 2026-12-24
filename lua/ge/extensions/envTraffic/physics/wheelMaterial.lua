@@ -4,23 +4,12 @@ local M={}
 local terra=require('envTraffic/bridge/terraEnvironment')
 local types=require('envTraffic/physics/surfaceTypes')
 local abs=math.abs
-local terrainHeightFailed=false
 local materialIds={}
 local function classify(name)
   if not name then return 0 end
   local id=materialIds[name]
   if id==nil then id=types.classify(name);materialIds[name]=id end
   return id
-end
-local function nativeTerrainHeight(x,y,z)
-  local t=core_terrain
-  if not (t and t.getTerrainHeight) then return nil,'native_terrain_height_unavailable' end
-  if terrainHeightFailed then return nil,'native_terrain_height_failed' end
-  -- This is an optional BeamNG extension boundary, not a hot-path pcall.
-  local ok,h=pcall(t.getTerrainHeight,vec3(x,y,z):toPoint3F())
-  if not ok then terrainHeightFailed=true;return nil,'native_terrain_height_failed' end
-  if type(h)~='number' or h~=h or h<-1e9 then return nil,'no_terrain_height' end
-  return h,nil
 end
 -- The ray result is an external engine boundary, and its object descriptor
 -- differs from the already-normalized Terra paint record. Record evidence
@@ -73,7 +62,7 @@ function M.resolve(cache,x,y,contactZ,source,tick)
   if cell.status~='material' then cache.reason=cell.status=='hole' and 'terrain_hole' or 'terrain_not_indexed';return 0 end
   local id=classify(cell.materialName)
   if id==0 then cache.reason='unrecognized_terrain_material';return 0 end
-  local h,reason=nativeTerrainHeight(x,y,contactZ)
+  local h,reason=terra.getNativeTerrainHeight(x,y)
   cache.terrainHeight=h
   if not h then cache.reason=reason;return 0 end
   cache.heightDifference=contactZ-h

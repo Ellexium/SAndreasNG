@@ -7,6 +7,11 @@ local envelope=require("envTraffic/physics/predictiveEnvelope")
 local contactGuard=require('envTraffic/bridge/nativeContactGuard')
 local angularEstimate=require('envTraffic/bridge/nativeAngularEstimate')
 local OWNER='envTraffic'
+local pushConfig={stiffness=116000,damping=1,budget=2,depenShare=58,depenGain=238,depenSlop=.025,depenMax=20,supportScale=1,angularScale=1,heavyAssist=1,impactScale=1,linearMax=120,angularMax=45}
+local pushStats={batches=0,rows=0,peakForceN=0,lastForceN=0,lastTorqueNm=0,clears=0,stale=0,pushRows=0,equivalentRows=0,combinedRows=0,rejectedPacketRows=0,depenRows=0,lastDepenAccel=0,peakDepenAccel=0}
+local crumpleConfig={crumpleEnabled=1,crumpleStrength=1,crumpleDepth=1,crumpleRadius=.85,crumpleRate=4,crumpleForce=40000,crumpleEnergy=.35,crumpleSpeed=8,crumpleMassLimit=30000,crumpleDuration=.25}
+local crumpleRanges={crumpleEnabled={0,1},crumpleStrength={0,2},crumpleDepth={0,2},crumpleRadius={.2,2},crumpleRate={.5,8},crumpleForce={1000,100000},crumpleEnergy={.05,.5},crumpleSpeed={5,50},crumpleMassLimit={3000,60000},crumpleDuration={.1,.75}}
+local crumpleStats={requests=0,noPatch=0,lastEnergyJ=0,lastDepthM=0}
 local atlas=nil
 local math3d=nil
 local sampled=nil
@@ -101,7 +106,6 @@ local currentBoxes=nil
 local generation=0
 local serial=0
 local acquired=false
-local lastImpulseSerial=0
 local currentVehicle=nil
 local missingUntil=0
 local nextSampleAt=0
@@ -109,7 +113,6 @@ local reason='not sampled'
 local lastMassScale=1.0
 local lastTurnMassFactor=3.0
 local lastPropSpeed,lastPropUpSpeed,lastPropRestitution
-local impulsesReceived=0
 local nativeGuardStats={delivered=0,discarded=0,frictionOnly=0,staleFrictionRemoved=0,unchecked=0,
   spinAdding=0,spinBraking=0,latestSpinIndicator=0,latestNormalSpeedMps=0,
   angularEstimatedBatches=0,angularUnavailableBatches=0,
@@ -341,8 +344,8 @@ function M.setDebugEnabled(v)
 end
 function M.getStatus()
   return {reason=reason,playerId=currentId,vehicleCount=#nativeSamples,boxCount=sampled and #sampled.shape or 0,
-    serial=sampled and sampled.serial or 0,impulsesReceived=impulsesReceived,atlasLoaded=atlas~=nil,
-    nativeContactValidation=nativeGuardStats,
+    serial=sampled and sampled.serial or 0,contactRowsReceived=pushStats.combinedRows,atlasLoaded=atlas~=nil,
+    nativeContactValidation=nativeGuardStats,pushConfig=pushConfig,pushStats=pushStats,
     nativeBudgetRefillOk=atlas~=nil and atlas.supportsNativeConsumerBudgetClock==true,
     predictionMs=predictionMs,predictionMaxDistanceM=predictionMaxDistanceM,
     ghostShellEnabled=ghostShellEnabled,ghostShellMarginM=ghostShellMarginM,
@@ -358,9 +361,39 @@ local function releaseNative(id,invalidate)
   local entry=natives[id]
   if not entry then return end
   natives[id]=nil
+  if atlas and atlas.clearContactAcceleration and be:getObjectByID(id)==entry.vehicle then
+    atlas.clearContactAcceleration(entry.vehicle)
+  end
   if atlas then
     atlas.clear(OWNER..':'..tostring(id))
     if invalidate then atlas.invalidateVehicle(id,'nativeRemoved') end
+  end
+end
+function M.getContactResponse() return pushConfig,pushStats,crumpleConfig,crumpleStats end
+function M.setContactResponse(key,value)
+  local cr=crumpleRanges[key]
+  if cr then
+    value=tonumber(value)
+    if not value or value~=value then return end
+    value=math.max(cr[1],math.min(cr[2],value))
+    if crumpleConfig[key]==value then return end
+    crumpleConfig[key]=value
+    for _,entry in pairs(natives) do
+      if atlas and atlas.supportsControlledCrumple then atlas.clearCrumple(entry.vehicle) end
+      entry.crumpleLast=nil
+    end
+    return
+  end
+  local ranges={stiffness={5000,200000},damping={.1,2},budget={.25,5},depenShare={0,100},depenGain={0,400},depenSlop={.025,.25},depenMax={0,20},supportScale={0,2},angularScale={0,2},heavyAssist={0,1},impactScale={0,2},linearMax={10,300},angularMax={5,150}}
+  local range=ranges[key]
+  value=tonumber(value)
+  if not range or not value or value~=value then return end
+  value=math.max(range[1],math.min(range[2],value))
+  if pushConfig[key]==value then return end
+  pushConfig[key]=value
+  for _,entry in pairs(natives) do
+    if atlas and atlas.clearContactAcceleration then atlas.clearContactAcceleration(entry.vehicle) end
+    entry.sampled=nil;entry.boxes=nil;entry.pushCarriers=nil;entry.crumpleLast=nil
   end
 end
 local function reset()
@@ -461,9 +494,12 @@ function M.sample(dt,enabled,simulationRate,trianglesOn)
     end
     atlas=mod; math3d=require('atlasShared/math3d')
   end
-  if not atlas.queueReactionAtPoint or not atlas.getContactNodeWorld then
-    reason='Atlas V043 contact-point executor required (update Atlas installation)'
+  if not atlas.queueExplosionAtPoint then
+    reason='Atlas V095 explosion executor required (update Atlas installation)'
     return nil
+  end
+  if not atlas.supportsUnifiedContactResponse or not atlas.supportsOccupantProtectedExplosion then
+    reason='Atlas V076 Occupant-Protected Explosion required';return nil
   end
   if not acquired then atlas.acquire(OWNER,false);acquired=true end
   if tick>=nextDiscoveryAt then
@@ -472,7 +508,7 @@ function M.sample(dt,enabled,simulationRate,trianglesOn)
   end
   local tune=atlas.getReactionTuning and atlas.getReactionTuning(OWNER)
   local massScale=tune and tune.solverMassScale or 1
-  local turnFactor=tune and tune.turnMassFactor or 3
+  local turnFactor=tune and tune.turnMassFactor or 12
   local propSpeed,propUpSpeed,propRestitution=tune and tune.propSpeed,tune and tune.propUpSpeed,tune and tune.propRestitution
   if propSpeed~=lastPropSpeed or propUpSpeed~=lastPropUpSpeed or propRestitution~=lastPropRestitution then
     lastPropSpeed,lastPropUpSpeed,lastPropRestitution=propSpeed,propUpSpeed,propRestitution
@@ -515,6 +551,7 @@ function M.sample(dt,enabled,simulationRate,trianglesOn)
           generation=generation+1
           entry.generation=generation
           entry.lastImpulseByCarrier={}
+          if entry.pushCarriers or entry.crumpleLast then atlas.clearContactAcceleration(v);entry.pushCarriers=nil;entry.crumpleLast=nil end
           atlas.ensureVehicle(v)
           local mass=state.vehicleMass or 1500
           local good,measured=pcall(getMass,v)
@@ -528,7 +565,7 @@ function M.sample(dt,enabled,simulationRate,trianglesOn)
             raw[i]={b.cx,b.cy,b.cz,b.hx,b.hy,b.hz}
           end
           entry.sampled={id=id,generation=entry.generation,serial=0,shape=raw,
-            mass=state.prop and mass or mass*massScale,turnMassFactor=turnFactor,
+            mass=state.prop and mass or mass*massScale,actualMass=mass,turnMassFactor=turnFactor,pushConfig=pushConfig,
             propSpeed=state.prop and propSpeed or nil,propUpSpeed=state.prop and propUpSpeed or nil,
             propRestitution=state.prop and propRestitution or nil}
           if state.prop then
@@ -616,7 +653,11 @@ function M.onImpulse(id,gen,seq,rows,carrierId)
     boxes=state and state.boxes
   end
   if not boxes then return false end
-  local used=0
+  local px,py,pz,tx,ty,tz=0,0,0,0,0,0
+  local ex,ey,ez,etx,ety,etz=0,0,0,0,0,0
+  local pushes,equivalents=0,0
+  local dx,dy,dz,depenRows=0,0,0,0
+  local crushRow,crushBox,crushEnergy
   local recordGuard=atlas.isRecorderCaptureActive and atlas.isRecorderCaptureActive(id)
   local decisions=recordGuard and {} or nil
   -- Read the latest GE vehicle motion once per incoming worker batch, not
@@ -633,7 +674,12 @@ function M.onImpulse(id,gen,seq,rows,carrierId)
   else nativeGuardStats.angularUnavailableBatches=nativeGuardStats.angularUnavailableBatches+1 end
   for i=1,#rows do
     local r=rows[i];local box=boxes[r[1]]
-    if box then
+    if r[28]~=4 then
+      pushStats.rejectedPacketRows=pushStats.rejectedPacketRows+1
+      if decisions then decisions[i]={action='invalid_contact_packet',nativeHandoffImpulseXYZNs={0,0,0}} end
+    elseif entry.serial-seq>2 then
+      pushStats.stale=pushStats.stale+1
+    elseif box then
       local check=contactGuard.check(r,linear,angular,origin)
       local jx,jy,jz=(check and check.ix or r[2]),
         (check and check.iy or r[3]),(check and check.iz or r[4])
@@ -654,6 +700,20 @@ function M.onImpulse(id,gen,seq,rows,carrierId)
         g.latestNormalSpeedMps=check.nativeNormalSpeedMps
         g.pointMotionValidated=g.pointMotionValidated+1
       end
+      -- Correction-only rows must also reach the native actuator. Reuse the
+      -- existing fresh-motion guard; no additional force on separating rows.
+      if r[32]>0 and check and
+          (action=='delivered' or action=='delivered_without_stale_friction') then
+        local a=r[32]
+        dx,dy,dz=dx+a*r[8],dy+a*r[9],dz+a*r[10]
+        depenRows=depenRows+1
+      end
+      if crumpleConfig.crumpleEnabled>=.5 and crumpleConfig.crumpleStrength>0 and crumpleConfig.crumpleDepth>0
+        and r[34] and r[34]*3.6>=crumpleConfig.crumpleSpeed
+        and r[35]>0 and check and (action=='delivered' or action=='delivered_without_stale_friction')
+        and jx*r[8]+jy*r[9]+jz*r[10]>1e-7 and (not crushEnergy or r[35]>crushEnergy) then
+        crushRow,crushBox,crushEnergy=r,box,r[35]
+      end
       local magnitude=math.sqrt(jx*jx+jy*jy+jz*jz)
       if decisions then
         decisions[i]={action=action,nativeNormalSpeedMps=check and check.nativeNormalSpeedMps,
@@ -665,72 +725,93 @@ function M.onImpulse(id,gen,seq,rows,carrierId)
         if #debugMarks>=16 then table.remove(debugMarks,1) end
         debugMarks[#debugMarks+1]={vehicleId=id,x=r[5],y=r[6],z=r[7],
           solverX=r[22] or r[5],solverY=r[23] or r[6],solverZ=r[24] or r[7],
-          speculative=r[19]==1,action=action,expires=debugClock+.65,nodes={}}
+          speculative=r[19]==1,action=action,expires=debugClock+.65}
       end
-      if magnitude>1e-7 and r[10] then
-        -- Rigid solver's exact world contact point, NOT Atlas face centre.
-        -- Pass worker-solved vehicle mass and actual outward velocity gain.
-        -- Atlas V048 uses these only for the additional rigid push relief;
-        -- the original impulse and the JBeam's localized damage stay intact.
-        local diagnosticContext=nil
-        if recordGuard then
-          diagnosticContext={carrierId=carrierId,workerSerial=seq,
-            contactOrdinal=i,trafficCarId=r[20],speculative=r[19]==1,
-            penetrationEstimateM=r[21],nativeVehicleId=id,generation=gen,
-            nativeNormalSpeedMps=check and check.nativeNormalSpeedMps,
-            spinWorkIndicator=check and check.spinWorkIndicator,
-            contactGuardAction=action,
-            tangentialWorkIndicator=check and check.tangentialWorkIndicator}
+      if (magnitude>1e-7 or (r[32]>0 and check and
+          (action=='delivered' or action=='delivered_without_stale_friction'))) then
+        pushStats.combinedRows=pushStats.combinedRows+1
+      end
+      if magnitude>1e-7 then
+        -- The lever is measured at the native contact point.
+        local ax,ay,az=r[29],r[30],r[31]
+        local mx,my,mz=ay*jz-az*jy,az*jx-ax*jz,ax*jy-ay*jx
+        -- The guard already evaluated the combined vector. A rejected normal
+        -- cannot reappear as residual support; split only the accepted part.
+        if r[33]>0 and (action=='delivered' or action=='delivered_without_stale_friction') then
+          local nx,ny,nz=r[8],r[9],r[10]
+          local residual=math.min(r[33],math.max(0,jx*nx+jy*ny+jz*nz))
+          local sx,sy,sz=nx*residual,ny*residual,nz*residual
+          local stx,sty,stz=ay*sz-az*sy,az*sx-ax*sz,ax*sy-ay*sx
+          px,py,pz=px+sx,py+sy,pz+sz
+          tx,ty,tz=tx+stx,ty+sty,tz+stz
+          jx,jy,jz=jx-sx,jy-sy,jz-sz
+          mx,my,mz=mx-stx,my-sty,mz-stz
+          if residual>0 then pushes=pushes+1 end
         end
-        local count,patch=atlas.queueReactionAtPoint(box,r[5],r[6],r[7],
-          r[8],r[9],r[10],jx,jy,jz,24,0.065,OWNER,r[11],r[12],
-          check and check.fx or r[13],check and check.fy or r[14],check and check.fz or r[15],
-          r[16],r[17],r[18],diagnosticContext)
-        if count<=0 then
-          if debugEnabled then
-            if #debugMarks>=16 then table.remove(debugMarks,1) end
-            debugMarks[#debugMarks+1]={vehicleId=id,x=r[5],y=r[6],z=r[7],
-              speculative=r[19]==1,solverX=r[22] or r[5],solverY=r[23] or r[6],
-              solverZ=r[24] or r[7],action='atlas_no_receiver_or_budget',
-              expires=debugClock+.65,nodes={}}
-          end
-          -- No safe Atlas receiver or delivery budget: nothing reached VLUA.
-          if decisions and decisions[i] then
-            decisions[i].action='atlas_no_receiver_or_budget'
-            decisions[i].nativeHandoffImpulseXYZNs={0,0,0}
-          end
-          if action=='delivered' or action=='delivered_without_stale_friction' then g.delivered=g.delivered-1
-          elseif action=='friction_only_separating' then g.frictionOnly=g.frictionOnly-1 end
-          g.discarded=g.discarded+1
-          if check and check.spinWorkIndicator then
-            if check.spinWorkIndicator>1e-5 then g.spinAdding=g.spinAdding-1
-            elseif check.spinWorkIndicator < -1e-5 then g.spinBraking=g.spinBraking-1 end
-          end
-        end
-        if count>0 then
-          used=used+1
-          if debugEnabled then
-            local mark={vehicleId=id,x=r[5],y=r[6],z=r[7],nx=r[8],ny=r[9],nz=r[10],
-              jx=jx,jy=jy,jz=jz,box=r[1],trafficMass=r[11],awayGain=r[12],
-              speculative=r[19]==1,solverX=r[22] or r[5],solverY=r[23] or r[6],
-              solverZ=r[24] or r[7],expires=debugClock+0.65,nodes={},
-              action=action,spinWorkIndicator=check and check.spinWorkIndicator}
-            for k=1,#patch do
-              local px,py,pz=atlas.getContactNodeWorld(box,patch[k].cid)
-              if px then mark.nodes[#mark.nodes+1]={px,py,pz,patch[k].weight} end
-            end
-            if #debugMarks>=16 then table.remove(debugMarks,1) end
-            debugMarks[#debugMarks+1]=mark
-          end
+        ex,ey,ez=ex+jx,ey+jy,ez+jz
+        etx,ety,etz=etx+mx,ety+my,etz+mz
+        if jx*jx+jy*jy+jz*jz>1e-14 then equivalents=equivalents+1 end
+        local modeAction='cluster_combined'
+        if decisions then decisions[i].action=modeAction end
+        if debugEnabled then
+          if #debugMarks>=16 then table.remove(debugMarks,1) end
+          debugMarks[#debugMarks+1]={vehicleId=id,x=r[5],y=r[6],z=r[7],jx=jx,jy=jy,jz=jz,
+            speculative=r[19]==1,solverX=r[22] or r[5],solverY=r[23] or r[6],solverZ=r[24] or r[7],
+            action=modeAction,expires=debugClock+.65}
         end
       end
     end
   end
-  if used>0 then
-    impulsesReceived=impulsesReceived+used
-    atlas.flushImpulses(entry.vehicle,OWNER)
+  if crushRow then
+    -- One strongest physical witness per batch, one episode until a quiet gap.
+    -- Native ownership independently rejects another load while active.
+    local last=entry.crumpleLast
+    if not last or tick-last>.35 then
+      local c=crumpleConfig
+      local energy=math.min(25000,crushEnergy*c.crumpleEnergy)
+      local depth=math.min(.4,math.sqrt(energy/125000)*c.crumpleDepth)
+      if atlas.queueCrumple(entry.vehicle,crushBox,crushRow,energy,depth,c) then
+        entry.crumpleLast=tick
+        crumpleStats.requests=crumpleStats.requests+1
+        crumpleStats.lastEnergyJ=energy;crumpleStats.lastDepthM=depth
+      else crumpleStats.noPatch=crumpleStats.noPatch+1;entry.crumpleLast=nil end
+    else entry.crumpleLast=tick end
   end
-  return used>0,decisions
+  local source=carrierId or 0
+  local wasPushing=entry.pushCarriers and entry.pushCarriers[source]
+  if pushes>0 or equivalents>0 or depenRows>0 or wasPushing then
+    local depenAccel=math.sqrt(dx*dx+dy*dy+dz*dz)
+    -- Multiple SA bodies in one worker may contact the same native cluster.
+    -- Cap their net correction separately from physical push acceleration.
+    if depenAccel>pushConfig.depenMax then
+      local scale=pushConfig.depenMax/depenAccel
+      dx,dy,dz=dx*scale,dy*scale,dz*scale
+      depenAccel=pushConfig.depenMax
+    end
+    local hasPush=pushes>0 or depenRows>0
+    local mass=entry.sourceMass
+    local invMass=30/mass
+    local invInertia=invMass/entry.sampled.turnMassFactor*pushConfig.angularScale
+    atlas.queueContactAcceleration(entry.vehicle,source,
+      {px*invMass+dx,py*invMass+dy,pz*invMass+dz,tx*invInertia,ty*invInertia,tz*invInertia},
+      {ex*invMass,ey*invMass,ez*invMass,etx*invInertia,ety*invInertia,etz*invInertia},
+      1/30,hasPush,equivalents>0,pushConfig.linearMax,pushConfig.angularMax,
+      entry.sampled.propSpeed or 0,entry.sampled.propUpSpeed or 0)
+    if not entry.pushCarriers then entry.pushCarriers={} end
+    entry.pushCarriers[source]=hasPush or nil
+    pushStats.batches=pushStats.batches+1
+    pushStats.rows=pushStats.rows+pushes+equivalents
+    pushStats.pushRows=pushStats.pushRows+pushes
+    pushStats.equivalentRows=pushStats.equivalentRows+equivalents
+    pushStats.lastForceN=30*math.sqrt((px+ex)^2+(py+ey)^2+(pz+ez)^2)
+    pushStats.lastTorqueNm=30*math.sqrt((tx+etx)^2+(ty+ety)^2+(tz+etz)^2)
+    pushStats.peakForceN=math.max(pushStats.peakForceN,pushStats.lastForceN)
+    pushStats.depenRows=pushStats.depenRows+depenRows
+    pushStats.lastDepenAccel=depenAccel
+    pushStats.peakDepenAccel=math.max(pushStats.peakDepenAccel,depenAccel)
+    if wasPushing and not hasPush then pushStats.clears=pushStats.clears+1 end
+  end
+  return pushes>0 or equivalents>0 or depenRows>0,decisions
 end
 -- A per-blast sustained reaction retains the contacted Atlas box index, not a second collider.
 local function nativeSustain(blast,id,entry,state)
@@ -757,11 +838,10 @@ local function nativeSustain(blast,id,entry,state)
     local bz=pose.z+pose.rz*shape[1]+pose.fz*shape[2]+pose.uz*shape[3]+state.lift
     local impulse=state.total*share
     local nx,ny,nz=state.nx,state.ny,state.nz
-    local count=atlas.queueReactionAtPoint(box,bx,by,bz,nx,ny,nz,
+    local count=atlas.queueExplosionAtPoint(box,bx,by,bz,nx,ny,nz,
       nx*impulse,ny*impulse,nz*impulse+state.upBias*impulse,
-      24,0.065,OWNER,pose.propSpeed and pose.mass or 1000,impulse/(pose.propSpeed and pose.mass or 1000),0,0,0,0,0,0)
+      24,0.065,OWNER,pose.propSpeed and pose.mass or 1000,impulse/(pose.propSpeed and pose.mass or 1000))
     if count>0 then
-      if atlas.supportsDetachedExplosionNodes then atlas.markLastReactionAsExplosion(OWNER) end
       atlas.flushImpulses(entry.vehicle,OWNER)
       state.delivered=cumulative
     end
@@ -821,10 +901,11 @@ function M.explosionContact(blast)
         if best and bestDistance<=blast.radius and bestDistance<=blast.maxRadius then
           if blast.fireRadius>0 and bestDistance<=blast.fireRadius and not blast.nativeFireHit[id] then
             blast.nativeFireHit[id]=true
-            entry.vehicle:queueLuaCommand('fire.igniteVehicle(); beamstate.breakAllBreakgroups()')
+            local patterns=parseDebrisPatterns(blast.nativeDebrisPatterns)
+            entry.vehicle:queueLuaCommand('extensions.atlasSharedVehicle.igniteExplosion()')
             debrisSerial=debrisSerial+1
             local token=debrisSerial
-            debrisRequests[token]={id=id,vehicle=entry.vehicle,x=blast.x,y=blast.y,z=blast.z,patterns=parseDebrisPatterns(blast.nativeDebrisPatterns),expires=tick+2}
+            debrisRequests[token]={id=id,vehicle=entry.vehicle,x=blast.x,y=blast.y,z=blast.z,patterns=patterns,expires=tick+2}
             blast.nativeDebrisPending[id]={token=token,vehicle=entry.vehicle,at=blast.age+DEBRIS_DELAY}
           end
           if blast.nativeStrength>0 and not blast.nativeHit[id] then
@@ -834,12 +915,11 @@ function M.explosionContact(blast)
             local nx,ny,nz=dx/length,dy/length,dz/length
             local impulse=blast.impulse*blast.nativeStrength*(1-bestDistance/blast.maxRadius)^blast.falloff
             local lift=blast.cogBias*0.65
-            local count=atlas.queueReactionAtPoint(best,
+            local count=atlas.queueExplosionAtPoint(best,
               bx,by,bz+lift,nx,ny,nz,
               nx*impulse,ny*impulse,nz*impulse+blast.upBias*impulse,
-              24,0.065,OWNER,pose.propSpeed and pose.mass or 1000,impulse/(pose.propSpeed and pose.mass or 1000),0,0,0,0,0,0)
+              24,0.065,OWNER,pose.propSpeed and pose.mass or 1000,impulse/(pose.propSpeed and pose.mass or 1000))
             if count>0 then
-              if atlas.supportsDetachedExplosionNodes then atlas.markLastReactionAsExplosion(OWNER) end
               atlas.flushImpulses(entry.vehicle,OWNER)
               blast.nativeHit[id]=true
               if blast.nativeSustainDuration>0 and blast.nativeSustainStrength>0 then
@@ -870,8 +950,7 @@ local function drawNativeDebug(entry,dt,shellOnly,cars,sweepEnabled,sweepMs,swee
     debugColors={box=ColorF(.22,1,.43,.95),predicted=ColorF(1,.83,.12,.95),backdrop=ColorI(0,0,0,230),
       ghostPreview=ColorF(.15,.64,1,.95),contact=ColorF(1,.90,.08,1),
       suppressed=ColorF(.58,.59,.62,1),spinBraking=ColorF(.10,.95,.96,1),spinAdding=ColorF(1,.48,.11,1),
-      solverContact=ColorF(1,.55,.15,1),impulse=ColorF(.25,1,.35,1),
-      node=ColorF(1,.15,.22,1),link=ColorF(1,.28,.28,.24)}
+      solverContact=ColorF(1,.55,.15,1),impulse=ColorF(.25,1,.35,1)}
   end
   local hypothetic=previewEnabled and collisionOffsetFor(s,true) or nil
   local nearest,nearestD2=nil,45*45
@@ -965,7 +1044,7 @@ local function drawNativeDebug(entry,dt,shellOnly,cars,sweepEnabled,sweepMs,swee
       local mark=debugMarks[i]
       if mark.vehicleId==entry.id and mark.expires>debugClock and
           not mark.speculative and
-          mark.action and mark.action:find('delivered',1,true) then
+          mark.action=='cluster_combined' then
         recent=true;break
       end
     end
@@ -1008,12 +1087,6 @@ local function drawNativeDebug(entry,dt,shellOnly,cars,sweepEnabled,sweepMs,swee
           local scale=math.min(2.5,0.16*math.log(1+mag))
           debugDrawer:drawLine(p,vec3(m.x+m.jx/mag*scale,
             m.y+m.jy/mag*scale,m.z+m.jz/mag*scale),debugColors.impulse,3)
-        end
-        for k=1,#m.nodes do
-          local n=m.nodes[k]
-          local q=vec3(n[1],n[2],n[3])
-          debugDrawer:drawSphere(q,.055,debugColors.node)
-          debugDrawer:drawLine(p,q,debugColors.link,1)
         end
       end
     end

@@ -6,6 +6,31 @@ local interval=0.25
 local elapsed=interval
 local ownershipLost=false
 local velocityOnlyBin='EnvTrafficVelocityOnly'
+local patchedHotw,originalHotwUpdate
+
+-- MP-04: suspend only HOTW's blur ownership maintenance while any owned carrier is driven.
+local function suspendedHotwUpdate() end
+
+local function resumeHotw()
+  if not patchedHotw then return end
+  if patchedHotw.update==suspendedHotwUpdate then
+    patchedHotw.update=originalHotwUpdate
+  end
+  patchedHotw,originalHotwUpdate=nil,nil
+  log('I','EnvTraffic.Monkeypatch','MP-04 HOTW blur update restored')
+end
+
+local function suspendHotw()
+  if not extensions.isExtensionLoaded('hotw') then resumeHotw();return end
+  local hotw=require('hotw/materialMotionBlur')
+  if hotw==patchedHotw then return end
+  resumeHotw()
+  originalHotwUpdate=hotw.update
+  patchedHotw=hotw
+  hotw.update=suspendedHotwUpdate
+  hotw.stop()
+  log('I','EnvTraffic.Monkeypatch','MP-04 HOTW blur yielded to driven carrier')
+end
 
 local function stockEffect()
   return scenetree.findObject('PostFxMotionBlur')
@@ -44,21 +69,37 @@ local function create()
   effect:registerObject('EnvTrafficMotionBlur')
 end
 
-local function refresh()
-  local hotw=scenetree.findObject('HotwMaterialMotionBlur')
-  if hotw and hotw:isEnabled() then
-    if owned then release() end
-    return
+local function anyDrivenCarrier(carriers)
+  for _,c in carriers.each() do
+    local host=c.binding()
+    if host and c.getDrivingTarget(host) then return true end
   end
+  return false
+end
+
+local function refresh(carriers)
   local stock=stockEffect()
+  local driven=anyDrivenCarrier(carriers)
   local adapter=Engine.Render.getAdapterType()
-  local available=stock and be:getPlayerVehicle(0)
+  local available=stock and (driven or be:getPlayerVehicle(0))
     and (adapter=='Direct3D12' or adapter=='Vulkan')
     and settings.getValue('GraphicLightingQuality')~='Lowest'
     and settings.getValue('PostFXMotionBlurEnabled')
   local strength=available and (tonumber(settings.getValue('PostFXMotionBlurStrength')) or 1)
   if not available or strength<=0 then
     if owned then release() end
+    resumeHotw()
+    return
+  end
+  if driven then
+    suspendHotw()
+  else
+    resumeHotw()
+  end
+  local hotw=scenetree.findObject('HotwMaterialMotionBlur')
+  if hotw and hotw:isEnabled() then
+    if owned then release() end
+    resumeHotw()
     return
   end
   if owned and owned~=stock then release() end
@@ -66,12 +107,14 @@ local function refresh()
   if owned and bin~=velocityOnlyBin then
     release()
     ownershipLost=true
+    resumeHotw()
     log('W','EnvTraffic.Monkeypatch','MP-02 OWNERSHIP_LOST: native render bin changed; material blur suspended')
     return
   end
   -- Do not capture a foreign velocity-only bin as the native schedule.
   if bin=='HotwVelocityOnly' or (not owned and bin==velocityOnlyBin) then
     if owned then release() end
+    resumeHotw()
     return
   end
   if not effect then create() end
@@ -93,9 +136,10 @@ local function refresh()
   if not effect:isEnabled() then effect:enable() end
 end
 
-function M.update(dt,requested)
+function M.update(dt,requested,carriers)
   if not requested then
     if owned then release() end
+    resumeHotw()
     elapsed=interval
     ownershipLost=false
     return
@@ -104,7 +148,7 @@ function M.update(dt,requested)
   elapsed=elapsed+dt
   if elapsed<interval then return end
   elapsed=0
-  refresh()
+  refresh(carriers)
 end
 
 -- HOTW calls this synchronously before saving the native render bin.
@@ -114,6 +158,7 @@ end
 
 function M.clear()
   if owned then release() end
+  resumeHotw()
   if effect then effect:delete();effect=nil end
   if shader then shader:delete();shader=nil end
   appliedStrength=nil

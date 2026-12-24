@@ -1,5 +1,4 @@
--- Atlas V039C shared rigid-proxy math.
--- No EnvPhys ownership or prop concepts belong in this module.
+-- Rigid-proxy math.
 
 local M = {}
 
@@ -7,11 +6,6 @@ function M.clamp(v,lo,hi)
   if v<lo then return lo end
   if v>hi then return hi end
   return v
-end
-
-function M.copyQuat(q)
-  if not q then return {x=0,y=0,z=0,w=1} end
-  return {x=q.x or 0,y=q.y or 0,z=q.z or 0,w=q.w or 1}
 end
 
 function M.normalizeQuat(q)
@@ -22,7 +16,7 @@ function M.normalizeQuat(q)
 end
 
 function M.conjugateQuat(q)
-  return {x=-(q.x or 0),y=-(q.y or 0),z=-(q.z or 0),w=q.w or 1}
+  return {x=-q.x,y=-q.y,z=-q.z,w=q.w}
 end
 
 local function norm3(x,y,z)
@@ -38,14 +32,13 @@ end
 -- We construct an orthonormal right-handed basis and convert its rotation
 -- matrix to the same quaternion convention used by quatRotate().
 function M.quatFromForwardUp(fx,fy,fz,ux,uy,uz,forwardSign)
-  fx,fy,fz=norm3(fx or 0,fy or 0,fz or 0)
+  fx,fy,fz=norm3(fx,fy,fz)
   if fx==0 and fy==0 and fz==0 then return nil end
-  local s=(forwardSign or -1)>=0 and 1 or -1
-  local yx,yy,yz=fx*s,fy*s,fz*s
+  local yx,yy,yz=fx*forwardSign,fy*forwardSign,fz*forwardSign
 
   -- Remove any forward component from up before normalizing.
-  local d=(ux or 0)*yx+(uy or 0)*yy+(uz or 0)*yz
-  local zx,zy,zz=(ux or 0)-yx*d,(uy or 0)-yy*d,(uz or 0)-yz*d
+  local d=ux*yx+uy*yy+uz*yz
+  local zx,zy,zz=ux-yx*d,uy-yy*d,uz-yz*d
   zx,zy,zz=norm3(zx,zy,zz)
   if zx==0 and zy==0 and zz==0 then return nil end
 
@@ -95,6 +88,22 @@ function M.quatFromForwardUp(fx,fy,fz,ux,uy,uz,forwardSign)
   return M.normalizeQuat({x=qx,y=qy,z=qz,w=qw})
 end
 
+-- Live GE sampling may encounter an unavailable pose during object lifecycle changes.
+function M.vehicleRotation(vehicle)
+  local ok,q=pcall(function() return vehicle:getRotation() end)
+  if not ok or not q then return {x=0,y=0,z=0,w=1} end
+  return M.normalizeQuat(q)
+end
+
+function M.vehicleDirectionQuat(vehicle,forwardSign)
+  local ok,dir,up=pcall(function()
+    return vehicle:getDirectionVector(),vehicle:getDirectionVectorUp()
+  end)
+  if ok and dir and up then
+    return M.quatFromForwardUp(dir.x,dir.y,dir.z,up.x,up.y,up.z,forwardSign)
+  end
+end
+
 function M.quatRotate(q,x,y,z)
   local tx=2.0*(q.y*z-q.z*y)
   local ty=2.0*(q.z*x-q.x*z)
@@ -122,34 +131,29 @@ function M.component(p,axis)
   return p.z
 end
 
-function M.setComponents(longAxis,widthAxis,l,w,z)
-  if longAxis=="x" then return l,w,z end
-  return w,l,z
-end
-
-function M.worldExtents(q,hx,hy,hz)
+local function basisComponents(q)
   local axx,axy,axz=M.quatRotate(q,1,0,0)
   local ayx,ayy,ayz=M.quatRotate(q,0,1,0)
   local azx,azy,azz=M.quatRotate(q,0,0,1)
-  return
-    math.abs(axx)*hx+math.abs(ayx)*hy+math.abs(azx)*hz,
-    math.abs(axy)*hx+math.abs(ayy)*hy+math.abs(azy)*hz,
-    math.abs(axz)*hx+math.abs(ayz)*hy+math.abs(azz)*hz
+  return math.abs(axx),math.abs(ayx),math.abs(azx),
+    math.abs(axy),math.abs(ayy),math.abs(azy),
+    math.abs(axz),math.abs(ayz),math.abs(azz)
+end
+
+function M.extentBasis(q,a)
+  a[1],a[2],a[3],a[4],a[5],a[6],a[7],a[8],a[9]=basisComponents(q)
+  return a
+end
+
+function M.extentsFromBasis(a,hx,hy,hz)
+  return a[1]*hx+a[2]*hy+a[3]*hz,
+    a[4]*hx+a[5]*hy+a[6]*hz,
+    a[7]*hx+a[8]*hy+a[9]*hz
 end
 
 function M.worldCenter(pos,q,b)
   local rx,ry,rz=M.quatRotate(q,b.cx,b.cy,b.cz)
   return pos.x+rx,pos.y+ry,pos.z+rz
-end
-
-function M.aabbOverlap(a,b,pad)
-  if not a or not b then return false end
-  pad=pad or 0
-  return not (
-    a.maxx+pad<b.minx or a.minx-pad>b.maxx or
-    a.maxy+pad<b.miny or a.miny-pad>b.maxy or
-    a.maxz+pad<b.minz or a.minz-pad>b.maxz
-  )
 end
 
 return M

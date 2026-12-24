@@ -345,7 +345,7 @@ function M.start(context)
       'atlasBody rotation is derived from Atlas body quaternions and simulation delta time; GE getRotation is separately logged but not used to determine angular motion.',
       'Signed native torque is about a mass-weighted sampled LIVE-node centroid, an APPROXIMATION of the physical COM.',
       'Native torque integrates FINAL summed node forces AFTER the force limiter; other BeamNG forces are not measured.',
-      'Worker correlation keys match atlasReactions.workerContext; actor IDs remain valid even across repeated contacts.',
+      'Worker contact rows describe cluster handoffs; Atlas point-reaction events describe explosion pulses.',
       'penetrationFrames records simultaneous traffic-body contacts grouped by ONE worker narrowphase pass, including passes with zero overlapping cars.',
       'realProxyDepthM is penetration of traffic authored COL spheres into Atlas JBeam-derived oriented boxes, not native node/triangle intersection depth.',
       'solverDepthM measures the active Atlas rigid-box or optional SA presentation contact overlap. Ghost COL is passive.',
@@ -372,6 +372,8 @@ function M.onWorkerImpulse(carrierId,vid,gen,seq,rows,accepted,guardDecisions)
       trafficTangentialVelocityXYZMps={r[16],r[17],r[18]},
       trafficContactVelocityXYZMps=(r[25] and math.abs(r[25])<1e7) and {r[25],r[26],r[27]} or nil,
       speculative=r[19]==1,trafficCarId=r[20],penetrationEstimateM=r[21],
+      depenetrationAccelMps2=r[32],residualNormalImpulseNs=r[33],crumpleClosingMps=r[34],crumpleAvailableEnergyJ=r[35],
+      contactResponse=r[28]==4 and "cluster_combined" or "invalid_response",
       solverContactPointXYZM={r[22] or r[5],r[23] or r[6],r[24] or r[7]},
       solverToNativeContactOffsetXYZM={
         (r[22] or r[5])-r[5],(r[23] or r[6])-r[6],(r[24] or r[7])-r[7]}}

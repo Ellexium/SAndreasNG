@@ -3,6 +3,7 @@
 -- The coefficient interpretation is approximate, unlike recovered damping and
 -- native input normalization. Fixed 30 Hz and SI state, like heliPhysics.
 local M={}
+local vtol=require("envTraffic/physics/vtolSolver")
 local towAssist=require("envTraffic/physics/towAssist")
 local powerSettings=require('envTraffic/config/vehicleRuntimeSettings')
 local ground=require('envTraffic/physics/geRuntime')
@@ -98,7 +99,7 @@ function M.setPair(s,base,h)
   s.inertia=v(base.turnMass*0.82,base.turnMass*1.04,base.turnMass*1.32)
   return true
 end
-function M.newState(pos,forward,base,h)
+function M.newState(pos,forward,base,h,isVtol)
   local f=v(forward.x,forward.y,0)
   if length(f)<.1 then f=v(0,1,0) end
   f=unit(f)
@@ -110,6 +111,10 @@ function M.newState(pos,forward,base,h)
     debug={lift=0,thrust=0,drag=0,angleOfAttack=0,stallFactor=1,stallSpeed=0,authority=0,
       moveRetention=1,turnRetention=v(1,1,1)}}
   assert(M.setPair(s,base,h),'Invalid airplane handling pair')
+  if isVtol then
+    s.vtolPosition=vtol.initialPosition();s.vtolDelta={}
+    s.inputs.vector=0
+  end
   return s
 end
 function M.setInput(s,key,value)
@@ -265,6 +270,10 @@ local function updatePowerRamp(s,dt)
   s.powerRampElapsed=(s.powerRampElapsed or 0)+dt
   s.powerFactor=duration==0 and 1 or math.min(1,s.powerRampElapsed/duration)
 end
+local function thrustDirection(s)
+  if s.vtolPosition then return v(vtol.direction(s.vtolPosition,s.forward,s.up)) end
+  return s.forward
+end
 local function stepCore(s,dt)
   updatePowerRamp(s,dt)
   local h,inp,flt=s.handling,s.inputs,s.filtered
@@ -286,6 +295,19 @@ local function stepCore(s,dt)
   -- S requests reverse taxi while grounded; wheel transmission first brakes
   -- forward travel, then engages reverse. It never reverses airborne thrust.
   s.throttle=(s.disabled or s.waterDisabled) and 0 or inp.throttleUp
+  if s.vtolPosition then
+    s.vtolPosition=vtol.advance(s.vtolPosition,inp.vector*128,dt)
+    if vtol.isVertical(s.vtolPosition) and not s.disabled and not s.waterDisabled then
+      local power=s.powerFactor*s.damageEngineThrustFactor*clamp(s.damagePropThrustFactor or 1,0,1)
+      local d=vtol.step(s,s.vtolPosition,dt,flt.pitch, -flt.roll, flt.yaw, (inp.throttleUp-inp.throttleDown)*0.25,power,s.vtolDelta)
+      s.vel.x=s.vel.x+d.dvx;s.vel.y=s.vel.y+d.dvy;s.vel.z=s.vel.z+d.dvz
+      s.angVel.x=s.angVel.x+d.dwx;s.angVel.y=s.angVel.y+d.dwy;s.angVel.z=s.angVel.z+d.dwz
+      integrateOrientation(s,dt)
+      s.pos=add(s.pos,mul(s.vel,dt));s.steps=s.steps+1
+      s.debug.lift=0;s.debug.thrust=0;s.debug.drag=0
+      return
+    end
+  end
   local lv=localV(s,s.vel)
   local forwardSpeed=max(0,lv.y)
   if s.grounded then
@@ -304,8 +326,9 @@ local function stepCore(s,dt)
     local falloff=clamp(1-max(0,h.thrustFallOff)*forwardSpeed/160,0.28,1)
     local thrustAccel=(s.waterDisabled or s.disabled) and 0 or
       clamp(max(0,h.thrust)*23*falloff*s.throttle*s.powerFactor,0,40)*clamp(s.damagePropThrustFactor or 1,0,1)*s.damageEngineThrustFactor
-    if s._envTowLoad then thrustAccel=towAssist.acceleration(s,s.forward,thrustAccel,'power') end
-    local acceleration=add(add(mul(s.forward,thrustAccel),groundAero),v(0,0,-9.81))
+    local direction=thrustDirection(s)
+    if s._envTowLoad then thrustAccel=towAssist.acceleration(s,direction,thrustAccel,'power') end
+    local acceleration=add(add(mul(direction,thrustAccel),groundAero),v(0,0,-9.81))
     -- Grounded wings contribute lift, but downward aerodynamic suction must
     -- not compress the landing struts further during a runway rollout.
     if liftAccel>0 then acceleration=add(acceleration,lift) end
@@ -328,16 +351,13 @@ local function stepCore(s,dt)
   local forwardAuthority=clamp(forwardSpeed/(forwardSpeed+11),0,1)
   local airspeed=length(s.vel)
   local airflowAuthority=clamp(airspeed/(airspeed+11),0,1)
-  local pitchAngle=math.atan2(s.forward.z,max(0.1,s.up.z))
-  local bankAngle=math.atan2(-s.right.z,max(0.1,s.up.z))
-  local bankFactor=clamp(cos(bankAngle),-1,1)
+  local pitchAngle=math.asin(clamp(s.forward.z,-1,1))
+  local bankFactor=cos(math.atan2(-s.right.z,s.up.z))
   -- GTA handling parameters drive these calibrated prototype gains.
   local rollGain=clamp(abs(h.roll)*950,0.02,8)
   local pitchGain=clamp(abs(h.pitch)*6800,0.02,8)
   local yawGain=clamp(abs(h.yaw)*6000,0.015,3.5)
   local speedFactor=clamp(forwardSpeed/28,0.22,1.4)
-  local pitchStabilizer=clamp(abs(h.pitchStab)*320,0,3)
-  local rollStabilizer=clamp(abs(h.rollStab)*280,0,3)
   local rudderStabilizer=clamp(abs(h.yawStab)*360,0,4)
   local sideAngle=math.atan2(lv.x,max(2,forwardSpeed))
   -- Derive a pre-integrator stall factor to shape control authority this tick.
@@ -352,10 +372,8 @@ local function stepCore(s,dt)
   noseRecovery=noseRecovery*noseRecovery*(3-2*noseRecovery)
   local recovery=clamp(0.10+0.78*descent+0.30*noseRecovery,0.10,1)
   local controlFlow=airflowAuthority*(1-separation*(1-recovery))
-  -- Pilot-directed nose-down input remains weak at the stall peak but
-  -- becomes increasingly effective as the plane begins falling. A small
-  -- passive nose-down moment prevents a high-pitch equilibrium from holding
-  -- the entire descent in the same attitude.
+  -- Pilot-directed recovery retains the existing stall authority envelope.
+  -- Passive pitch stability instead follows local airflow at the tail.
   local tailAuthority=s.damagePitchControlLost and 0 or 1
   local damage=damageTuning.get()
   local pitchRestoring=tailAuthority==0 and damage.tailPitchStabilityRemaining or 1
@@ -363,9 +381,12 @@ local function stepCore(s,dt)
   -- authority only; main tail elevator and pitch damping remain separate.
   local auxRemaining=1-math.max(0,math.min(1,s.damageAuxPitchFraction or 0))
   local auxiliaryPitchAuthority=s.hasAuxPitchSurfaces and (0.72+0.28*auxRemaining) or 1
+  -- SA mode 3 uses signed quadratic point-velocity resistance. A unit
+  -- longitudinal tail arm maps the native angular impulse into SI angular
+  -- acceleration: the two velocity conversions cancel the 50^2 time scale.
+  local tailUpVelocity=lv.z-dot(s.angVel,s.right)
   local pitchTorque=flt.pitch*pitchGain*controlFlow*speedFactor*tailAuthority*auxiliaryPitchAuthority
-    -pitchStabilizer*pitchAngle*controlFlow*pitchRestoring
-    -max(0,pitchAngle)*separation*descent*0.80
+    +h.pitchStab*tailUpVelocity*abs(tailUpVelocity)*pitchRestoring
   -- A missing stabilizer changes the balance of aerodynamic pitching forces,
   -- not the pitch angle directly. Build the force smoothly and let the native
   -- angular integrator and surviving airframe determine the departure.
@@ -391,8 +412,8 @@ local function stepCore(s,dt)
   end
   local torque=v(
     pitchTorque,
-    flt.roll*rollGain*controlFlow*speedFactor*rollControl
-      -rollStabilizer*bankAngle*controlFlow,
+    -- Existing per-axis angular resistance damps roll without a world-up target.
+    flt.roll*rollGain*controlFlow*speedFactor*rollControl,
     -flt.yaw*yawGain*controlFlow*speedFactor*(s.damageYawControlLost and 0 or 1)
       -rudderStabilizer*sideAngle*controlFlow*(s.damageYawControlLost and .20 or 1)
   )
@@ -432,8 +453,9 @@ local function stepCore(s,dt)
   forwardSpeed=max(0,lv.y)
   local lift,liftAccel,aoa,stall,diveRetention,glidePowerBlend,stallSpeed=calculateLift(s,lv,forwardSpeed)
   local thrustAccel=airborneThrust(s,h,forwardSpeed)
-  if s._envTowLoad then thrustAccel=towAssist.acceleration(s,s.forward,thrustAccel,'power') end
-  local thrust=mul(s.forward,thrustAccel)
+  local direction=thrustDirection(s)
+  if s._envTowLoad then thrustAccel=towAssist.acceleration(s,direction,thrustAccel,'power') end
+  local thrust=mul(direction,thrustAccel)
   -- Retain recovered signed-quadratic resistance shape, including sideslip.
   local baseDrag=max(0,s.baseHandling.dragMult)
   -- V575: GTA's base handling drag multiplier is NOT a dimensionless SI
@@ -527,7 +549,7 @@ function M.predict(s,dt)
   local u=unit(cross(r,f));f=unit(cross(u,r))
   -- Rendering reads the current control state; pose prediction only advances motion.
   return {pos=add(s.pos,mul(s.vel,dt)),vel=s.vel,right=r,forward=f,up=u,
-    inputs=s.inputs,filtered=s.filtered,grounded=s.grounded,
+    inputs=s.inputs,filtered=s.filtered,grounded=s.grounded,vtolPosition=s.vtolPosition,
     throttle=s.throttle,disabled=s.disabled,waterDisabled=s.waterDisabled,steps=s.steps,gear=s.gear,
     damageEngineRpmFactor=s.damageEngineRpmFactor}
 end
@@ -543,7 +565,7 @@ function M.snapshot(s)
     liftMps2=s.debug.lift,thrustMps2=s.debug.thrust,dragMps2=s.debug.drag,
     dragCoefficient=s.debug.dragCoefficient,effectiveBaseDrag=s.debug.effectiveBaseDrag,
     pitchDeg=math.asin(clamp(s.forward.z,-1,1))*180/PI,
-    rollDeg=math.atan2(-s.right.z,max(0.01,s.up.z))*180/PI,
+    rollDeg=math.atan2(-s.right.z,s.up.z)*180/PI,
     turnRetention=s.debug.turnRetention,moveRetention=s.debug.moveRetention,
     grounded=s.grounded,steps=s.steps,lastCollision=s.lastCollision,
     gear=s.gear and {retractable=s.gear.retractable,phase=s.gear.phase,

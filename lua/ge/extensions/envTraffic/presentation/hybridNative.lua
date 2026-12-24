@@ -341,7 +341,9 @@ local function ensureNativeMaterials(hybrid,variant,model,db)
     end
   elseif not db then
     startup_loadJsonMaterialsFile(hybrid.nativeMaterials)
-    startup_loadJsonMaterialsFile(variant.materials)
+    if variant.materials and variant.materials~=hybrid.nativeMaterials then
+      startup_loadJsonMaterialsFile(variant.materials)
+    end
   end
 end
 local function datablockDeclaration(variant)
@@ -471,20 +473,51 @@ local function directActor(car,variant,name,db,fields)
   end
   return result
 end
-local function constructNativeActor(car,hybrid,variant,name,materialOwner)
-  local db=scenetree.findObject(variant.dataBlock)
+-- Shared unskinned/skinned object construction after material preparation.
+local function constructPreparedActor(car,variant,name,db)
   local old=scenetree.findObject(name)
   if old then old:delete() end
-  local model=materialOwner or car.vehicleDef.model
-  ensureNativeMaterials(hybrid,variant,model,db)
   if not db then
-    -- Only the first instance of a model needs this declaration. V1229
-    -- verified direct StaticShape creation, not direct StaticShapeData.
     local err
     db,err=registerDatablock(variant,name)
     if not db then return nil,err end
   end
   return directActor(car,variant,name,db)
+end
+local function constructNativeActor(car,hybrid,variant,name,materialOwner)
+  local db=scenetree.findObject(variant.dataBlock)
+  ensureNativeMaterials(hybrid,variant,materialOwner or car.vehicleDef.model,db)
+  return constructPreparedActor(car,variant,name,db)
+end
+-- Encode the complete path injectively, rather than collapsing punctuation.
+local function componentKey(path)
+  return (path:gsub('[^%w]',function(c) return string.format('_%02x',c:byte()) end))
+end
+function M.createAircraftActor(owner,path,name,definitions,inventory,retained)
+  assert(type(path)=='string' and not path:find('["\r\n]'),'Unsafe aircraft shape path')
+  local key=componentKey(path)
+  local variant={dataBlock='envtAircraftNative_'..key,dae=path,skin=''}
+  local materialOwner='aircraft:'..path
+  local staged
+  local ok,actor,err=pcall(function()
+    if not skinMaterialsLoaded[materialOwner] then
+      if not next(definitions) then return nil,'Native aircraft materials missing' end
+      staged='/temp/envtraffic_aircraft_native_'..key..'.json'
+      jsonWriteFile(staged,definitions,true)
+      if not FS:fileExists(staged) then return nil,'Native aircraft material staging failed' end
+      startup_loadJsonMaterialsFile(staged)
+      skinMaterialsLoaded[materialOwner]=true
+    end
+    return constructPreparedActor({sceneFolder=owner},variant,name,scenetree.findObject(variant.dataBlock))
+  end)
+  if staged then FS:removeFile(staged) end
+  if not ok then return nil,tostring(actor) end
+  if not actor then return nil,err end
+  local ok,why=pcall(function()
+    for _,mesh in ipairs(inventory) do actor:setMeshHidden(mesh,mesh~=retained) end
+  end)
+  if not ok then actor:delete();return nil,tostring(why) end
+  return actor
 end
 function M._benchmarkCurrentActor(...) return constructNativeActor(...) end
 function M._benchmarkDirectActor(car,variant,name,fields)

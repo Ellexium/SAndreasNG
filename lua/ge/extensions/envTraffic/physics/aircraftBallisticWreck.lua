@@ -44,6 +44,6 @@ function M.step(state,dt)
   u.x,u.y,u.z=ry*fz-rz*fy,rz*fx-rx*fz,rx*fy-ry*fx
   state.steps=state.steps+1
   local debug=state.debug
-  debug.lift=0;debug.thrust=0;debug.drag=drag*speed
+  if debug then debug.lift=0;debug.thrust=0;debug.drag=drag*speed end
 end
 return M

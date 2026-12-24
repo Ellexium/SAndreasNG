@@ -1,61 +1,160 @@
 local M={}
 local im=ui_imgui
-local worldCaptureMessage=nil
-local carrierCaptureMessage=nil
-local function renderCarrierCaptureControl()
-  local status=envTraffic.saCarrierCaptureStatus()
-  im.SameLine()
-  if im.Button(status.active and 'Stop & Save Carrier Capture##carrier' or 'Start Carrier Capture (Manual)##carrier') then
-    local ok,why
-    if status.active then ok,why=envTraffic.saCarrierCaptureStop()
-    else ok,why=envTraffic.saCarrierCaptureStart() end
-    if not ok then carrierCaptureMessage=tostring(why);log('W','EnvTrafficUI',carrierCaptureMessage)
-    else carrierCaptureMessage=nil end
+local ffi=require('ffi')
+local bodySliding=require('envTraffic/ui/bodySlidingTab')
+local aircraftStructures=require('envTraffic/ui/aircraftStructuresTab')
+local worldCaptureMessage,carrierCaptureMessage
+
+local function check(match,label,value,set,aliases)
+  if match(label,aliases) then
+    local ptr=im.BoolPtr(value==true)
+    if im.Checkbox(label,ptr) then set(ptr[0]) end
+  end
+end
+local function slider(match,label,value,lo,hi,format,set,aliases)
+  if match(label,aliases) then
+    local ptr=im.FloatPtr(value)
+    if im.SliderFloat(label,ptr,lo,hi,format) then set(ptr[0]) end
+  end
+end
+local function input(match,label,value,format,set,aliases)
+  if match(label,aliases) then
+    local ptr=im.FloatPtr(value)
+    if im.InputFloat(label,ptr,0,0,format) then set(ptr[0]) end
   end
 end
 
-local atlasPredictionMs = im.FloatPtr(33.0)
-local atlasGhostShellMarginM = im.FloatPtr(0.15)
-local atlasGhostShellHeightChangeM = im.FloatPtr(0)
-local atlasGhostShellVerticalOffsetM = im.FloatPtr(0)
-local atlasGhostGrowthScale = im.FloatPtr(0.22)
-local atlasGhostStretchCurve = im.FloatPtr(0)
-local atlasSaSweepScale = im.FloatPtr(1)
-local atlasSaSweepCurve = im.FloatPtr(0)
-local atlasSaSweepSquish = im.FloatPtr(0)
-local atlasGhostPreviewEnabled = im.BoolPtr(false)
-local atlasGhostPreviewSpeedKmh = im.FloatPtr(60)
-local function controlsHelp(short,detail)
-  im.TextUnformatted(short..'  [?]')
-  if type(im.IsItemHovered)=='function' and type(im.SetTooltip)=='function'
-    and im.IsItemHovered() then
-    im.SetTooltip(detail)
+local function renderJBeam(s,match)
+  local modes,d=s.presentationAB,s.triangleDebug or {}
+  local p,stats,c,cs=envTraffic.saTrafficGetContactResponse()
+  if match('JBeam contact response','cluster acceleration crumpling') then
+    im.TextUnformatted('JBeam response: cluster impact + sustained push + controlled crumpling')
   end
-end
-local function controlsInputWidth()
-  if type(im.PushItemWidth)=='function' and type(im.PopItemWidth)=='function' then
-    im.PushItemWidth(180)
-    return true
+  slider(match,'Push stiffness',p.stiffness,5000,200000,'%.0f N/m',function(v) envTraffic.saTrafficSetContactResponse('stiffness',v) end,'compression force')
+  slider(match,'Push damping ratio',p.damping,.1,2,'%.2f',function(v) envTraffic.saTrafficSetContactResponse('damping',v) end,'spring force')
+  slider(match,'Push force budget',p.budget,.25,5,'%.2f g',function(v) envTraffic.saTrafficSetContactResponse('budget',v) end,'max force acceleration')
+  slider(match,'JBeam depenetration share',p.depenShare,0,100,'%.0f%%',function(v) envTraffic.saTrafficSetContactResponse('depenShare',v) end,'push native correction separation cluster')
+  slider(match,'Depenetration acceleration strength',p.depenGain,0,400,'%.0f 1/s^2',function(v) envTraffic.saTrafficSetContactResponse('depenGain',v) end,'push native correction gain cluster')
+  slider(match,'Push penetration tolerance',p.depenSlop,.025,.25,'%.3f m',function(v) envTraffic.saTrafficSetContactResponse('depenSlop',v) end,'depenetration correction slop cluster')
+  slider(match,'Maximum depenetration acceleration',p.depenMax,0,20,'%.1f m/s^2',function(v) envTraffic.saTrafficSetContactResponse('depenMax',v) end,'push native correction limit cluster')
+  slider(match,'Combined sustained push strength',p.supportScale,0,2,'%.2fx',function(v) envTraffic.saTrafficSetContactResponse('supportScale',v) end,'cluster residual compression assistance')
+  slider(match,'Combined heavy vehicle assistance',p.heavyAssist,0,1,'%.2f',function(v) envTraffic.saTrafficSetContactResponse('heavyAssist',v) end,'cluster mass truck weight resistance predictive push heavy pairs')
+  slider(match,'Combined impact transfer strength',p.impactScale,0,2,'%.2fx',function(v) envTraffic.saTrafficSetContactResponse('impactScale',v) end,'cluster linear momentum impulse calibration')
+  slider(match,'Combined angular response',p.angularScale,0,2,'%.2fx',function(v) envTraffic.saTrafficSetContactResponse('angularScale',v) end,'cluster yaw pitch roll torque spin')
+  slider(match,'Combined maximum linear acceleration',p.linearMax,10,300,'%.1f m/s^2',function(v) envTraffic.saTrafficSetContactResponse('linearMax',v) end,'cluster total force limit')
+  slider(match,'Combined maximum angular acceleration',p.angularMax,5,150,'%.1f rad/s^2',function(v) envTraffic.saTrafficSetContactResponse('angularMax',v) end,'cluster torque spin limit')
+  check(match,'Controlled crumpling',c.crumpleEnabled>=.5,function(v) envTraffic.saTrafficSetContactResponse('crumpleEnabled',v and 1 or 0) end,'crumple damage deformation')
+  slider(match,'Crumple strength',c.crumpleStrength,0,2,'%.2fx',function(v) envTraffic.saTrafficSetContactResponse('crumpleStrength',v) end,'crumple damage force')
+  slider(match,'Crumple depth scale',c.crumpleDepth,0,2,'%.2fx',function(v) envTraffic.saTrafficSetContactResponse('crumpleDepth',v) end,'crumple damage compression')
+  slider(match,'Crumple radius',c.crumpleRadius,.2,2,'%.2f m',function(v) envTraffic.saTrafficSetContactResponse('crumpleRadius',v) end,'crumple damage receiver')
+  slider(match,'Maximum local crumple rate',c.crumpleRate,.5,8,'%.2f m/s',function(v) envTraffic.saTrafficSetContactResponse('crumpleRate',v) end,'crumple damage compression')
+  slider(match,'Maximum crumple force per node',c.crumpleForce,1000,100000,'%.0f N',function(v) envTraffic.saTrafficSetContactResponse('crumpleForce',v) end,'crumple damage cap')
+  slider(match,'Crumple node acceleration limit',c.crumpleMassLimit,3000,60000,'%.0f N/kg',function(v) envTraffic.saTrafficSetContactResponse('crumpleMassLimit',v) end,'crumple damage mass force cap')
+  slider(match,'Crumple loading duration',c.crumpleDuration,.1,.75,'%.3f s',function(v) envTraffic.saTrafficSetContactResponse('crumpleDuration',v) end,'crumple damage pulse time')
+  slider(match,'Crumple energy fraction',c.crumpleEnergy,.05,.5,'%.2f',function(v) envTraffic.saTrafficSetContactResponse('crumpleEnergy',v) end,'crumple damage energy budget')
+  slider(match,'Minimum crumple closing speed',c.crumpleSpeed,5,50,'%.1f km/h',function(v) envTraffic.saTrafficSetContactResponse('crumpleSpeed',v) end,'crumple damage threshold')
+  if match('Crumple request status','crumple damage diagnostics') then
+    im.TextUnformatted(string.format('Crumple requests %d | no patch %d | last %.0f J / %.3f m (requested)',cs.requests,cs.noPatch,cs.lastEnergyJ,cs.lastDepthM))
   end
-  return false
-end
-local function controlsEndInputWidth(pushed)
-  if pushed and type(im.PopItemWidth)=='function' then im.PopItemWidth() end
-end
-function M.renderJBeamCollision(tf)
-  if im.Button('Atlas JBeam Impact Tuner (separate window)') then
-    if extensions and extensions.load then
-      extensions.load('atlasSharedUI')
-      if extensions.atlasSharedUI then extensions.atlasSharedUI.show() end
+  if match('Cluster acceleration status','push load diagnostics force torque releases depenetration correction') then
+    im.TextUnformatted(string.format('Contacts %d | invalid packets %d',stats.combinedRows,stats.rejectedPacketRows))
+    im.TextUnformatted(string.format('Push components %d | impact components %d',stats.pushRows,stats.equivalentRows))
+    im.TextUnformatted(string.format('Batches %d | releases %d | stale rows %d',stats.batches,stats.clears,stats.stale))
+    im.TextUnformatted(string.format('Last %.0f N | %.0f Nm | peak %.0f N (requested)',stats.lastForceN,stats.lastTorqueNm,stats.peakForceN))
+    im.TextUnformatted(string.format('Depen rows %d | last %.2f m/s^2 | peak %.2f m/s^2 (requested)',stats.depenRows,stats.lastDepenAccel,stats.peakDepenAccel))
+  end
+  im.Separator()
+  check(match,'Use live triangles for SA collisions (experimental)##liveTriangleCollision',d.collisionEnabled,
+    envTraffic.saTriangleCollisionSetEnabled,'live triangles experiment sa native collision')
+  check(match,'Force native rigid boxes (disable for live surfaces)',modes.atlasGhostShellEnabled,
+    envTraffic.saTrafficSetAtlasGhostShellEnabled,'ghost extension atlas fallback')
+  check(match,'Generated chassis vs JBeam boxes',modes.atlasDetailedSurfaceEnabled~=false,
+    envTraffic.saTrafficSetAtlasDetailedSurfaceEnabled,'chassis spheres generated rigid surface')
+  if match('Attached component surfaces','doors bumpers panels spheres') then
+    local ptr=im.BoolPtr(modes.atlasComponentSurfacesEnabled)
+    if im.Checkbox('Attached component surfaces',ptr) then envTraffic.saTrafficSetAtlasComponentSurfacesEnabled(ptr[0]) end
+    if im.IsItemHovered() then im.SetTooltip('V1487 FIX1 startup keeps attached component surfaces off. Enable after loading to test panel collisions.') end
+  end
+  check(match,'SA-to-JBeam swept collision',modes.atlasSaSweepEnabled,
+    envTraffic.saTrafficSetAtlasSaSweepEnabled,'prediction tunnelling')
+  check(match,'SA visual contact alignment',modes.atlasVisualAlignmentEnabled,
+    envTraffic.saTrafficSetAtlasVisualAlignmentEnabled,'presentation pose')
+  if match('Atlas JBeam Impact Tuner','reaction forces damage') and im.Button('Open Atlas JBeam Impact Tuner') then
+    extensions.load('atlasSharedUI')
+    if extensions.atlasSharedUI then extensions.atlasSharedUI.show() end
+  end
+  if match('Collision mode and live surface status','worker triangle tests hits fallback') then
+    im.Separator()
+    if modes.atlasGhostShellEnabled then
+      im.TextUnformatted('Mode: forced Atlas boxes (disable to test live surfaces)')
+    elseif d.collisionEnabled then
+      im.TextUnformatted('Mode: experimental live triangles (boxes if mesh unavailable)')
+    else
+      im.TextUnformatted('Mode: Atlas boxes')
+    end
+    if d.collisionEnabled then
+      im.Text(string.format('Live samples %d | topology refreshes %d | last pose %s',
+        d.collisionFrames or 0,d.collisionTopologyChanges or 0,tostring(d.collisionLastSerial or 0)))
+      local anyWorker=false
+      for carrierId,worker in pairs(s.nativePlayerCollision.workers or {}) do
+        anyWorker=true
+        im.Text(string.format('Worker %s: %s | triangles %d | tests %d | hits %d | fallbacks %d',
+          tostring(carrierId),not modes.atlasGhostShellEnabled and worker.triangleReady and 'LIVE READY' or 'BOX FALLBACK',
+          worker.triangleCount or 0,worker.triangleTests or 0,worker.triangleHits or 0,worker.boxFallbacks or 0))
+      end
+      if not anyWorker then im.TextUnformatted('Waiting for VLUA collision carrier') end
     end
   end
+end
+
+local function renderSweeps(modes,match)
+  check(match,'SA-to-SA predictive contacts (B1)',modes.pairPredictionEnabled~=false,
+    envTraffic.saTrafficSetPairPredictionEnabled,'fleet manual gelua vlua')
+  input(match,'Relative sweep horizon (ms)',modes.atlasPredictionMs,'%.3f',
+    envTraffic.saTrafficSetAtlasPredictionMs,'SA-to-JBeam SA-to-SA lookahead prediction')
+  slider(match,'SA sweep scale##saCapsule',modes.atlasSaSweepScale,0,3,'%.3f',envTraffic.saTrafficSetAtlasSaSweepScale)
+  slider(match,'SA low-speed reduction curve##saSweepCurve',modes.atlasSaSweepCurve,0,3,'%.2f',envTraffic.saTrafficSetAtlasSaSweepCurve)
+  slider(match,'SA trailing-edge squish##saSquish',modes.atlasSaSweepSquish,0,1,'%.2f',envTraffic.saTrafficSetAtlasSaSweepSquish)
+end
+
+local function renderBoxPreview(modes,match)
+  check(match,'Enable blue stretched-box preview (visual only)##ghostPreview',modes.atlasGhostShellPreviewEnabled,
+    envTraffic.saTrafficSetAtlasGhostPreviewEnabled,'atlas ghost')
+  input(match,'Shift reference side padding (m)',modes.atlasGhostShellMarginM,'%.3f',envTraffic.saTrafficSetAtlasGhostShellMarginM)
+  input(match,'Shift reference height change (m)',modes.atlasGhostShellHeightChangeM,'%.3f',envTraffic.saTrafficSetAtlasGhostShellHeightChangeM)
+  input(match,'Passive shell vertical offset (m)',modes.atlasGhostShellVerticalOffsetM,'%.3f',envTraffic.saTrafficSetAtlasGhostShellVerticalOffsetM)
+  slider(match,'Preview stretch scale##ghostGrowth',modes.atlasGhostShellGrowthScale,0,3,'%.3f',envTraffic.saTrafficSetAtlasGhostGrowthScale)
+  slider(match,'Preview low-speed reduction curve##ghostCurve',modes.atlasGhostStretchCurve,0,3,'%.2f',envTraffic.saTrafficSetAtlasGhostStretchCurve)
+  local enabled=modes.atlasGhostShellPreviewEnabled==true
+  if not enabled then im.BeginDisabled() end
+  input(match,'Hypothetical speed (km/h)',modes.atlasGhostShellPreviewSpeedKmh,'%.1f',envTraffic.saTrafficSetAtlasGhostPreviewSpeedKmh)
+  if match('Preview direction','cycle') and im.Button('Direction: '..modes.atlasGhostShellPreviewDirectionName..'##ghostDirection') then
+    envTraffic.saTrafficSetAtlasGhostPreviewDirection((modes.atlasGhostShellPreviewDirection+1)%7)
+  end
+  if not enabled then im.EndDisabled() end
+  local info=modes.atlasGhostShellPreviewInfo or {}
+  if match('Preview dimensions and offsets','speed width length height stretch') then
+    if info.bodyWidthM then
+      im.Text(string.format('Speed %.1f km/h | W %.2f / L %.2f / H %.2f m',
+        info.displaySpeedKmh or 0,info.bodyWidthM,info.bodyLengthM,info.bodyHeightM))
+      im.Text(string.format('Right +%.2f / Left +%.2f | Front +%.2f / Rear +%.2f m',
+        info.xPlus,info.xMinus,info.yPlus,info.yMinus))
+      im.Text(string.format('Up +%.2f / Down +%.2f m | Curve %.0f%%',info.zPlus,info.zMinus,(info.curveWeight or 1)*100))
+    else
+      im.TextUnformatted('No sampled JBeam body')
+    end
+  end
+end
+
+local function renderCrashCapture(match)
+  if not match('Crash snapshot','start stop save capture native impulses reactions') then return end
   local snap=envTraffic.saCrashSnapshotStatus()
   if snap.active then
     if im.Button(snap.saving and 'Saving Crash Snapshot...' or 'Stop Crash Snapshot##nativeCrash') and not snap.saving then
       local ok,why=envTraffic.saCrashSnapshotStop()
       if not ok then log('E','EnvTrafficUI','Crash snapshot: '..tostring(why)) end
     end
-    im.Text(string.format('Recording: %.1fs | %d frames | %d worker impulses | %d Atlas reactions | %d native batches',
+    im.Text(string.format('Recording: %.1fs | frames %d | worker impulses %d | Atlas reactions %d | native batches %d',
       snap.elapsedS or 0,snap.frames or 0,snap.workerImpulses or 0,snap.atlasReactions or 0,snap.nativePackets or 0))
   else
     if im.Button('Start Crash Snapshot##nativeCrash') then
@@ -65,277 +164,185 @@ function M.renderJBeamCollision(tf)
     if snap.path then im.TextWrapped('Last crash JSON: '..snap.path) end
     if snap.error then im.TextWrapped('Crash snapshot error: '..tostring(snap.error)) end
   end
-  im.TextWrapped('Records native player rotation, worker contact/ghost rows, Atlas JBeam node impacts and native forces. Stop to save JSON in /temp/envtraffic/profiling/. Requires Atlas V054 for full native recording.')
-  local modes=tf.presentationAB or {}
-  im.Separator()
-  im.TextUnformatted('Predictive contacts')
-  atlasPredictionMs[0]=modes.atlasPredictionMs or 33
-  local pushed=controlsInputWidth()
-  if im.InputFloat('SA-to-JBeam relative sweep horizon (ms)',atlasPredictionMs,0,0,'%.3f') then
-    atlasPredictionMs[0]=envTraffic.saTrafficSetAtlasPredictionMs(atlasPredictionMs[0])
-  end
-  controlsEndInputWidth(pushed)
-  im.TextWrapped("Native rigid boxes retain their true dimensions. The SA-to-JBeam sweep uses each pair's relative velocity over the horizon above. Traffic Debug draws yellow predictions and a label above the JBeam vehicle.")
-  im.Separator()
-  im.TextUnformatted('SA COL presentation alignment (V326)')
-  if im.Button(modes.atlasVisualAlignmentEnabled and 'SA visual contact alignment: ON' or 'SA visual contact alignment: OFF') then
-    envTraffic.saTrafficSetAtlasVisualAlignmentEnabled(not modes.atlasVisualAlignmentEnabled)
-  end
-  im.TextWrapped('Real SA COL overlap is tested first. When absent, the SA spheres/faces use the latest displayed chassis pose for a predictive JBeam-only contact. No positional depenetration is applied to presentation-only contacts. Traffic/world collisions remain physical.')
-  im.TextUnformatted('SA authored COL directional sweep (fleet + manual GELua)')
-  if im.Button(modes.pairPredictionEnabled~=false and 'SA-to-SA predictive contacts (B1): ON' or 'SA-to-SA predictive contacts (B1): OFF') then
-    envTraffic.saTrafficSetPairPredictionEnabled(modes.pairPredictionEnabled==false)
-  end
-  im.TextWrapped('B1 predicts synchronized relative COL motion for fleet-to-fleet and manual-to-fleet impacts. Physical COL is always tested first; prediction has no penetration correction or friction. Uses the SA sweep scale, curve, squish and lookahead below, but has an independent ON/OFF switch.')
-  if im.Button(modes.atlasSaSweepEnabled and 'SA-to-JBeam swept collision: ON' or 'SA-to-JBeam swept collision: OFF') then
-    envTraffic.saTrafficSetAtlasSaSweepEnabled(not modes.atlasSaSweepEnabled)
-  end
-  atlasSaSweepScale[0]=modes.atlasSaSweepScale or 1
-  if im.SliderFloat('SA sweep scale##saCapsule',atlasSaSweepScale,0,3,'%.3f') then
-    atlasSaSweepScale[0]=envTraffic.saTrafficSetAtlasSaSweepScale(atlasSaSweepScale[0])
-  end
-  atlasSaSweepCurve[0]=modes.atlasSaSweepCurve or 0
-  if im.SliderFloat('SA low-speed reduction curve##saSweepCurve',atlasSaSweepCurve,0,3,'%.2f') then
-    atlasSaSweepCurve[0]=envTraffic.saTrafficSetAtlasSaSweepCurve(atlasSaSweepCurve[0])
-  end
-  atlasSaSweepSquish[0]=modes.atlasSaSweepSquish or 0
-  if im.SliderFloat('SA trailing-edge squish##saSquish',atlasSaSweepSquish,0,1,'%.2f') then
-    atlasSaSweepSquish[0]=envTraffic.saTrafficSetAtlasSaSweepSquish(atlasSaSweepSquish[0])
-  end
-  im.TextWrapped('Squish 0 retains the entire V330 sweep; squish 1 pulls the trailing capsule endpoint up to its leading endpoint. The leading reach stays fixed; the effect follows signed travel direction. In B1 physical COL always remains present, even at maximum squish. The experimental Atlas sweep can still trim its original capsule.')
-  im.TextWrapped('SA COL spheres are swept relative to each native JBeam velocity using the worker SA horizon. Curve 0 retains linear motion; higher values reduce low-speed reach. Terrain and SA-to-SA contacts keep their own geometry.')
-  im.Separator()
-  im.TextUnformatted('Native Atlas rigid contact geometry')
-  im.TextWrapped('Native boxes keep their actual dimensions. ON selects rigid boxes instead of live triangles; prediction uses pair-relative sweeps, shown yellow in Traffic Debug.')
-  if im.Button(modes.atlasGhostShellEnabled and 'Native rigid boxes: ON' or 'Native rigid boxes: OFF') then
-    envTraffic.saTrafficSetAtlasGhostShellEnabled(not modes.atlasGhostShellEnabled)
-  end
-  atlasGhostShellMarginM[0]=modes.atlasGhostShellMarginM ~= nil and modes.atlasGhostShellMarginM or 0.15
-  atlasGhostShellHeightChangeM[0]=modes.atlasGhostShellHeightChangeM ~= nil and modes.atlasGhostShellHeightChangeM or 0
-  atlasGhostShellVerticalOffsetM[0]=modes.atlasGhostShellVerticalOffsetM ~= nil and modes.atlasGhostShellVerticalOffsetM or 0
-  atlasGhostGrowthScale[0]=modes.atlasGhostShellGrowthScale ~= nil and modes.atlasGhostShellGrowthScale or 0.22
-  atlasGhostStretchCurve[0]=modes.atlasGhostStretchCurve or 0
-  atlasGhostPreviewEnabled[0]=modes.atlasGhostShellPreviewEnabled==true
-  atlasGhostPreviewSpeedKmh[0]=modes.atlasGhostShellPreviewSpeedKmh or 60
-  pushed=controlsInputWidth()
-  if im.InputFloat('Shift reference side padding (m)',atlasGhostShellMarginM,0,0,'%.3f') then
-    atlasGhostShellMarginM[0]=envTraffic.saTrafficSetAtlasGhostShellMarginM(atlasGhostShellMarginM[0])
-  end
-  if im.InputFloat('Shift reference height change (m)',atlasGhostShellHeightChangeM,0,0,'%.3f') then
-    atlasGhostShellHeightChangeM[0]=envTraffic.saTrafficSetAtlasGhostShellHeightChangeM(atlasGhostShellHeightChangeM[0])
-  end
-  if im.InputFloat('Passive shell vertical offset (m)',atlasGhostShellVerticalOffsetM,0,0,'%.3f') then
-    atlasGhostShellVerticalOffsetM[0]=envTraffic.saTrafficSetAtlasGhostShellVerticalOffsetM(atlasGhostShellVerticalOffsetM[0])
-  end
-  im.TextUnformatted('Blue reference-preview stretch (visual only)')
-  if im.SliderFloat('Stretch scale##ghostGrowth',atlasGhostGrowthScale,0,3,'%.3f') then
-    atlasGhostGrowthScale[0]=envTraffic.saTrafficSetAtlasGhostGrowthScale(atlasGhostGrowthScale[0])
-  end
-  if im.SliderFloat('Low-speed reduction curve##ghostCurve',atlasGhostStretchCurve,0,3,'%.2f') then
-    atlasGhostStretchCurve[0]=envTraffic.saTrafficSetAtlasGhostStretchCurve(atlasGhostStretchCurve[0])
-  end
-  controlsEndInputWidth(pushed)
-  controlsHelp('These sliders affect only the optional blue comparison preview.',
-    'Neither slider changes collisions or yellow relative predictions. Physical JBeam boxes never stretch.')
-  im.Separator()
-  im.TextUnformatted('Blue rigid-box stretch preview (visual only)')
-  if im.Checkbox('Enable blue stretched-box preview##ghostPreview',atlasGhostPreviewEnabled) then
-    envTraffic.saTrafficSetAtlasGhostPreviewEnabled(atlasGhostPreviewEnabled[0])
-  end
-  if atlasGhostPreviewEnabled[0] then
-    pushed=controlsInputWidth()
-    if im.InputFloat('Hypothetical speed (km/h)',atlasGhostPreviewSpeedKmh,0,0,'%.1f') then
-      atlasGhostPreviewSpeedKmh[0]=envTraffic.saTrafficSetAtlasGhostPreviewSpeedKmh(atlasGhostPreviewSpeedKmh[0])
-    end
-    controlsEndInputWidth(pushed)
-    local direction=modes.atlasGhostShellPreviewDirection or 0
-    if im.Button('Direction: '..(modes.atlasGhostShellPreviewDirectionName or 'Live / forward at rest')..' (cycle)') then
-      envTraffic.saTrafficSetAtlasGhostPreviewDirection((direction+1)%7)
-    end
-    im.TextUnformatted('Preview never changes worker speed or collisions.')
-  end
-  local info=modes.atlasGhostShellPreviewInfo or {}
-  if info.bodyWidthM then
-    im.TextUnformatted(string.format('Speed %.1f km/h | Body W %.2f / L %.2f / H %.2f m',
-      info.displaySpeedKmh or 0,info.bodyWidthM,info.bodyLengthM,info.bodyHeightM))
-    im.TextUnformatted(string.format('Right +%.2f / Left +%.2f m | Front +%.2f / Rear +%.2f m',
-      info.xPlus,info.xMinus,info.yPlus,info.yMinus))
-    im.TextUnformatted(string.format('Up +%.2f / Down +%.2f m | Curve %.0f%% of V328',info.zPlus,info.zMinus,(info.curveWeight or 1)*100))
-  else
-    im.TextUnformatted('No sampled JBeam yet. Preview enables native pose sampling.')
-  end
-  controlsHelp('Blue preview is independent of green boxes and yellow relative sweeps.',
-    'The blue shell uses the selected preview speed and direction only. Turning it off restores the normal Traffic Debug view. It does not affect collision physics.')
 end
-local function renderWorldCollisionForensics(world,b)
-  world=world or {}
-  im.Separator()
-  im.TextUnformatted('World Collision Forensics (GE + VLUA)')
+
+local function renderWorldCapture(world,match)
+  if not match('World capture','start stop save world collision forensics traffic manual gelua vlua trace') then return end
   local selected=envTraffic.saTrafficGetWorldCaptureSelection()
-  im.TextUnformatted(selected and ('Camera-attached VLUA traffic car: #'..tostring(selected))
-    or 'No traffic car selected (attach the camera to a VLUA traffic car).')
+  im.Separator()
+  im.TextUnformatted(selected and ('Camera-attached VLUA car: #'..tostring(selected)) or 'No camera-attached VLUA car')
   if world.active then
     im.Text(string.format('World trace: %s ID %s | %d rows | %d dropped',
       world.kind or '?',tostring(world.carId or 'manual'),world.rows or 0,world.dropped or 0))
     if im.Button('Stop & Save World Capture') then
       local ok,reason=envTraffic.saWorldCaptureStop()
-      if not ok then worldCaptureMessage=tostring(reason);log('E','EnvTrafficUI',worldCaptureMessage)
-      else worldCaptureMessage=nil end
+      worldCaptureMessage=not ok and tostring(reason) or nil
+      if not ok then log('E','EnvTrafficUI',worldCaptureMessage) end
     end
-    renderCarrierCaptureControl()
   elseif world.saving then
-    im.TextUnformatted('Saving world capture and final VLUA reports...')
-    renderCarrierCaptureControl()
+    im.TextUnformatted('Saving world capture...')
   else
-    im.TextWrapped('Traffic capture follows the camera-attached VLUA traffic car. Manual capture follows the selected GELua car, helicopter, airplane, or hovercraft. Only one world capture can run at a time.')
     if im.Button('Start World Capture (Traffic)') then
       local ok,reason=envTraffic.saWorldCaptureStart(nil,'traffic')
-      if not ok then
-        worldCaptureMessage=tostring(reason or 'No traffic car selected')
-        log('W','EnvTrafficUI',worldCaptureMessage)
-      else worldCaptureMessage=nil end
+      worldCaptureMessage=not ok and tostring(reason or 'No traffic car selected') or nil
+      if not ok then log('W','EnvTrafficUI',worldCaptureMessage) end
     end
-    im.SameLine()
     if envTraffic.saWorldCaptureHasManualTarget() and im.Button('Start World Capture (Manual)') then
       local ok,reason=envTraffic.saWorldCaptureStart(nil,'manual')
-      if not ok then
-        worldCaptureMessage=tostring(reason)
-        log('E','EnvTrafficUI',worldCaptureMessage)
-      else worldCaptureMessage=nil end
+      worldCaptureMessage=not ok and tostring(reason) or nil
+      if not ok then log('E','EnvTrafficUI',worldCaptureMessage) end
     end
-    renderCarrierCaptureControl()
   end
-  local carrierStatus=envTraffic.saCarrierCaptureStatus()
-  if carrierStatus.active then
-    im.Text(string.format('Carrier trace: GELua #%d / native #%d | %d frames | %d dropped',
-      carrierStatus.geluaId,carrierStatus.carrierId,carrierStatus.rows,carrierStatus.dropped))
-  end
-  if carrierCaptureMessage then im.TextWrapped('Carrier capture: '..carrierCaptureMessage) end
-  if carrierStatus.path then im.TextWrapped('Last carrier capture: '..carrierStatus.path) end
-  if carrierStatus.error then im.TextWrapped('Carrier capture error: '..carrierStatus.error) end
-  im.TextWrapped('Carrier trace records GELua physics/presentation, native soft-body axes, live position, commanded absolute/relative quaternions and pose error. Stop to save JSON in /temp/envtraffic/profiling/.')
   if worldCaptureMessage then im.TextWrapped('World capture: '..worldCaptureMessage) end
   if world.path then im.TextWrapped('Last world capture: '..tostring(world.path)) end
   if world.error then im.TextWrapped('World capture error: '..tostring(world.error)) end
 end
 
-function M.renderDffDummyDebug()
-  local enabled=envTraffic.saTrafficGetDebugDummiesEnabled()
-  local enabledPtr=im.BoolPtr(enabled==true)
-  if im.Checkbox('Draw DFF dummy markers and names##trafficDummies',enabledPtr) then
-    envTraffic.saTrafficSetDebugDummiesEnabled(enabledPtr[0])
+local function renderCarrierCapture(match)
+  if not match('Carrier capture','start stop save manual gelua native pose trace') then return end
+  im.Separator()
+  local status=envTraffic.saCarrierCaptureStatus()
+  if im.Button(status.active and 'Stop & Save Carrier Capture##carrier' or 'Start Carrier Capture (Manual)##carrier') then
+    local ok,why
+    if status.active then ok,why=envTraffic.saCarrierCaptureStop()
+    else ok,why=envTraffic.saCarrierCaptureStart() end
+    carrierCaptureMessage=not ok and tostring(why) or nil
+    if not ok then log('W','EnvTrafficUI',carrierCaptureMessage) end
   end
-  im.TextWrapped('DFF frames from vehicle.json.dummies: magenta = invisible dummy, blue = named mesh pivot. Names are drawn at their true vehicle-local positions. This overlay is independent from traffic debug and labels only nearby vehicles.')
+  if status.active then
+    im.Text(string.format('Carrier trace: GELua #%d / native #%d | %d frames | %d dropped',
+      status.geluaId,status.carrierId,status.rows,status.dropped))
+  end
+  if carrierCaptureMessage then im.TextWrapped('Carrier capture: '..carrierCaptureMessage) end
+  if status.path then im.TextWrapped('Last carrier capture: '..status.path) end
+  if status.error then im.TextWrapped('Carrier capture error: '..status.error) end
 end
 
-function M.renderTrafficDebug(tf,world,b,triangleStatus)
-  local navDebug=envTraffic.managedNavigationDebug()
-  if im.Button(navDebug and 'AI Navigation Debug: ON' or 'AI Navigation Debug: OFF') then
-    envTraffic.setManagedNavigationDebug(not navDebug)
+function M.renderDffDummyDebug()
+  local label='Draw DFF dummy markers and names##trafficDummies'
+  local enabled=envTraffic.saTrafficGetDebugDummiesEnabled()
+  local ptr=im.BoolPtr(enabled==true)
+  if im.Checkbox(label,ptr) then envTraffic.saTrafficSetDebugDummiesEnabled(ptr[0]) end
+end
+
+local function renderDebug(s,match)
+  local tf,d=s.saFleet,s.triangleDebug or {}
+  local grabber=require('envTraffic/ui/vehicleGrabber')
+  if match('Draw generated rigid surfaces','sphere chassis attached detached collision nodes') then
+    local show,counts=grabber.surfaceDebug()
+    local ptr=im.BoolPtr(show==true)
+    if im.Checkbox('Draw generated rigid surfaces',ptr) then show=grabber.surfaceDebug(ptr[0]) end
+    if show then
+      im.Text(string.format('Chassis %d | attached %d | detached %d | total %d',
+        counts.chassis,counts.attached,counts.detached,counts.chassis+counts.attached+counts.detached))
+    end
   end
-  if navDebug then im.TextWrapped('Blue: road path | Yellow: waypoint | Purple: assigned target | Green/red: clear/hit probes | Orange: vehicle envelopes') end
-  if im.Button(tf.debug and 'Hide traffic debug' or 'Show traffic debug') then
-    tf.debug=envTraffic.saTrafficToggleDebug()
+  if match('Traffic debug','ctrl comma atlas boxes col') then
+    local ptr=im.BoolPtr(tf.debug==true)
+    if im.Checkbox('Traffic debug (Ctrl + ,)',ptr) then tf.debug=envTraffic.saTrafficToggleDebug() end
+    if tf.debug then
+      im.Text(string.format('VLua fleet %d | eligible %d | nearby %d | labels %d | manual %d',
+        tf.debugVluaTotal or 0,tf.debugVluaEligible or 0,tf.debugVluaNearby or 0,tf.debugVluaLabels or 0,tf.debugManualLabels or 0))
+    end
   end
-  if tf.debug then
-    im.Text(string.format('VLua debug: fleet %d | eligible %d | within 135m %d | labels %d | manual labels %d',
-      tf.debugVluaTotal or 0,tf.debugVluaEligible or 0,
-      tf.debugVluaNearby or 0,tf.debugVluaLabels or 0,tf.debugManualLabels or 0))
+  if tf.debug and match('Show all traffic routes','attached car route filter') then
     local cameraFilter=envTraffic.saTrafficGetInspectorCamera()
     if cameraFilter.lineFilterCarId then
-      im.Text('Attached-car route-only filter: #'..tostring(cameraFilter.lineFilterCarId))
-      if im.SmallButton('Show all traffic routes##trafficDebugFilter') then
-        envTraffic.saTrafficSetAttachedLineOnly(false)
-      end
+      im.Text('Attached-car route filter: #'..tostring(cameraFilter.lineFilterCarId))
+      if im.SmallButton('Show all traffic routes##trafficDebugFilter') then envTraffic.saTrafficSetAttachedLineOnly(false) end
+    else
+      im.TextUnformatted('All traffic routes visible')
     end
   end
-  if triangleStatus and triangleStatus.collisionEnabled then
-    im.TextWrapped('LIVE TRIANGLE PHYSICS TEST: cyan native triangles are the contact surface. The green rigid Atlas boxes are legacy/fallback reference geometry, NOT the active live-triangle narrowphase.')
+  if match('AI Navigation Debug','road path waypoints probes') then
+    local ptr=im.BoolPtr(envTraffic.managedNavigationDebug()==true)
+    if im.Checkbox('AI navigation debug',ptr) then envTraffic.setManagedNavigationDebug(ptr[0]) end
   end
-  local vp=tf.vluaTraffic or {}
-  local cc=vp.chassisContacts or {}
-  im.Text(string.format('Chassis tested %d  contacts %d  impulses %d  B1 predicted %d (cumulative)',
-    cc.tested or 0,cc.contacts or 0,cc.impulses or 0,cc.predicted or 0))
-  local atlasInfo=(tf.nativePlayerCollision or {}).atlas or {}
-  if tf.debug then
+  if match('Draw DFF dummy markers and names','mesh pivots') then M.renderDffDummyDebug() end
+  check(match,'Draw live JBeam triangles##liveTriangleDebug',d.enabled,envTraffic.saTriangleDebugSetEnabled,'native surfaces')
+  if not d.enabled then im.BeginDisabled() end
+  slider(match,'Deformation highlight threshold (m)',d.thresholdM or .12,.005,1,'%.3f',envTraffic.saTriangleDebugSetThreshold)
+  check(match,'Show undeformed Atlas reference triangles##liveReference',d.reference,envTraffic.saTriangleDebugSetReference)
+  check(match,'Show live node dots##liveNodes',d.nodes~=false,envTraffic.saTriangleDebugSetNodes)
+  if d.nodes==false then im.BeginDisabled() end
+  slider(match,'Node dot radius (m)',d.nodeDotRadiusM or .055,.002,.30,'%.3f',envTraffic.saTriangleDebugSetNodeDotRadius)
+  if d.nodes==false then im.EndDisabled() end
+  check(match,'Draw node displacement vectors##liveDisplacement',d.vectors~=false,envTraffic.saTriangleDebugSetVectors)
+  if not d.enabled then im.EndDisabled() end
+  if d.enabled and match('Live triangle draw status','deformation displacement render diagnostic') then
+    im.Text(string.format('JBeam %s #%s | triangles %d / %d | nodes %d | topology %d',
+      tostring(d.model or '?'),tostring(d.vehicleId or '-'),d.sampledTriangles or 0,d.availableTriangles or 0,d.sampledNodes or 0,d.topologyEntries or 0))
+    im.Text(string.format('Displaced nodes %d | affected triangles %d | max %.3f m | RMS %.3f m',
+      d.deformedNodes or 0,d.deformedTriangles or 0,d.maxDeltaM or 0,d.rmsDeltaM or 0))
+    if not d.hasLiveMesh or (d.sampledTriangles or 0)==0 then im.TextUnformatted('No live triangles drawn') end
+    im.Text(string.format('Draw primitives %d | node dots %d | vectors %d | passes %d',
+      d.submittedDrawPrimitives or 0,d.drawnNodeDots or 0,d.drawnDisplacementVectors or 0,d.drawPasses or 0))
+    if d.renderDiagnostic then im.TextWrapped(tostring(d.renderDiagnostic)) end
+    if d.drawError then im.TextWrapped('Render error: '..tostring(d.drawError)) end
+    if d.reason then im.TextWrapped('Triangle diagnostic: '..tostring(d.reason)) end
+  end
+  if match('Chassis contact statistics','tested contacts impulses predicted cumulative') then
+    local cc=(tf.vluaTraffic or {}).chassisContacts or {}
+    im.Text(string.format('Chassis tested %d | contacts %d | impulses %d | predicted %d',
+      cc.tested or 0,cc.contacts or 0,cc.impulses or 0,cc.predicted or 0))
+  end
+  if tf.debug and match('Atlas prediction statistics','extension vector lookahead stretch') then
+    local atlasInfo=(tf.nativePlayerCollision or {}).atlas or {}
     local shift=atlasInfo.collisionShift or {}
-    im.Text(string.format('Atlas collider extension vector: %.3f m | XYZ (%.3f, %.3f, %.3f) m | sim pace: %.2fx',
+    im.Text(string.format('Atlas extension %.3f m | XYZ %.3f, %.3f, %.3f m | pace %.2fx',
       shift.meters or 0,shift.x or 0,shift.y or 0,shift.z or 0,atlasInfo.simRate or 1))
-    im.Text(string.format('Atlas lookahead component: %.3f m | stretch enabled: %s',
-      atlasInfo.predictedMeters or 0,shift.enabled and 'YES' or 'NO'))
+    im.Text(string.format('Atlas lookahead %.3f m | stretch %s',atlasInfo.predictedMeters or 0,shift.enabled and 'ON' or 'OFF'))
   end
-  renderWorldCollisionForensics(world,b)
-  controlsHelp('Collision legend and debug geometry',
-    'Physics/render overlay: cyan collision pose, magenta render pose, yellow offset. SA COL debug follows the presentation base when enabled; swept capsule endpoint/connecting lines show motion extension. Native JBeam: BLUE original rigid boxes, GREEN stretched worker collider, bright BLUE hypothetical stretch preview; YELLOW native force point, ORANGE worker contact point. GTA chassis: cyan physical box, teal COL capsules, orange authored COL triangles (unchanged for terrain and traffic pairs).')
+  if match('Collision legend','colors overlays') then
+    im.TextUnformatted('Overlay legend [?]')
+    if im.IsItemHovered() then
+      im.SetTooltip('Generated spheres: blue chassis, green attached, orange detached.\nLive triangles: cyan live, amber displaced, red severe, purple reference.\nTraffic: green Atlas boxes, yellow prediction, orange worker contact.')
+    end
+  end
 end
 
--- Opt-in read-only visualization of genuine live node-connected triangles.
-function M.renderTriangleDebug(d,workers)
-  d=d or {}
-  if im.Checkbox('Draw live JBeam triangles##liveTriangleDebug',im.BoolPtr(d.enabled==true)) then
-    envTraffic.saTriangleDebugSetEnabled(not d.enabled)
-  end
-  im.TextWrapped('Live JBeam topology: debug view and opt-in deforming triangle contacts. The rigid-box alternative remains at the actual native pose. Atlas force delivery is unchanged.')
-  if im.Checkbox('Use live triangles for SA collisions (experimental)##liveTriangleCollision',
-      im.BoolPtr(d.collisionEnabled==true)) then
-    envTraffic.saTriangleCollisionSetEnabled(not d.collisionEnabled)
-  end
-  if d.collisionEnabled then
-    im.TextWrapped('Live deforming triangles are selected only with native rigid boxes OFF. With rigid boxes ON, pair-relative sphere sweeps supply prospective contacts. The native boxes themselves never stretch.')
-    im.Text(string.format('Live mesh samples %d | topology refreshes %d | last Atlas pose %s',
-      d.collisionFrames or 0,d.collisionTopologyChanges or 0,tostring(d.collisionLastSerial or 0)))
-    local anyWorker=false
-    for carrierId,worker in pairs(workers or {}) do
-      anyWorker=true
-      im.Text(string.format('Worker %s: %s | %d JBeam triangles | tests %d | hits %d | box fallbacks %d',
-        tostring(carrierId),worker.triangleReady and 'LIVE SURFACE ACTIVE' or 'BOX FALLBACK (waiting for fresh mesh)',
-        worker.triangleCount or 0,worker.triangleTests or 0,
-        worker.triangleHits or 0,worker.boxFallbacks or 0))
-    end
-    if not anyWorker then im.TextUnformatted('Worker: waiting for VLUA collision carrier') end
-  end
-  if d.enabled then
-    local th=im.FloatPtr(d.thresholdM or .12)
-    if im.SliderFloat('Deformation highlight threshold (m)',th,.005,1,'%.3f') then
-      envTraffic.saTriangleDebugSetThreshold(th[0])
-    end
-    if im.Checkbox('Show undeformed Atlas reference triangles##liveReference',im.BoolPtr(d.reference==true)) then
-      envTraffic.saTriangleDebugSetReference(not d.reference)
-    end
-    if im.Checkbox('Show live node dots##liveNodes',im.BoolPtr(d.nodes~=false)) then
-      envTraffic.saTriangleDebugSetNodes(not d.nodes)
-    end
-    if d.nodes~=false then
-      local nodeRadius=im.FloatPtr(d.nodeDotRadiusM or .055)
-      if im.SliderFloat('Node dot radius (m)',nodeRadius,.002,.30,'%.3f') then
-        envTraffic.saTriangleDebugSetNodeDotRadius(nodeRadius[0])
+local tabs={
+  {'JBeam',function(snapshot,scopes,match) renderJBeam(snapshot(scopes.collision),match) end},
+  {'Sweeps',function(snapshot,scopes,match) local s=snapshot(scopes.presentation);renderSweeps(s.presentationAB,match) end},
+  {'Body sliding',function(_,_,match) bodySliding.render(im,envTraffic,match) end},
+  {'Aircraft',function(_,_,match,searching) aircraftStructures.render(match,searching) end},
+  {'Debug',function(snapshot,scopes,match) renderDebug(snapshot(scopes.collisionDebug),match) end},
+  {'Captures',function(snapshot,scopes,match) renderCrashCapture(match);renderWorldCapture(snapshot(scopes.collisionCapture).worldCapture,match);renderCarrierCapture(match) end},
+  {'Box preview',function(snapshot,scopes,match) local s=snapshot(scopes.presentation);renderBoxPreview(s.presentationAB,match) end},
+}
+local searchBuffers={}
+for i=1,#tabs do searchBuffers[i]=im.ArrayChar(128) end
+
+function M.render(snapshot,scopes)
+  if not im.BeginTabBar('CollisionPurposeTabs') then return end
+  for i,tab in ipairs(tabs) do
+    if im.BeginTabItem(tab[1]) then
+      local buf=searchBuffers[i]
+      im.PushItemWidth(260)
+      im.InputText('Search##collisionSearch_'..i,buf,128)
+      im.PopItemWidth()
+      im.SameLine()
+      if im.SmallButton('Clear##collisionSearch_'..i) then buf[0]=0 end
+      local words={}
+      for word in ffi.string(buf):lower():gmatch('%S+') do words[#words+1]=word end
+      local count=0
+      local function match(label,aliases)
+        if #words>0 then
+          local text=(label:match('^[^#]*')..' '..(aliases or '')):lower()
+          for _,word in ipairs(words) do if not text:find(word,1,true) then return false end end
+        end
+        count=count+1
+        return true
       end
+      im.Separator()
+      im.PushItemWidth(240)
+      tab[2](snapshot,scopes,match,#words>0)
+      im.PopItemWidth()
+      if count==0 then im.TextUnformatted('No matching controls.') end
+      im.EndTabItem()
     end
-    if im.Checkbox('Draw node displacement vectors##liveDisplacement',im.BoolPtr(d.vectors~=false)) then
-      envTraffic.saTriangleDebugSetVectors(not d.vectors)
-    end
-    im.TextWrapped(string.format('JBeam %s #%s | drawn triangles %d / eligible %d | live nodes %d | total topology entries %d',
-      tostring(d.model or '?'),tostring(d.vehicleId or '-'),d.sampledTriangles or 0,
-      d.availableTriangles or 0,d.sampledNodes or 0,d.topologyEntries or 0))
-    im.Text(string.format('Displaced nodes %d | affected triangles %d | maximum %.3f m | RMS %.3f m',
-      d.deformedNodes or 0,d.deformedTriangles or 0,d.maxDeltaM or 0,d.rmsDeltaM or 0))
-    if d.hasLiveMesh and (d.sampledTriangles or 0)>0 then
-      im.TextUnformatted(string.format('LIVE NODES SAMPLED: %d triangles, %d nodes',
-          d.sampledTriangles or 0,d.sampledNodes or 0))
-    else
-      im.TextWrapped('NOT DRAWING LIVE TRIANGLES. No box overlay is substituted. Check the diagnostic below.')
-    end
-    im.TextWrapped('Cyan = live undeformed edges and node dots; amber = displaced; red = severe deformation; purple = reference; yellow = node displacement.')
-    im.TextWrapped('Samples at up to 30 Hz alongside Atlas pose updates. No triangle, node-dot or displacement-vector display limits; rendering cost scales with actual JBeam topology. The undeformed reference comes from Atlas build-time calibration.')
-    im.TextWrapped(string.format('Debug draw submitted: %d primitives | %s',
-      d.submittedDrawPrimitives or 0,tostring(d.renderDiagnostic or 'Not rendered yet')))
-    im.Text(string.format('Node dots drawn %d | displacement vectors drawn %d | render passes %d',
-      d.drawnNodeDots or 0,d.drawnDisplacementVectors or 0,d.drawPasses or 0))
-    if d.drawError then im.TextWrapped('RENDER FAILURE: '..tostring(d.drawError)) end
-    if d.reason then im.TextWrapped('Triangle diagnostic: '..tostring(d.reason)) end
-  else
-    im.TextUnformatted('Triangle drawing off. Collision sampling remains active only if the experimental collision checkbox is enabled.')
   end
+  im.EndTabBar()
 end
 
 return M

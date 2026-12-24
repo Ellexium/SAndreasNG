@@ -24,7 +24,7 @@ function M.set(value)
   load()
   if radius==n then return true end
   local ok,err=storage.writeSetting(FILE,{version=1,radiusMeters=n})
-  saveError=ok and nil or err
+  if ok then saveError=nil else saveError=err end
   if not ok then return false,err end
   radius,radiusSq=n,n*n
   return true

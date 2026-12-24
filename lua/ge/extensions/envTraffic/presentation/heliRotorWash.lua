@@ -3,6 +3,7 @@
 local M={}
 local particleTime=require('envTraffic/presentation/particleTime')
 local settings=require('envTraffic/config/heliRotorWashSettings')
+local washGeometry=require('envTraffic/presentation/washGeometry')
 local groundWash=require('envTraffic/presentation/heliGroundWash')
 local terra=require('envTraffic/bridge/terraEnvironment')
 local scene=require('envTraffic/presentation/sceneFolders')
@@ -10,6 +11,7 @@ local sin,cos,pi,max,min,sqrt,floor=math.sin,math.cos,math.pi,math.max,math.min,
 -- Move the emitter nodes themselves across the water rather than rotating the
 -- native particle jet. Emitted particles remain behind when a node wraps.
 local owners={}
+local trails={}
 local HIGH_SURFACE_OFFSETS={0,2,5,10,15,20,25}
 local storage=require('envTraffic/config/storage')
 -- Independent, bounded forensic capture. No additional Terra queries are made
@@ -61,7 +63,7 @@ end
 function M.startCapture()
   if capture then return false,'Rotor-wash capture already running' end
   lastCaptureError=nil
-  capture={format='envtraffic_rotor_wash_forensics_v1',build='EnvTraffic V1484',
+  capture={format='envtraffic_rotor_wash_forensics_v1',build='EnvTraffic V1515',
     startedUTC=os.date('!%Y-%m-%dT%H:%M:%SZ'),startedClock=os.clock(),
     samplePeriodSeconds=SAMPLE_PERIOD,maxSamples=MAX_SAMPLES,
     maxNodeDetailsPerSample=MAX_NODE_DETAILS,
@@ -245,6 +247,7 @@ end
 function M.destroy()
   if capture then M.stopCapture('mission_end_or_unload') end
   for id in pairs(owners) do M.release(id) end
+  for id in pairs(trails) do M.releaseTrail(id) end
   clearData()
   groundWash.destroy()
 end
@@ -398,6 +401,121 @@ local function stopWater(o)
   end
   o.activeNodes=0
 end
+-- Hovercraft share particle datablocks, not the helicopter wind/ring or
+-- terrain search. Eight water and four dust nodes around the four support anchors.
+function M.prepareTrail(id,visual)
+  M.releaseTrail(id)
+  local groundOK,groundWhy=groundWash.prepareTrail(id,visual)
+  local o={visual=visual,ring={},nodeTiers={},nodeVisible={},active=false,
+    activeNodes=0,rows={{},{},{},{}}}
+  trails[id]=o
+  local ok,err=prepareData()
+  if ok then
+    serial=serial+1
+    local tag='EnvTrafficHovercraftTrail'..serial
+    ok,err=pcall(function()
+      for i=1,8 do o.ring[i]=makeNode(o,tag,i) end
+    end)
+    if not ok then
+      destroy(o)
+      o.ring={}
+    end
+  end
+  return ok and groundOK,err or groundWhy
+end
+function M.suspendTrail(id)
+  local o=trails[id]
+  if o then stopWater(o) end
+  groundWash.suspend(id)
+end
+function M.releaseTrail(id)
+  local o=trails[id]
+  if o then destroy(o);trails[id]=nil end
+  groundWash.release(id)
+end
+
+local dustKind={[2]='hover_dust',[3]='hover_dirt',[4]='hover_sand',[6]='hover_dirt'}
+local function fillTrailRow(row,index,landing,contacts,materials,p,vx,vy,tiltSin,tiltCos)
+  row.water,row.dust=false,nil
+  local c,k=landing[index],contacts[index]
+  if not c.hit or k.fraction>=1 then return end
+  local point=c.point
+  -- Expand the sampled support footprint outward by 35%; retain sampled height.
+  row.x,row.y,row.z=p.x+(point.x-p.x)*1.35,p.y+(point.y-p.y)*1.35,point.z
+  if k.waterSupport then row.water=true
+  else
+    local m=materials[index]
+    row.dust=dustKind[m.id]
+    if m.id==3 then
+      if row.paint~=m.paintName then
+        row.paint=m.paintName
+        row.dirtKind=m.paintName and m.paintName:lower():find('dust',1,true) and 'hover_dust' or 'hover_dirt'
+      end
+      row.dust=row.dirtKind or 'hover_dirt'
+    end
+  end
+  if not row.water and not row.dust then return end
+  -- Outward cushion flow, biased against actual travel. No new surface probes.
+  local dx,dy=point.x-p.x,point.y-p.y
+  local length=sqrt(dx*dx+dy*dy)
+  if length>0 then dx,dy=dx/length,dy/length end
+  dx,dy=dx-vx*.35,dy-vy*.35
+  local norm=sqrt(dx*dx+dy*dy)
+  local scale=norm>0 and tiltSin/norm or 0
+  row.qx,row.qy,row.qw=-dy*scale,dx*scale,norm>0 and tiltCos or 1
+end
+-- Each extra water node sits between two verified wet support points.
+local edgeA,edgeB={1,1,2,3},{2,3,4,4}
+function M.presentTrail(id,pose,dt,landing,contacts,materials)
+  local o=trails[id]
+  if not o then return end
+  if dt<=0 or pose.waterDisabled then M.suspendTrail(id);return end
+  local v,p=pose.vel,pose.pos
+  local speed=sqrt(v.x*v.x+v.y*v.y)
+  if speed<=1.5 then M.suspendTrail(id);return end
+  local power=min(1,(speed-1.5)/18.5)
+  local rows=o.rows
+  local vx,vy=v.x/speed,v.y/speed
+  local tilt=.45+.15*power
+  local tiltSin,tiltCos=sin(tilt),cos(tilt)
+  for i=1,4 do fillTrailRow(rows[i],i,landing,contacts,materials,p,vx,vy,tiltSin,tiltCos) end
+  groundWash.presentTrail(id,pose,rows,power)
+  local c=settings.get()
+  if #o.ring==0 or not c.enabled or not c.waterSplashes or c.strength<=0 or c.splashStrength<=0 then stopWater(o);return end
+  if not groundWash.withinCameraDistance(p,130) then stopWater(o);return end
+  if not (rows[1].water or rows[2].water or rows[3].water or rows[4].water) then stopWater(o);return end
+  updateSizes(c.innerParticleSize,c.outerParticleSize,c.particleSize)
+  local strength=power*min(1,c.strength*c.splashStrength/settings.fullSprayReference)
+  local tier=min(8,3+floor(strength*5))
+  local active=0
+  for i,node in ipairs(o.ring) do
+    local a,b
+    if i<=4 then a=rows[i];b=a else a=rows[edgeA[i-4]];b=rows[edgeB[i-4]] end
+    if a.water and b.water and (i<=4 or strength>=.35) then
+      if o.nodeTiers[i]~=tier then
+        node:setEmitterDataBlock(sprayTiers[tier].emitter);o.nodeTiers[i]=tier
+      end
+      -- Average the adjacent contact positions, not their quaternion. Aim
+      -- the jet out from the hull center with the same travel bias.
+      local x,y,z=(a.x+b.x)*.5,(a.y+b.y)*.5,(a.z+b.z)*.5
+      if i<=4 then
+        node:setPosRot(x,y,z+.055,a.qx,a.qy,0,a.qw)
+      else
+      local dx,dy=x-p.x,y-p.y
+      local len=sqrt(dx*dx+dy*dy)
+      if len>0 then dx,dy=dx/len,dy/len end
+      dx,dy=dx-vx*.35,dy-vy*.35
+      len=sqrt(dx*dx+dy*dy)
+      local scale=len>0 and tiltSin/len or 0
+      node:setPosRot(x,y,z+.055,-dy*scale,dx*scale,0,len>0 and tiltCos or 1)
+      end
+      if not o.nodeVisible[i] then node:setActive(true);o.nodeVisible[i]=true end
+      active=active+1
+    elseif o.nodeVisible[i] then node:setActive(false);o.nodeVisible[i]=false end
+  end
+  o.active=active>0;o.activeNodes=active
+end
+
 function M.suspend(id)
   groundWash.suspend(id)
   local o=owners[id]
@@ -405,7 +523,7 @@ function M.suspend(id)
   o.washResponse=0
   o.waterTimer=0
   stopWater(o)
-  if o.wind then
+  if o.wind and o.windStrength~=-1 then
     field(o.wind,'windEnabled','0')
     o.windStrength=-1
   end
@@ -416,6 +534,7 @@ function M.setPaused(value)
   paused=value
   if not value then return end
   groundWash.setPaused(value)
+  for _,o in pairs(trails) do stopWater(o) end
   for _,o in pairs(owners) do
     stopWater(o)
     if o.wind then
@@ -431,7 +550,7 @@ local function advanceResponse(current,rotor,dt,c)
   if target<current and c.decayS>0 then return max(target,current-dt/c.decayS) end
   return target
 end
-function M.present(id,pose,dt,rotorRPM)
+function M.present(id,pose,dt,rotorRPM,nx,ny,nz)
   local o=owners[id]
   if not o or not pose then return end
   if dt<=0 then M.setPaused(true);return end
@@ -441,11 +560,14 @@ function M.present(id,pose,dt,rotorRPM)
   local rotor=max(0,min(1,tonumber(rotorRPM) or 0))
   local response=advanceResponse(o.washResponse,rotor,dt,c)
   o.washResponse=response
+  local p=pose.pos
+  if nx==nil then nx,ny,nz=-pose.up.x,-pose.up.y,-pose.up.z end
+  local downward=max(0,-nz)
+  response=response*downward
   local intensity=c.enabled and response*c.strength or 0
   local sprayPower=c.enabled and c.waterSplashes and response*min(1,c.strength*c.splashStrength/settings.fullSprayReference) or 0
   local canSpray=#o.ring*sprayPower>=.5
   local windStrength=intensity*1.75
-  local p=pose.pos
   local z=p.z-0.35
   local w=o.wind
   if w then
@@ -555,10 +677,8 @@ function M.present(id,pose,dt,rotorRPM)
   end
   local surface=o.surface
   local altitude=surface and p.z-surface or 1000
-  -- Submersion does not suppress rotor wash: if the rotor still has power,
-  -- keep its water-surface spray active even as the hull goes underwater.
-  -- The existing altitude fade remains for helicopters flying away from water.
-  local eligible=canSpray and surface and altitude<radius*1.8
+  -- A surface above the source is not downstream of downward wash.
+  local eligible=canSpray and surface and altitude>0 and altitude<radius*1.8
   local sample
   if capture then
     local sampleReason=not c.enabled and 'vegetation_disabled' or
@@ -587,6 +707,8 @@ function M.present(id,pose,dt,rotorRPM)
       local innerRadius=radius*.68
       local outerRadius=radius*c.outerRadiusScale
       local span=outerRadius-innerRadius
+      local reach=radius*(1.8+c.outerRadiusScale)
+      local ox,oy=washGeometry.offset(altitude,nx,ny,nz,reach)
       -- One accumulated distance shared by all nodes avoids per-node timer
       -- state. Distinct offsets stagger the visible travel paths.
       o.travelDistance=o.travelDistance+max(0,tonumber(dt) or 0)*c.travelSpeed
@@ -610,9 +732,11 @@ function M.present(id,pose,dt,rotorRPM)
           -- Check the actual moving node, since a water plane can continue
           -- underneath dry shorelines and hills.  This masks only rotor-wash
           -- spray; underwater helicopter rotor continuity stays unchanged.
-          local sx,sy=p.x+dx*distance,p.y+dy*distance
+          local sx,sy=p.x+ox+dx*distance,p.y+oy+dy*distance
           local visibleWater,groundHeight=not c.terrainMask,nil
-          if c.terrainMask then
+          if not washGeometry.contains(sx-p.x,sy-p.y,-altitude,nx,ny,nz,radius,reach) then
+            visibleWater=false
+          elseif c.terrainMask then
             visibleWater,groundHeight=waterExposed(o,sx,sy,surface,surface+max(70,radius*5))
           end
           if sample then
@@ -650,7 +774,7 @@ function M.present(id,pose,dt,rotorRPM)
       if sample then sample.activeEmitters=actualActive end
     end
   end
-  groundWash.present(id,pose,dt,response)
+  groundWash.present(id,pose,dt,response,nx,ny,nz)
   if c.showSphere and debugDrawer then
     -- Visualize the influence radius; no persistent debug meshes required.
     debugDrawer:drawSphere(vec3(p.x,p.y,z),radius,ColorF(.2,.7,1,.2))

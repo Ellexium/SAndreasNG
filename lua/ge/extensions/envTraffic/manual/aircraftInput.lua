@@ -9,6 +9,7 @@ function M.new(kind)
   for _,name in ipairs(directions) do k[name]=0 end
   for _,name in ipairs(axes) do k[name]=0 end
   k[power[kind][1]]=0;k[power[kind][2]]=0
+  if kind=='plane' then k.vectorForward=0;k.vectorVertical=0 end
   return k
 end
 function M.set(k,name,amount)
@@ -33,6 +34,7 @@ function M.apply(k,state,kind)
     i.collectiveUp=max(k.liftUp,k.powerUpAxis)
     i.collectiveDown=max(k.liftDown,k.powerDownAxis)
   else
+    if state.vtolPosition then i.vector=k.vectorVertical-k.vectorForward end
     i.throttleUp=max(k.throttleUp,k.powerUpAxis)
     i.throttleDown=max(k.throttleDown,k.powerDownAxis)
   end

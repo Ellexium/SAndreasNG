@@ -32,12 +32,12 @@ function M.render()
       p[0]=cfg[side][key]
       if im.SliderFloat(label..' ('..unit..')##pendulum_'..side..'_'..key,p,lo,hi,'%.4f') then
         local ok,err=settings.set(side,key,p[0])
-        errorText=ok and nil or err
+        if ok then errorText=nil else errorText=err end
       end
     end
     if im.Button('Reset '..side..' defaults##pendulum_reset_'..side) then
       local ok,err=settings.reset(side)
-      errorText=ok and nil or err
+      if ok then errorText=nil else errorText=err end
     end
   end
   if errorText then im.TextUnformatted('Save error: '..errorText) end

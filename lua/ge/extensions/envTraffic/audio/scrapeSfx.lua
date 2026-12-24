@@ -249,7 +249,7 @@ function M.observeBody(key,state,groundSupports,rollingContacts,rigidSupport,res
   local bestSpeed,bestX,bestY,bestZ=0,p.x,p.y,p.z-.4
   local qualified=false
   local scrapeContacts={}
-  local function consider(x,y,z,lx,ly,lz,nx,ny,nz,source)
+  local function consider(x,y,z,lx,ly,lz,nx,ny,nz,source,surfaceId,surfacePaint)
     local ax,ay,az=x-p.x,y-p.y,z-p.z
     local vx=v.x+w.y*az-w.z*ay
     local vy=v.y+w.z*ax-w.x*az
@@ -260,14 +260,14 @@ function M.observeBody(key,state,groundSupports,rollingContacts,rigidSupport,res
     local speed=sqrt(tx*tx+ty*ty+tz*tz)*50
     if speed>bestSpeed then bestSpeed=speed;bestX,bestY,bestZ=x,y,z end
     if speed>.1 and finite(x) and finite(y) and finite(z) then
-      scrapeContacts[#scrapeContacts+1]={speed=speed,lx=lx,ly=ly,lz=lz,x=x,y=y,z=z,nz=nz,source=source}
+      scrapeContacts[#scrapeContacts+1]={speed=speed,lx=lx,ly=ly,lz=lz,x=x,y=y,z=z,nz=nz,source=source,surfaceId=surfaceId,surfacePaint=surfacePaint}
     end
     qualified=true
   end
   -- COL-derived sample points remain valid when the plane is completely
   -- inverted and its normal landing-support solver registers no contacts.
   if useSamples then
-    for _,c in ipairs(groundSamples) do consider(c.x,c.y,c.z,c.lx,c.ly,c.lz,0,0,1,c.source) end
+    for _,c in ipairs(groundSamples) do consider(c.x,c.y,c.z,c.lx,c.ly,c.lz,c.nx,c.ny,c.nz,c.source,c.surfaceId,c.surfacePaint) end
   end
   if points then
     for i=1,#points do
@@ -399,14 +399,14 @@ function M.observeBody(key,state,groundSupports,rollingContacts,rigidSupport,res
       local caches=voice.surfaceCaches
       local tick=math.floor(clock*10)
       for i,c in ipairs(scrapeContacts) do
-        local id=0
-        if (c.nz or 0)>.45 then
+        local id=c.surfaceId
+        if id==nil and (c.nz or 0)>.45 then
           local cache=caches[i]
           if not cache then cache={};caches[i]=cache end
           id=wheelMaterial.resolve(cache,c.x,c.y,c.z,c.source or 'height',tick)
           c.surfacePaint=cache.paintName
         end
-        c.surfaceId=id
+        c.surfaceId=id or 0
       end
       voice.surfaceId=0;voice.surfacePaint=nil
       for _,c in ipairs(scrapeContacts) do

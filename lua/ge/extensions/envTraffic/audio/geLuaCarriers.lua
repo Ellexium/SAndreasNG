@@ -20,7 +20,7 @@ end
 local function prepare(entry)
   entry.audio.setEnabled(enabled)
   local ok,why=entry.audio.prepareAtSpawn(entry.rig.getActiveVehicleDefinition(),entry.rig.getSoundPosition())
-  entry.error=ok and nil or why
+  if ok then entry.error=nil else entry.error=why end
   if not ok then log('E',TAG,'GELua '..entry.id..' native audio carrier failed: '..tostring(why)) end
   return ok,why
 end

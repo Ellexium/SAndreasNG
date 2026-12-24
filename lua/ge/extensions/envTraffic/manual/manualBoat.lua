@@ -47,7 +47,7 @@ end
     if not enabled then restoreCamera();camera.error=nil;return true end
     if camera.enabled then return true end
     if not state then camera.error='Spawn a boat before attaching';return false,camera.error end
-  local ok,err=cameraAttachment.attach(camera,'Ellexium Orbit camera support is unavailable','BeamNG camera API is unavailable')
+  local ok,err=cameraAttachment.attach(camera,'SAndreas Orbit camera support is unavailable','BeamNG camera API is unavailable')
   if not ok then return false,err end
     return true
   end
@@ -263,6 +263,19 @@ end
     local v=state.vel
     return state.pos,state.forward,v.x,v.y,v.z
   end
+  function M.editorChassis() return require('envTraffic/presentation/editorPrimaryMesh').primary(rendered) end
+  function M.editorTeleport(target)
+    geluaPose.apply(P,state,target)
+    state.sleeping=false;state.beachContactSeconds=0
+    state.beachIdleSeconds=0;state.beachDamping=0
+    state.vel=P.v(0,0,0);state.angVel=P.v(0,0,0)
+    state.grounded=false
+    local ok,why=collision.configure(geometry,state)
+    if not ok then return false,why end
+    accumulator=0;renderPose=nil
+    visuals.update(rendered,state)
+    return true
+  end
   function M.getResetPose()
     return geluaPose.capture(state)
   end
@@ -290,6 +303,9 @@ end
     if pressed and not camera.enabled then return false end
     if not keys.set(held,name,pressed) then return false end
     return keys.apply(held,state)
+  end
+  function M.estimateStraightLinePerformance()
+    return require('envTraffic/physics/dragPerformance').estimate(P,state,'boat')
   end
   function M.setInput(name,value) return P.setInput(state,name,value) end
   function M.getActiveVehicleDefinition() return asset and asset.descriptor end

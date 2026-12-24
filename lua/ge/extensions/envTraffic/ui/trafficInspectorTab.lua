@@ -43,7 +43,7 @@ function M.render(now,frame)
   im.Text(string.format('Live traffic vehicles: %d   |   Camera target: %s',#rows,cam.carId and ('#'..cam.carId) or 'none'))
   if inspectorState.recoveryError then im.TextWrapped('Inspector recovery: '..inspectorState.recoveryError) end
   im.TextUnformatted('Red = catalogue vehicles. Blue = the 10 closest ordinary traffic vehicles.')
-  if cam.carId and im.Button('Detach Ellexium') then envTraffic.saTrafficDetachCamera() end
+  if cam.carId and im.Button('Detach SAndreas Orbit') then envTraffic.saTrafficDetachCamera() end
   if im.Button(cam.lineOnlyAttached and 'Show All Proposed Lines' or 'Show Attached Line Only') then
     local ok,err=envTraffic.saTrafficSetAttachedLineOnly(not cam.lineOnlyAttached)
     if not ok then im.TextWrapped(tostring(err)) end
@@ -155,7 +155,7 @@ function M.render(now,frame)
     if im.SmallButton('Recycle##ai_inspector_recycle_'..r.id) then
       inspectorState.selectedId=r.id
       local ok,why=envTraffic.saTrafficRecycleInspectorCar(r.id);nextSample=0
-      inspectorState.recoveryError=ok and nil or ('Recycle #'..r.id..': '..tostring(why))
+      if ok then inspectorState.recoveryError=nil else inspectorState.recoveryError=('Recycle #'..r.id..': '..tostring(why)) end
     end
     im.SameLine()
     if im.SmallButton('Respawn##ai_inspector_respawn_'..r.id) then
@@ -202,7 +202,7 @@ function M.render(now,frame)
       else
         im.TextUnformatted('AI steering available.')
       end
-      if im.Button(cam.carId==r.id and 'Detach camera##v099_selected' or 'Attach Ellexium to selected##v099_selected') then
+      if im.Button(cam.carId==r.id and 'Detach camera##v099_selected' or 'Attach SAndreas Orbit to selected##v099_selected') then
         if cam.carId==r.id then envTraffic.saTrafficDetachCamera() else envTraffic.saTrafficAttachCamera(r.id) end
       end
       break

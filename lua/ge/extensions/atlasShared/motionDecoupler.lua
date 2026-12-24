@@ -15,21 +15,20 @@ local function inverseSym(a,b,c,d,e,f)
   return {A/det,B/det,C/det,D/det,E/det,F/det}
 end
 function M.build(points,bounds,minMass)
-  if not points or not bounds then return nil,'no structural shell data' end
   local x0,x1=bounds.minx,bounds.maxx
   local y0,y1=bounds.miny,bounds.maxy
   local z0,z1=bounds.minz,bounds.maxz
-  if not (x0 and x1 and y0 and y1 and z0 and z1) then return nil,'missing bounds' end
   local dx,dy,dz=x1-x0,y1-y0,z1-z0
   if dx<0.25 or dy<0.25 or dz<0.2 then return nil,'degenerate hull' end
   -- Choose load-bearing, outer-envelope nodes across the whole vehicle;
   -- never place compensation forces into an interior/occupant-only pool.
   -- 4 longitudinal x 3 lateral x 2 vertical bins, <=24 native nodes.
   local cells={}
+  local threshold=mathmax(1.75,minMass)
   for i=1,#points do
     local p=points[i]
     local m=p.mass
-    if m and m>=mathmax(1.75,minMass or 1.75) and p.cid~=nil then
+    if m and m>=threshold then
       local nx=(p.x-x0)/dx;local ny=(p.y-y0)/dy;local nz=(p.z-z0)/dz
       local edge=mathmin(nx,1-nx,ny,1-ny)
       if edge<=0.20 then
@@ -67,12 +66,10 @@ function M.build(points,bounds,minMass)
 end
 local function getPoint(box,cid)
   local nodes=box.contactCandidates
-  if not nodes then return nil end
   for i=1,#nodes do if nodes[i].cid==cid then return nodes[i] end end
   return nil
 end
 function M.project(support,box,patch,jx,jy,jz,damage,push,rotation,quatRotate,quatInvRotate)
-  if not support or not box or not box.q or not patch or #patch==0 then return nil,'no rigid support' end
   local q=box.q
   local lx,ly,lz=quatInvRotate(q,jx,jy,jz)
   -- Torque of the ORIGINAL selected actuator patch, not the visual hit point.

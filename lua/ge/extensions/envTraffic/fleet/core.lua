@@ -143,7 +143,7 @@ local totalTicks=0
 local droppedTicks=0
 local debugEnabled=false -- opt-in; drawing debug geometry costs real frame time
 local debugDummiesEnabled=false -- opt-in DFF dummy names and positions
-local debugPreviewOnlyCarId=nil -- nil: every car; number: attached Ellexium car only
+local debugPreviewOnlyCarId=nil -- nil: every car; number: attached SAndreas Orbit car only
 -- Authoritative stationary history (0.5s samples) gates expensive lane
 -- offset searches; significant displacement resets eligibility.
 
@@ -2630,6 +2630,10 @@ end
 
 function M.setAtlasVisualAlignmentEnabled(v) return vluaBridge.setAtlasVisualAlignmentEnabled(v) end
 function M.isAtlasVisualAlignmentEnabled() return vluaBridge.isAtlasVisualAlignmentEnabled() end
+function M.setAtlasDetailedSurfaceEnabled(v) return vluaBridge.setAtlasDetailedSurfaceEnabled(v) end
+function M.isAtlasDetailedSurfaceEnabled() return vluaBridge.atlasDetailedSurfaceEnabled end
+function M.setAtlasComponentSurfacesEnabled(v) return vluaBridge.setAtlasComponentSurfacesEnabled(v) end
+function M.isAtlasComponentSurfacesEnabled() return vluaBridge.atlasComponentSurfacesEnabled end
 function M.setAtlasSaSweepEnabled(v) return vluaBridge.setAtlasSaSweepEnabled(v) end
 function M.isAtlasSaSweepEnabled() return vluaBridge.isAtlasSaSweepEnabled() end
 function M.setAtlasSaSweepScale(v) return vluaBridge.setAtlasSaSweepScale(v) end
@@ -2665,6 +2669,43 @@ local function buildDebugDrawList(manualAircraft)
   end
   for i=count+1,#debugWithAircraft do debugWithAircraft[i]=nil end
   return debugWithAircraft
+end
+
+-- Existing detailed chassis PM is the sole ambient editor handle.
+function M.eachEditorBody(visit)
+  for _,car in ipairs(cars) do
+    if not car.dormant and not car._ambientEmergencyPending and car.state and car.body then
+      visit(car,car.body)
+    end
+  end
+end
+function M.placeEditorBody(car,id)
+  if car.body and (not id or car.body:getID()==id) then
+    fleetVisuals.placeEditorBody(car)
+  end
+end
+function M.editorTeleportBody(car,pose)
+  if car.dormant or not car.state then return false,'Ambient vehicle unavailable' end
+  local s=car.state
+  local old=pausePose(s)
+  copyPoseVector(s.pos,pose.pos)
+  copyPoseVector(s.forward,pose.forward)
+  copyPoseVector(s.up,pose.up)
+  local f,u=s.forward,s.up
+  s.right.x,s.right.y,s.right.z=f.y*u.z-f.z*u.y,f.z*u.x-f.x*u.z,f.x*u.y-f.y*u.x
+  if backendMode=='vlua' and not vluaBridge.setPaused(car,car.paused==true) then
+    copyPoseVector(s.pos,old.pos);copyPoseVector(s.right,old.right)
+    copyPoseVector(s.forward,old.forward);copyPoseVector(s.up,old.up)
+    return false,'Ambient worker rejected editor pose'
+  end
+  zeroVector(s.moveSpeed);zeroVector(s.turnSpeed)
+  zeroVector(s.frictionMoveSpeed);zeroVector(s.frictionTurnSpeed)
+  if car.paused then car._pauseAnchor=pausePose(s) end
+  car._handoffPoseHistory=nil;car.externalPrevSnapshot=nil;car.externalCurrSnapshot=nil
+  handoffTimeline.worker(car,backendClock,s,s.effectiveSteerAngle,car._vluaWheelCompressions)
+  car._lastGroundPose=nil;car._lastGroundResult=nil;car._lastGroundQueryAt=-1e9
+  car._lastWorldContactPose=nil;car._worldHadHits=nil
+  return true
 end
 
 function M.eachNavigationDebugCar(fn,context)

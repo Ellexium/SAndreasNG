@@ -222,7 +222,7 @@ local function selectedInstances(text)
   for _,it in ipairs(inst) do
     if not it.col and (best==nil or it.lod==nil or it.lod==best) then selected[#selected+1]=it end
   end
-  return selected
+  return selected,inst
 end
 
 local function geometryBody(text,id)
@@ -512,7 +512,7 @@ function M.parseParts(text,selectedNames)
   local up=match(text,"<up_axis>%s*([%w_]+)%s*</up_axis>") or "Z_UP"
   local unit=tonumber(match(text,'<unit[^>]-meter="([%d%.eE%-]+)"') or "1") or 1
   local materials,materialTexcoords=materialInfo(text)
-  local selected=selectedInstances(text)
+  local selected,nativeInstances=selectedInstances(text)
 
   local parts={}
   local byName={}
@@ -558,8 +558,19 @@ function M.parseParts(text,selectedNames)
   end
 
   if totalTris==0 then return nil,"no visible triangles" end
+  local nativeMeshNames={}
+  if byName.misc_a then
+    local seen={}
+    for _,instance in ipairs(nativeInstances) do
+      local name=instance.name
+      if name and name~='' and not seen[name] then
+        seen[name]=true;nativeMeshNames[#nativeMeshNames+1]=name
+      end
+    end
+  end
   return {
     parts=parts,byName=byName,triangles=totalTris,submeshes=totalSubmeshes,
+    nativeMeshNames=nativeMeshNames,
     windingFixes=windingFixes,globalWindingFlips=globalWindingFlips,
     flipWinding=flipWinding,uvBindingHits=uvBindingHits,
     uvBindingMisses=uvBindingMisses,uvSetFallbacks=uvSetFallbacks,

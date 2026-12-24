@@ -1,4 +1,4 @@
--- Shared aircraft-style farthest-point silhouette sampling for rigid debris.
+-- Rigid component surface sampling from authored hulls and compiled body triangles.
 -- Input points are local to the fragment's DAE frame; do not invert axes.
 local M={}
 local abs,min,max,sqrt=math.abs,math.min,math.max,math.sqrt
@@ -55,6 +55,66 @@ function M.fromHullState(state,pivot)
       end
     end
   end
+  return samples
+end
+-- The body mesh has long triangles on flat panels. Sample their interiors, not
+-- only the vertices. The spatial grid bounds density without a quadratic pass.
+local chassisCache=setmetatable({},{__mode='k'})
+local floor,ceil=math.floor,math.ceil
+local function meshSamples(mesh,spacing,budget,originDrop)
+  local cells,samples={},{}
+  local radius=spacing*.90
+  local function add(x,y,z)
+    local ix,iy,iz=floor(x/spacing),floor(y/spacing),floor(z/spacing)
+    local col=cells[ix]
+    if not col then col={};cells[ix]=col end
+    local row=col[iy]
+    if not row then row={};col[iy]=row end
+    local dx,dy,dz=x-(ix+.5)*spacing,y-(iy+.5)*spacing,z-(iz+.5)*spacing
+    local d=dx*dx+dy*dy+dz*dz
+    local sample=row[iz]
+    if not sample then
+      sample={-x,-y,z+originDrop,radius,d}
+      row[iz]=sample
+      samples[#samples+1]=sample
+    elseif d<sample[5] then
+      sample[1],sample[2],sample[3],sample[5]=-x,-y,z+originDrop,d
+    end
+  end
+  for _,section in ipairs(mesh.sections) do
+    if not section.manualOmit then
+      local verts,faces=section.verts,section.faces
+      for i=1,#faces,3 do
+        local a,b,c=verts[faces[i].v+1],verts[faces[i+1].v+1],verts[faces[i+2].v+1]
+        local bx,by,bz=b.x-a.x,b.y-a.y,b.z-a.z
+        local cx,cy,cz=c.x-a.x,c.y-a.y,c.z-a.z
+        local dx,dy,dz=c.x-b.x,c.y-b.y,c.z-b.z
+        local n=max(1,ceil(sqrt(max(bx*bx+by*by+bz*bz,cx*cx+cy*cy+cz*cz,dx*dx+dy*dy+dz*dz))/(spacing*.6)))
+        for u=0,n do
+          local t=u/n
+          for v=0,n-u do
+            local q=v/n
+            add(a.x+bx*t+cx*q,a.y+by*t+cy*q,a.z+bz*t+cz*q)
+            if #samples>budget then return end
+          end
+        end
+      end
+    end
+  end
+  for _,sample in ipairs(samples) do sample[5]=nil end
+  return samples
+end
+function M.chassis(data,originDrop)
+  local byOrigin=chassisCache[data]
+  if not byOrigin then byOrigin={};chassisCache[data]=byOrigin end
+  local samples=byOrigin[originDrop]
+  if samples then return samples end
+  local spacing=.22
+  repeat
+    samples=meshSamples(data.body,spacing,512,originDrop)
+    spacing=spacing*1.25
+  until samples
+  byOrigin[originDrop]=samples
   return samples
 end
 return M

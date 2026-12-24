@@ -49,7 +49,7 @@ function M.prepare(car,create,place)
       return dynamics.releaseGrab(c.swing,car,car.state,id,native.setClosureContinuousAngle)
     end,function(id) return handoff(car,c,id) end,true)
   end
-  c.prepareError=ok and nil or tostring(created)
+  if ok then c.prepareError=nil else c.prepareError=tostring(created) end
   return ok,created
 end
 -- VLua traffic uses exactly the manual GELua registered fragment manager. A

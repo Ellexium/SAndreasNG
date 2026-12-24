@@ -160,7 +160,8 @@ function M.get(model,name)
   local library,reason=read()
   if not library then return nil,reason end
   local data=(library.models[model] or {})[name]
-  return data and copy(data) or nil,data and nil or 'Saved configuration not found'
+  if data then return copy(data) end
+  return nil,'Saved configuration not found'
 end
 function M.set(model,name,data)
   if not identity(model) or not validName(name) then

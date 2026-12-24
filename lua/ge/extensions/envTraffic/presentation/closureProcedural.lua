@@ -217,7 +217,7 @@ local function positionPart(part,pose,bodyPos,angle,tilt,physics)
   return p,x,y,z
 end
 
-function M.grabFrame(part,car,name,pose,offset,physicsAngle)
+function M.grabFrame(part,car,name,pose,offset,physicsAngle,physicsTilt)
   if part.adjustment.hidden or (car._hybridUpgradeReplacements and car._hybridUpgradeReplacements[name]) then return end
   if physicsAngle==nil and part.visible and part.attachmentFrame then
     local f=part.attachmentFrame
@@ -226,7 +226,7 @@ function M.grabFrame(part,car,name,pose,offset,physicsAngle)
   local u=pose.up
   local p=pose.pos
   local angle=physicsAngle or (car._hybridContinuousClosureAngles or {})[name] or (car._hybridClosureAngles or {})[name] or 0
-  return positionPart(part,pose,{x=p.x+u.x*offset,y=p.y+u.y*offset,z=p.z+u.z*offset},angle,nil,physicsAngle~=nil)
+  return positionPart(part,pose,{x=p.x+u.x*offset,y=p.y+u.y*offset,z=p.z+u.z*offset},angle,physicsTilt,physicsAngle~=nil)
 end
 
 -- GELua's chassis is submitted every render frame using the final filtered

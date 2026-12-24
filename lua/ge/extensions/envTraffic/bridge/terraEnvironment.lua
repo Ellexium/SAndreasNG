@@ -5,6 +5,7 @@
 local M={}
 local storage=require('envTraffic/config/storage')
 local terra=nil
+local nativeTerrainHeight
 local reason='terra_not_connected'
 local enabled=true
 local DEFAULT_WAVE_AMPLITUDE=0.58
@@ -19,15 +20,15 @@ local holesExcluded=0
 local warnedGroundState=nil
 local required={'terrainHoles','terrainLayers','waterInventory','waterPointQuery','riverFlowEstimate','waterScalarQuery','terrainScalarHoleQuery','staticRays','contactGeometry'}
 function M.connect()
+  nativeTerrainHeight=nil
   local ext=extensions
   if not ext then terra=nil;reason='extensions_unavailable';return false,reason end
-  local candidate=ext.terra
-  if not candidate and type(ext.load)=='function' then
-    -- Optional external-mod lifecycle boundary only; never on a physics tick.
+  -- Explicit acquisition only at the connection boundary; never auto-resolve a missing extension.
+  if not ext.isExtensionLoaded('terra') and FS:fileExists('/lua/ge/extensions/terra.lua') then
     local ok=pcall(ext.load,'terra')
     if not ok then terra=nil;reason='terra_extension_load_failed';return false,reason end
-    candidate=ext.terra
   end
+  local candidate=ext.isExtensionLoaded('terra') and ext.terra
   if not candidate or type(candidate.getApiInfo)~='function' or type(candidate.checkCapabilities)~='function' then
     terra=nil;reason='terra_not_installed_or_loaded';return false,reason
   end
@@ -46,11 +47,12 @@ function M.connect()
     terra=nil;reason='terra_world_queries_missing';return false,reason
   end
   terra=candidate;reason=nil
+  nativeTerrainHeight=info.capabilities.nativeTerrainHeight and candidate.getNativeTerrainHeight or nil
   waveAvailable=info.capabilities.waterWaveQuery==true
   return true,info.status
 end
 function M.resetConnection()
-  terra=nil;reason='mission_ended';holesExcluded=0;warnedGroundState=nil;phase=0;waveAvailable=false
+  nativeTerrainHeight=nil;terra=nil;reason='mission_ended';holesExcluded=0;warnedGroundState=nil;phase=0;waveAvailable=false
 end
 function M.loadSettings()
   local value=storage.readSetting('terrain_settings.json')
@@ -127,6 +129,10 @@ function M.checkGroundReadiness()
 end
 local function emptyCell()
   return {status='unknown',reason=reason or 'terra_unavailable'}
+end
+function M.getNativeTerrainHeight(x,y)
+  if nativeTerrainHeight then return nativeTerrainHeight(x,y) end
+  return nil,'native_terrain_height_unavailable'
 end
 function M.getTerrainCell(x,y)
   return terra and terra.getTerrainCell(x,y) or emptyCell()
@@ -226,7 +232,7 @@ function M.getRayCount() return terra and terra.getWorldQueryRayCount() or 0 end
 function M.getQueryStats() return terra and terra.getWorldQueryStats() or nil end
 function M.reload(which)
   -- Explicit UI rescan also permits reconnecting a replaced Terra extension.
-  if not terra or (extensions and extensions.terra~=terra) then
+  if not terra or not extensions.isExtensionLoaded('terra') or extensions.terra~=terra then
     local ok,why=M.connect()
     if not ok then return false,why end
   end

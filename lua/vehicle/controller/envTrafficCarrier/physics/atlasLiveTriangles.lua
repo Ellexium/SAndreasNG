@@ -1,7 +1,7 @@
 -- EnvTraffic V317 experimental deforming JBeam triangle narrowphase.
 -- Live topology is supplied cold by GE, live vertex positions for each Atlas
--- serial. Uses real, unshifted node positions and the same SA COL spheres as
--- the existing Atlas box solver. Does NOT change Atlas node force delivery.
+-- serial. Uses real, unshifted node positions and original SA COL spheres.
+-- Generated chassis spheres are currently exclusive to the Atlas box solver.
 local M={}
 local sqrt,min,max=math.sqrt,math.min,math.max
 local function finite(x)

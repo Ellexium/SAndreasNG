@@ -26,7 +26,7 @@
     "materialTag1": "vehicle",
     "version": 1.5,
     "subSurface": true,
-    "subSurfaceIntensity": 0.011764705882352941
+    "subSurfaceIntensity": 0.027450980392156862
   },
   "envtGenericPlateBack_carpback": {
     "name": "envtGenericPlateBack_carpback",
@@ -56,6 +56,6 @@
     "version": 1.5,
     "translucent": false,
     "subSurface": true,
-    "subSurfaceIntensity": 0.011764705882352941
+    "subSurfaceIntensity": 0.027450980392156862
   }
 }
